@@ -1,0 +1,58 @@
+namespace rblood
+
+priv fn fused_products(s:Runtime) -> bool {
+    s.options.get_view("matprod") is .Some(mode) && mode.text(0)=="blas"
+}
+
+// Borrow only unclassed, unnamed dense matrices. Metadata, missing data,
+// active bindings and unevaluated promises stay on the normal argument path.
+priv fn stored_matrix(s:Runtime,env:u64,node:u64) -> Option<Sexp> {
+    let .Some(h)=stored_symbol(s,env,node) else { return .None }
+    if h.is_nil() || !heap_valid(s.heap,h) { return .None }
+    let .Some(meta)=s.heap.metadata.get_view(h.slot) else { return .None }
+    let x=meta.shape
+    if x.kind!=.Double || x.dim.len()!=2 || x.s4 || x.formal || !x.names.is_empty() ||
+        !x.classes.is_empty() || !meta.attrs.is_empty() || x.dots || x.wrapper.is_some() { return .None }
+    let .Real(v)=s.heap.slots[h.slot-1].payload else { return .None }
+    if v.len()<4096 || (matrix_count(x.dim) ?? 0u64)!=v.len() || !bounded_matrix_data(v) { return .None }
+    .Some(h)
+}
+
+// No guest code can run while these heap views are live. The solver makes
+// its own LU scratch copy and the original operands remain immutable.
+priv fn borrowed_matrix_call(s:Runtime,env:u64,name:str,call:rblood.syntax.Node,mut out:Value) -> bool needs { MatrixWork } fails { Error } {
+    if s.memory.interval!=0 || s.depth>=120 || s.stack.len()>=38 ||
+        s.methods.bypass==name || s.methods.s3_bypass==name ||
+        s.max_steps-s.steps<call.args.len() { return false }
+    let unary=name=="chol"
+    if call.args.len()!=(if unary { 2u64 } else { 3u64 }) { return false }
+    for tag in call.names { if !tag.is_empty() { return false } }
+    let .Some(h)=stored_matrix(s,env,call.args[1]) else { return false }
+    let .Some(meta)=s.heap.metadata.get_view(h.slot) else { return false }
+    let .Real(x)=s.heap.slots[h.slot-1].payload else { return false }
+    let rows=meta.shape.dim[0]
+    let inner=meta.shape.dim[1]
+    let fused=fused_products(s)
+    if unary {
+        if rows!=inner { return false }
+        let u=dense_chol(x,rows,fused)?
+        out=Value {kind:.Double,dim:[rows,rows],nums:move u}
+    } else if name=="solve" {
+        if rows!=inner { return false }
+        let .Some(k)=stored_symbol(s,env,call.args[2]) else { return false }
+        if k.is_nil() || !heap_valid(s.heap,k) || s.heap.metadata.contains(k.slot) { return false }
+        let .Real(b)=s.heap.slots[k.slot-1].payload else { return false }
+        if b.len()!=rows || !bounded_matrix_data(b) { return false }
+        out=solve_with_tolerance(x,Value {kind:.Double,nums:b.clone()},rows,false,std.f64.EPSILON,fused)?
+    } else {
+        let .Some(k)=stored_matrix(s,env,call.args[2]) else { return false }
+        let .Some(right)=s.heap.metadata.get_view(k.slot) else { return false }
+        let .Real(y)=s.heap.slots[k.slot-1].payload else { return false }
+        let cols=right.shape.dim[1]
+        if inner!=right.shape.dim[0] || rows<8 || cols<4 || inner<8 || inner>65536 { return false }
+        let _=matrix_count([rows,cols])?
+        let data=MatrixWork.product(x,y,rows,inner,cols,false,false,fused)
+        out=Value {kind:.Double,dim:[rows,cols],nums:move data}
+    }
+    true
+}

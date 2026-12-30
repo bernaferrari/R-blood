@@ -90,7 +90,7 @@ before relying on a specific package or native extension.
 | Test suite | Result |
 | --- | --- |
 | Shared conformance cases | 1,309 of 1,309 matched |
-| Unit tests | 805 passed |
+| Unit tests | 808 passed |
 | Runtime fixtures | 110 exited successfully |
 | Upstream R scripts | 68 exited successfully |
 

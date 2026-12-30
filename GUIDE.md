@@ -195,14 +195,24 @@ tab-separated alias and page pairs from `help/AnIndex`.
   construction live in `src/eval/`. Fitting and prediction share predictor
   transformations, interaction ordering and training factor levels.
   Dense real `solve()` reuses one pivoted LU factorization for the condition
-  estimate and every right-hand side. LU and Cholesky group four-pivot updates
-  into panels of 32 for matrices of order 96 or larger. Each trailing
-  update handles eight rows and four columns together.
+  estimate and every right-hand side. For plain stored double matrices,
+  the evaluator can read the inputs to `%*%`, `solve(a,b)` and `chol(a)`
+  directly. Factorization still owns its scratch space.
+  LU and Cholesky group four-pivot updates into panels of 16 columns
+  for orders 96–256, 24 for 257–512 and 32 above that. Serial updates
+  read the panel in place. Parallel workers share a frozen copy.
+  Custom implementations of `MatrixWork.trailing` now take a final
+  `fused:bool` argument to select the arithmetic for trailing updates.
+
   Real matrix products use compensated summation by default. For dense
   finite products, `options(matprod="blas")` selects a pure Blood SIMD
   kernel with fused multiply-add. This trades compensation for throughput
-  and can lose accuracy when large terms cancel. Use `options(matprod="default")`
-  to restore compensation. The `internal` and `default.simd` settings
+  and can lose accuracy when large terms cancel. The same option enables
+  fused trailing updates in real Cholesky and default-tolerance LU solves,
+  which can change rounding. Small Cholesky pivots and poorly conditioned
+  solves trigger a retry with separate multiplication and subtraction.
+  Use `options(matprod="default")` to restore the default arithmetic.
+  The `internal` and `default.simd` settings
   also retain compensation. Bounded integer
   products can skip the correction when all partial sums are exact. Missing
   and non-finite inputs follow the scalar product path.

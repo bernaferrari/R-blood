@@ -2051,11 +2051,11 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 }
             }
             if name is "%*%" | "crossprod" | "tcrossprod" {
-                let blas=s.options.get_view("matprod") is .Some(mode) && mode.text(0)=="blas"
+                let blas=fused_products(s)
                 return product_arguments(name,args,blas)?
             }
             let res = if name is "solve" | "chol" && !args.is_empty() {
-                Option.Some(linear_algebra_work(name,args,names)?)
+                Option.Some(linear_algebra_work(name,args,names,fused_products(s))?)
             } else { numeric(name,args,names)? }
             if name is "gaussian" | "binomial" | "quasibinomial" | "poisson" | "quasipoisson" | "Gamma" &&
                 res is .Some(fam) && fam.classes.contains("family") {

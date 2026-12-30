@@ -26,11 +26,52 @@ priv fn subtract_panel(mut a:[f64], n:u64, src:u64, dst:u64, count:u64,
     }
 }
 
-// A panel contains at most four pivots. Swap whole rows, including earlier
+// Keep the first maximum. Skip a group only if none of its lanes can
+// replace the current pivot, including ties and unordered comparisons.
+priv fn pivot_offset(column:[f64]) -> u64 {
+    let best=0u64
+    let largest=column[0].abs()
+    let i=1u64
+    while i+4<=column.len() {
+        let group=std.simd.f64x4.abs(std.simd.f64x4.load_slice(column,i))
+        if std.simd.boolx4.any(group>std.simd.f64x4.splat(largest)) {
+            for j in i..(i+4) {
+                let v=column[j].abs()
+                if v>largest { best=j; largest=v }
+            }
+        }
+        i+=4
+    }
+    for j in i..column.len() {
+        let v=column[j].abs()
+        if v>largest { best=j; largest=v }
+    }
+    best
+}
+
+// Use division, not a rounded reciprocal, even for subnormal pivots.
+priv fn divide_column(mut column:[f64],diag:f64) {
+    let scale=std.simd.f64x4.splat(diag)
+    let i=0u64
+    while i+4<=column.len() {
+        let x=std.simd.f64x4.load_slice(column,i)
+        std.simd.f64x4.store_slice(x/scale,mut column,i)
+        i+=4
+    }
+    for j in i..column.len() { column[j]/=diag }
+}
+
+// Keep a panel near 64 KiB on modest matrices. Larger matrices use
+// wider panels to amortize task scheduling and full column passes.
+priv fn panel_width(n:u64) -> u64 {
+    if n<96 { n } else if n<=256 { 16 } else if n<=512 { 24 } else { 32 }
+}
+
+// A micro-panel contains at most four pivots. Swap whole rows, including earlier
 // multipliers, so the same LU can serve the condition estimator and all RHS.
-priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> needs { MatrixWork } {
+priv fn dense_lu(mut a:Vec<f64>, n:u64,fused:bool) -> Vec<u64> needs { MatrixWork } {
     let pivots:Vec<u64> = Vec.with_capacity(n)
-    let panel=if n>=96 { 32u64 } else { n }
+    let panel=panel_width(n)
     let start=0u64
     while start<n {
         let end=std.num.min(start+4,n)
@@ -38,20 +79,17 @@ priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> needs { MatrixWork } {
         let limit=std.num.min(block+panel,n)
         for k in start..end {
             let col=k*n
-            let pivot=k
-            for i in (k+1)..n {
-                if a[col+i].abs()>a[col+pivot].abs() { pivot=i }
-            }
+            let pivot=k+pivot_offset(a[(col+k)..(col+n)])
             if a[col+pivot]==0.0 { return [] }
             pivots.push(pivot)
             if k!=pivot {
                 for j in 0..n { exchange_rows(mut a,k+j*n,pivot+j*n) }
             }
             let diag=a[col+k]
-            for i in (k+1)..n { a[col+i]/=diag }
+            divide_column(mut a[(col+k+1)..(col+n)],diag)
             for j in (k+1)..end {
                 let scale=a[k+j*n]
-                for i in (k+1)..n { a[i+j*n]-=a[col+i]*scale }
+                subtract_column(mut a[..],col,j*n,k+1,n,scale)
             }
         }
         // Solve the four unit-lower equations above each trailing column
@@ -69,7 +107,7 @@ priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> needs { MatrixWork } {
             subtract_panel(mut a[..],n,start*n+end,base+end,n-end,w,x,y,z)
         }
         if end==limit && limit<n {
-            MatrixWork.trailing(mut a,n,block,limit,false)
+            MatrixWork.trailing(mut a,n,block,limit,false,fused)
         }
         start=end
     }
@@ -78,12 +116,12 @@ priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> needs { MatrixWork } {
 
 // Operate on the transpose of R's upper triangle. Columns of L are then
 // contiguous, and the lower triangle of the input remains irrelevant.
-priv fn dense_chol(a:Vec<f64>,n:u64) -> Vec<f64> needs { MatrixWork } fails { Error } {
+priv fn dense_chol(a:Vec<f64>,n:u64,fused:bool) -> Vec<f64> needs { MatrixWork } fails { Error } {
     let l=Vec.filled<f64>(n*n,0.0)
     for j in 0..n {
         for i in j..n { l[i+j*n]=a[j+i*n] }
     }
-    let panel=if n>=96 { 32u64 } else { n }
+    let panel=panel_width(n)
     let start=0u64
     while start<n {
         let end=std.num.min(start+4,n)
@@ -92,13 +130,18 @@ priv fn dense_chol(a:Vec<f64>,n:u64) -> Vec<f64> needs { MatrixWork } fails { Er
         for k in start..end {
             let col=k*n
             let d=l[col+k]
+            // A tiny or negative Schur complement can change sign after
+            // rounding. Retry before accepting or rejecting this minor.
+            if fused && k>=panel && (!d.is_finite() || d<=a[col+k].abs()*std.f64.EPSILON.sqrt()) {
+                return dense_chol(a,n,false)?
+            }
             if d<=0.0 { fail Error { message:"the leading minor of order ${k+1} is not positive" } }
             let diag=d.sqrt()
             l[col+k]=diag
-            for i in (k+1)..n { l[col+i]/=diag }
+            divide_column(mut l[(col+k+1)..(col+n)],diag)
             for j in (k+1)..end {
                 let scale=l[col+j]
-                for i in j..n { l[i+j*n]-=l[col+i]*scale }
+                subtract_column(mut l[..],col,j*n,j,n,scale)
             }
         }
         for j in end..limit {
@@ -110,7 +153,7 @@ priv fn dense_chol(a:Vec<f64>,n:u64) -> Vec<f64> needs { MatrixWork } fails { Er
             subtract_panel(mut l[..],n,src,j*n+j,n-j,w,x,y,z)
         }
         if end==limit && limit<n {
-            MatrixWork.trailing(mut l,n,block,limit,true)
+            MatrixWork.trailing(mut l,n,block,limit,true,fused)
         }
         start=end
     }
@@ -122,6 +165,20 @@ priv fn dense_chol(a:Vec<f64>,n:u64) -> Vec<f64> needs { MatrixWork } fails { Er
         }
     }
     l
+}
+
+// Both columns belong to one workspace. Load before storing so the
+// source and destination never require two simultaneous mutable views.
+priv fn subtract_column(mut a:[f64],src:u64,dst:u64,start:u64,end:u64,weight:f64) {
+    let scale=std.simd.f64x4.splat(weight)
+    let i=start
+    while i+4<=end {
+        let x=std.simd.f64x4.load_slice(a,dst+i)
+        let y=std.simd.f64x4.load_slice(a,src+i)
+        std.simd.f64x4.store_slice(x-y*scale,mut a,dst+i)
+        i+=4
+    }
+    for k in i..end { a[dst+k]-=a[src+k]*weight }
 }
 
 // Apply one solved unknown to contiguous rows of a right-hand side.
@@ -164,21 +221,29 @@ priv fn solve_column(lu:[f64],pivots:[u64],mut rhs:[f64]) {
 
 // Solve for the top of the trailing LU columns, then subtract the panel
 // product. For Cholesky the right factor is already in the transposed panel.
-priv fn serial_trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool) {
-    let panel=a.slice(base*n,end*n)
-    trailing_columns(mut a[(end*n)..],panel,n,base,end,end,chol)
+priv fn serial_trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool,fused:bool) {
+    // The serial caller owns the entire matrix and can read earlier
+    // columns directly. Only concurrent workers need a frozen panel.
+    trailing_columns(mut a[..],[],n,base,end,end,chol,fused)
 }
 
-priv fn trailing_columns(mut a:[f64],panel:[f64],n:u64,base:u64,end:u64,first:u64,chol:bool) {
-    let count=a.len()/n
+priv fn trailing_columns(mut a:[f64],panel:[f64],n:u64,base:u64,end:u64,first:u64,chol:bool,fused:bool) {
+    let local=panel.is_empty()
+    let origin=if local { end*n } else { 0u64 }
+    let count=(a.len()-origin)/n
     let depth=end-base
     let packed=Vec.filled<f64>(depth*8,0.0)
     if !chol {
         for j in 0..count {
-            let col=j*n
+            let col=origin+j*n
             for k in base..end {
                 let scale=a[col+k]
-                for r in (k+1)..end { a[col+r]-=panel[(k-base)*n+r]*scale }
+                let start=k+1
+                if local {
+                    subtract_column(mut a,k*n,col,start,end,scale)
+                } else {
+                    update_rhs(mut a[col..(col+n)],panel,(k-base)*n,start,end,scale)
+                }
             }
         }
     }
@@ -186,62 +251,49 @@ priv fn trailing_columns(mut a:[f64],panel:[f64],n:u64,base:u64,end:u64,first:u6
     while row<n {
         let height=std.num.min(8u64,n-row)
         for k in 0..depth {
-            for r in 0..height { packed[k*8+r]=panel[k*n+row+r] }
+            if local {
+                for r in 0..height { packed[k*8+r]=a[(base+k)*n+row+r] }
+            } else {
+                for r in 0..height { packed[k*8+r]=panel[k*n+row+r] }
+            }
         }
         // Values above the diagonal are scratch until the final transpose.
         let stop=if chol { std.num.min(count,row+height-first) } else { count }
         let j=0u64
         if height==8 {
             while j+4<=stop {
-                let src=if chol { first+j } else { j*n+base }
+                let src=if chol { (if local { base*n } else { 0u64 })+first+j } else { origin+j*n+base }
                 let step=if chol { n } else { 1u64 }
                 let stride=if chol { 1u64 } else { n }
-                let d0=j*n+row
-                let v00=std.simd.f64x4.load_slice(a,d0)
-                let v04=std.simd.f64x4.load_slice(a,d0+4)
-                let d1=(j+1)*n+row
-                let v10=std.simd.f64x4.load_slice(a,d1)
-                let v14=std.simd.f64x4.load_slice(a,d1+4)
-                let d2=(j+2)*n+row
-                let v20=std.simd.f64x4.load_slice(a,d2)
-                let v24=std.simd.f64x4.load_slice(a,d2+4)
-                let d3=(j+3)*n+row
-                let v30=std.simd.f64x4.load_slice(a,d3)
-                let v34=std.simd.f64x4.load_slice(a,d3+4)
+                let dst=origin+j*n+row
+                let c0=load_rows(a,dst)
+                let c1=load_rows(a,dst+n)
+                let c2=load_rows(a,dst+2*n)
+                let c3=load_rows(a,dst+3*n)
                 for k in 0..depth {
-                    let x=std.simd.f64x4.load_slice(packed,k*8)
-                    let y=std.simd.f64x4.load_slice(packed,k*8+4)
+                    let rows=load_rows(packed,k*8)
                     let b=src+k*step
-                    let w0=std.simd.f64x4.splat(if chol { panel[b] } else { a[b] })
-                    v00=v00-x*w0
-                    v04=v04-y*w0
-                    let w1=std.simd.f64x4.splat(if chol { panel[b+stride] } else { a[b+stride] })
-                    v10=v10-x*w1
-                    v14=v14-y*w1
-                    let w2=std.simd.f64x4.splat(if chol { panel[b+2*stride] } else { a[b+2*stride] })
-                    v20=v20-x*w2
-                    v24=v24-y*w2
-                    let w3=std.simd.f64x4.splat(if chol { panel[b+3*stride] } else { a[b+3*stride] })
-                    v30=v30-x*w3
-                    v34=v34-y*w3
+                    let weights=if chol && !local { panel } else { a }
+                    subtract_rows(mut c0,rows,weights[b],fused)
+                    subtract_rows(mut c1,rows,weights[b+stride],fused)
+                    subtract_rows(mut c2,rows,weights[b+2*stride],fused)
+                    subtract_rows(mut c3,rows,weights[b+3*stride],fused)
                 }
-                std.simd.f64x4.store_slice(v00,mut a,d0)
-                std.simd.f64x4.store_slice(v04,mut a,d0+4)
-                std.simd.f64x4.store_slice(v10,mut a,d1)
-                std.simd.f64x4.store_slice(v14,mut a,d1+4)
-                std.simd.f64x4.store_slice(v20,mut a,d2)
-                std.simd.f64x4.store_slice(v24,mut a,d2+4)
-                std.simd.f64x4.store_slice(v30,mut a,d3)
-                std.simd.f64x4.store_slice(v34,mut a,d3+4)
+                store_rows(c0,mut a,dst)
+                store_rows(c1,mut a,dst+n)
+                store_rows(c2,mut a,dst+2*n)
+                store_rows(c3,mut a,dst+3*n)
                 j+=4
             }
         }
         for col in j..stop {
-            let dst=col*n+row
+            let dst=origin+col*n+row
             for r in 0..height {
                 let value=a[dst+r]
                 for k in 0..depth {
-                    let weight=if chol { panel[k*n+first+col] } else { a[col*n+base+k] }
+                    let weight=if !chol { a[origin+col*n+base+k] }
+                        else if local { a[(base+k)*n+first+col] }
+                        else { panel[k*n+first+col] }
                     value-=packed[k*8+r]*weight
                 }
                 a[dst+r]=value

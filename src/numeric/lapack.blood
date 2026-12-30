@@ -337,7 +337,7 @@ priv fn dtrcon_rcond(a: Vec<f64>, n: u64, upper: bool, one_norm: bool) -> f64 {
 priv fn dgecon_rcond(a_in: Vec<f64>, n: u64, one_norm: bool) -> f64 {
     if n == 0 { return 1.0 }
     let lu=a_in.clone()
-    let pivots=provide { MatrixWork.Serial } { dense_lu(mut lu,n) }
+    let pivots=provide { MatrixWork.Serial } { dense_lu(mut lu,n,false) }
     if pivots.is_empty() { return 0.0 }
     factored_rcond(a_in,lu,n,one_norm)
 }

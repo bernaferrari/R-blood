@@ -55,3 +55,30 @@ test "parallel matrix products and panel updates match serial evaluation" {
         assert pool.run_parallel("sum(1:3)")?.nums==[6.0]
     }
 }
+
+test "borrowed matrices preserve input identity, attributes and evaluation" {
+    let s=Session.new()
+    let _=s.run("set.seed(55);x<-matrix(rnorm(97*97),97);a<-crossprod(x)+diag(97);b<-runif(97);original<-a;stopifnot(identical(a%*%x,(a+0)%*%(x+0)),identical(chol(a),chol(a+0)),identical(solve(a,b),solve(a+0,b+0)),identical(a,original))")?
+    let _=s.run("dimnames(a)<-list(as.character(1:97),NULL);stopifnot(identical(rownames(a%*%x),rownames(a)));x[1,1]<-NA_real_;stopifnot(all(is.na((x%*%a)[1,])))")?
+}
+
+test "SIMD triangular solves retain direction, stride and first pivot ties" {
+    assert pivot_offset([0.0,1.0,-9.0,2.0,9.0,9.0])==2
+    let s=Session.new()
+    let _=s.run("set.seed(1);a<-chol(crossprod(matrix(rnorm(37*37),37))+diag(37));b<-matrix(runif(37*3),37);stopifnot(max(abs(a%*%backsolve(a,b)-b))<1e-11,max(abs(t(a)%*%forwardsolve(t(a),b)-b))<1e-11)")?
+}
+
+test "fused updates agree across workers and preserve singularity checks" {
+    provide { std.tasks.PoolTasks } {
+        let s=Session.new()
+        let _=s.run("options(matprod='blas');set.seed(7);m<-matrix(rnorm(259*259),259);a<-crossprod(m)+diag(259);b<-runif(259)")?
+        for expr in ["chol(a)","solve(a,b)","solve(m,b)"] {
+            let ref=s.run(expr)?
+            let parallel=s.run_parallel(expr)?
+            assert ref.nums==parallel.nums
+        }
+        let _=s.run("stopifnot(max(abs(a%*%solve(a,b)-b))<1e-10,max(abs(crossprod(chol(a))-a))<1e-9);a[259,]<-a[1,];a[,259]<-a[,1]")?
+        assert (try s.run("solve(a,b)")).is_err()
+        assert (try s.run("chol(diag(c(rep(1,258),-1)))")).is_err()
+    }
+}

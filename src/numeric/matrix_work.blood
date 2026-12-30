@@ -4,15 +4,15 @@ namespace rblood
 // Each task owns whole output columns and retains the scalar reduction order.
 pub service MatrixWork {
     fn product(x:Vec<f64>,y:Vec<f64>,rows:u64,inner:u64,cols:u64,tx:bool,ty:bool,blas:bool) -> Vec<f64>
-    fn trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool)
+    fn trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool,fused:bool)
 }
 
 pub layer MatrixWork.Serial: MatrixWork {
     fn product(x:Vec<f64>,y:Vec<f64>,rows:u64,inner:u64,cols:u64,tx:bool,ty:bool,blas:bool) -> Vec<f64> {
         dense_product(x,y,rows,inner,cols,tx,ty,blas)
     }
-    fn trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool) {
-        serial_trailing(mut a,n,base,end,chol)
+    fn trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool,fused:bool) {
+        serial_trailing(mut a,n,base,end,chol,fused)
     }
 }
 
@@ -23,9 +23,9 @@ pub layer MatrixWork.Pool: MatrixWork needs { std.tasks.Tasks } {
         }
         parallel_product(x,y,rows,inner,cols,tx,ty,blas)
     }
-    fn trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool) {
+    fn trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool,fused:bool) {
         if n-end<160 || std.tasks.Tasks.width()<2 {
-            serial_trailing(mut a,n,base,end,chol)
+            serial_trailing(mut a,n,base,end,chol,fused)
             return
         }
         // Freeze just the completed panel. The next pivot cannot run
@@ -33,7 +33,7 @@ pub layer MatrixWork.Pool: MatrixWork needs { std.tasks.Tasks } {
         let panel=a.slice(base*n,end*n)
         let span=16u64
         std.tasks.par_for_chunks_mut(mut a[(end*n)..],n*span) { chunk,mut columns =>
-            trailing_columns(mut columns,panel,n,base,end,end+chunk*span,chol)
+            trailing_columns(mut columns,panel,n,base,end,end+chunk*span,chol,fused)
         }
     }
 }
@@ -57,7 +57,7 @@ priv fn parallel_product(x:Vec<f64>,y:Vec<f64>,rows:u64,inner:u64,cols:u64,
         }
     }
     let out=Vec.filled<f64>(rows*cols,0.0)
-    let span=if cols>=128 { 8u64 } else { 4u64 }
+    let span=if direct { 6u64 } else if cols>=128 { 8u64 } else { 4u64 }
     std.tasks.par_for_chunks_mut(mut out[..],rows*span) { chunk,mut block =>
         let start=chunk*span
         let count=block.len()/rows

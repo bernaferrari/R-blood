@@ -6,15 +6,19 @@ namespace rblood
 priv fn dense_product_input(v:Value) -> bool {
     if v.custom.is_some() || v.mapping.is_some() || v.nums.len()!=v.len() { return false }
     for missing in v.na { if missing { return false } }
+    bounded_matrix_data(v.nums)
+}
+
+priv fn bounded_matrix_data(xs:[f64]) -> bool {
     let limit=std.simd.f64x4.splat(1.0e140)
     let i=0u64
-    while i+4<=v.nums.len() {
-        let x=std.simd.f64x4.load_slice(v.nums,i)
+    while i+4<=xs.len() {
+        let x=std.simd.f64x4.load_slice(xs,i)
         if !std.simd.boolx4.all(std.simd.f64x4.abs(x)<=limit) { return false }
         i+=4
     }
-    for k in i..v.nums.len() {
-        if !v.nums[k].is_finite() || v.nums[k].abs()>1.0e140 { return false }
+    for k in i..xs.len() {
+        if !xs[k].is_finite() || xs[k].abs()>1.0e140 { return false }
     }
     true
 }
@@ -41,52 +45,71 @@ priv fn product_step(mut total:simd<f64,4>,mut correction:simd<f64,4>,term:simd<
     total=next
 }
 
+// Products and factorization updates share the same eight-row layout.
+@derive(Copy)
+priv struct EightRows {
+    lo:simd<f64,4>
+    hi:simd<f64,4>
+}
+
+priv fn load_rows(a:[f64],i:u64) -> EightRows {
+    EightRows { lo:std.simd.f64x4.load_slice(a,i),hi:std.simd.f64x4.load_slice(a,i+4) }
+}
+
+priv fn store_rows(v:EightRows,mut a:[f64],i:u64) {
+    std.simd.f64x4.store_slice(v.lo,mut a,i)
+    std.simd.f64x4.store_slice(v.hi,mut a,i+4)
+}
+
+priv fn add_rows(mut dst:EightRows,x:EightRows,weight:f64) {
+    let w=std.simd.f64x4.splat(weight)
+    dst.lo=std.simd.f64x4.fma(x.lo,w,dst.lo)
+    dst.hi=std.simd.f64x4.fma(x.hi,w,dst.hi)
+}
+
+priv fn subtract_rows(mut dst:EightRows,x:EightRows,weight:f64,fused:bool) {
+    if fused { add_rows(mut dst,x,-weight); return }
+    let w=std.simd.f64x4.splat(weight)
+    dst.lo=dst.lo-x.lo*w
+    dst.hi=dst.hi-x.hi*w
+}
+
 priv fn product_columns(left:[f64],right:[f64],mut out:[f64],rows:u64,inner:u64,
                         cols:u64,offset:u64,width:u64,trans_y:bool,symmetric:bool,direct:bool,right_rows:u64) {
     let step=if trans_y { right_rows } else { 1u64 }
     let first=if symmetric { offset } else { 0u64 }
-    // Four adjacent columns share a packed left tile. Direct accumulation
+    // Six adjacent columns share a packed left tile. Direct accumulation
     // is exact for bounded integers and opt-in for floating-point inputs.
     let next=first
     if direct && width==8 {
         let stride=if trans_y { 1u64 } else { inner }
-        while next+4<=cols {
+        while next+6<=cols {
             let base=next*stride
-            let a0=std.simd.f64x4.splat(0.0)
-            let b0=a0
-            let a1=a0
-            let b1=a0
-            let a2=a0
-            let b2=a0
-            let a3=a0
-            let b3=a0
+            let zero=std.simd.f64x4.splat(0.0)
+            let c0=EightRows { lo:zero,hi:zero }
+            let c1=c0
+            let c2=c0
+            let c3=c0
+            let c4=c0
+            let c5=c0
             for k in 0..inner {
-                let x=std.simd.f64x4.load_slice(left,k*8)
-                let z=std.simd.f64x4.load_slice(left,k*8+4)
+                let rows8=load_rows(left,k*8)
                 let pos=base+k*step
-                let y0=std.simd.f64x4.splat(right[pos])
-                let y1=std.simd.f64x4.splat(right[pos+stride])
-                let y2=std.simd.f64x4.splat(right[pos+2*stride])
-                let y3=std.simd.f64x4.splat(right[pos+3*stride])
-                a0=std.simd.f64x4.fma(x,y0,a0)
-                b0=std.simd.f64x4.fma(z,y0,b0)
-                a1=std.simd.f64x4.fma(x,y1,a1)
-                b1=std.simd.f64x4.fma(z,y1,b1)
-                a2=std.simd.f64x4.fma(x,y2,a2)
-                b2=std.simd.f64x4.fma(z,y2,b2)
-                a3=std.simd.f64x4.fma(x,y3,a3)
-                b3=std.simd.f64x4.fma(z,y3,b3)
+                add_rows(mut c0,rows8,right[pos])
+                add_rows(mut c1,rows8,right[pos+stride])
+                add_rows(mut c2,rows8,right[pos+2*stride])
+                add_rows(mut c3,rows8,right[pos+3*stride])
+                add_rows(mut c4,rows8,right[pos+4*stride])
+                add_rows(mut c5,rows8,right[pos+5*stride])
             }
             let dst=next*rows+offset
-            std.simd.f64x4.store_slice(a0,mut out,dst)
-            std.simd.f64x4.store_slice(b0,mut out,dst+4)
-            std.simd.f64x4.store_slice(a1,mut out,dst+rows)
-            std.simd.f64x4.store_slice(b1,mut out,dst+rows+4)
-            std.simd.f64x4.store_slice(a2,mut out,dst+2*rows)
-            std.simd.f64x4.store_slice(b2,mut out,dst+2*rows+4)
-            std.simd.f64x4.store_slice(a3,mut out,dst+3*rows)
-            std.simd.f64x4.store_slice(b3,mut out,dst+3*rows+4)
-            next+=4
+            store_rows(c0,mut out,dst)
+            store_rows(c1,mut out,dst+rows)
+            store_rows(c2,mut out,dst+2*rows)
+            store_rows(c3,mut out,dst+3*rows)
+            store_rows(c4,mut out,dst+4*rows)
+            store_rows(c5,mut out,dst+5*rows)
+            next+=6
         }
     }
     for j in next..cols {

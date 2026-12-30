@@ -301,6 +301,14 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             return out
         }
     }
+    if name is "%*%" | "solve" | "chol" {
+        let out=Value {}
+        if borrowed_matrix_call(s,env,name,call,mut out)? {
+            for i in 1..call.args.len() { evaluation_step(mut s)? }
+            s.visible=true
+            return out
+        }
+    }
     if stored_primitive(s,env,name,call)? is .Some(value) {
         s.visible = true
         return value.clone()

@@ -1,10 +1,10 @@
 namespace rblood
 
 priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    provide { MatrixWork.Serial } { linear_algebra_work(name,args,names)? }
+    provide { MatrixWork.Serial } { linear_algebra_work(name,args,names,false)? }
 }
 
-priv fn linear_algebra_work(name:str,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error } {
+priv fn linear_algebra_work(name:str,args:Vec<Value>,names:Vec<str>,fused:bool) -> Value needs { MatrixWork } fails { Error } {
     let triangular = name == "backsolve" || name == "forwardsolve"
     let key = if triangular { if name == "backsolve" { "r" } else { "l" } }
         else if name == "solve" { "a" } else { "x" }
@@ -17,12 +17,12 @@ priv fn linear_algebra_work(name:str,args:Vec<Value>,names:Vec<str>) -> Value ne
             promoted.attrs.insert("dimnames", Value { kind: .List, items: [Value { kind: .Character, strings: promoted.names.clone() }, Value {}] })
             promoted.names.clear()
         }
-        return matrix_algebra(name,promoted,args,names,triangular)?
+        return matrix_algebra(name,promoted,args,names,triangular,fused)?
     }
-    matrix_algebra(name,a,args,names,triangular)?
+    matrix_algebra(name,a,args,names,triangular,fused)?
 }
 
-priv fn matrix_algebra(name:str,a:Value,args:Vec<Value>,names:Vec<str>,triangular:bool) -> Value needs { MatrixWork } fails { Error } {
+priv fn matrix_algebra(name:str,a:Value,args:Vec<Value>,names:Vec<str>,triangular:bool,fused:bool) -> Value needs { MatrixWork } fails { Error } {
     let (rows, cols) = matrix_shape(a)?
     if name == "solve" && (a.kind == .Complex || (argument(names,"b",1) is .Some(j) && args[j].kind == .Complex)) {
         if argument(names,"b",1) is .Some(k) { return complex_solve(a,args[k])? }
@@ -74,7 +74,7 @@ priv fn matrix_algebra(name:str,a:Value,args:Vec<Value>,names:Vec<str>,triangula
     }
     if name == "chol" {
         if io_flag(args,names,"pivot",1,false) { return pivoted_cholesky(a,rows,math_arg(args,names,"tol",2,-1.0)?)? }
-        return cholesky(a, rows)?
+        return cholesky(a,rows,fused)?
     }
     if name == "det" {
         if a.kind == .Complex { fail Error { message: "'determinant' not currently defined for complex matrices" } }
@@ -113,7 +113,7 @@ priv fn matrix_algebra(name:str,a:Value,args:Vec<Value>,names:Vec<str>,triangula
         return triangular_solve(a.nums, move rhs, n, rows, upper, transpose)?
     }
     let tol=if name=="solve" { math_arg(args,names,"tol",2,std.f64.EPSILON)? } else { 0.0 }
-    let ans=solve_with_tolerance(a,move rhs,n,false,tol)?
+    let ans=solve_with_tolerance(a.nums,move rhs,n,false,tol,fused)?
     if name == "solve" && argument(names, "b", 1).is_none() {
         if a.attrs.get_view("dimnames") is .Some(dn) && dn.items.len() == 2 &&
             (dn.items[0].kind != .Null || dn.items[1].kind != .Null) {
@@ -141,20 +141,26 @@ priv fn right_hand_side(b: Value, n: u64, truncate: bool) -> Value fails { Error
 }
 
 // Compute the upper triangle U with t(U) %*% U == a.
-priv fn cholesky(a: Value, n: u64) -> Value needs { MatrixWork } fails { Error } {
-    let u=dense_chol(a.nums,n)?
+priv fn cholesky(a: Value,n:u64,fused:bool) -> Value needs { MatrixWork } fails { Error } {
+    let u=dense_chol(a.nums,n,fused)?
     Value { kind: .Double, nums: move u, dim: a.dim.clone(), attrs: a.attrs.clone() }
 }
 
 priv fn pivoted_solve(a: Value, move rhs: Value, n: u64, determinant: bool) -> Value fails { Error } {
-    provide { MatrixWork.Serial } { solve_with_tolerance(a,move rhs,n,determinant,0.0)? }
+    provide { MatrixWork.Serial } { solve_with_tolerance(a.nums,move rhs,n,determinant,0.0,false)? }
 }
 
-priv fn solve_with_tolerance(a:Value,move rhs:Value,n:u64,determinant:bool,tol:f64) -> Value needs { MatrixWork } fails { Error } {
-    let lu=a.nums.clone()
-    let pivots=dense_lu(mut lu,n)
+priv fn solve_with_tolerance(a:Vec<f64>,move rhs:Value,n:u64,determinant:bool,tol:f64,fused:bool) -> Value needs { MatrixWork } fails { Error } {
+    let lu=a.clone()
+    // Keep explicit tolerance decisions and determinant signs on the
+    // original arithmetic path. Retry ill-conditioned fused solves there.
+    let fast=fused && !determinant && tol==std.f64.EPSILON && n>=96
+    let pivots=dense_lu(mut lu,n,fast)
     if tol>0.0 {
-        let rcond=if pivots.is_empty() { 0.0 } else { factored_rcond(a.nums,lu,n,true) }
+        let rcond=if pivots.is_empty() { 0.0 } else { factored_rcond(a,lu,n,true) }
+        if fast && (!rcond.is_finite() || rcond<=std.f64.EPSILON.sqrt()) {
+            return solve_with_tolerance(a,move rhs,n,false,tol,false)?
+        }
         if rcond<tol {
             fail Error { message:"system is computationally singular: reciprocal condition number = $rcond" }
         }
@@ -190,6 +196,22 @@ priv fn exchange_rows(mut data: Vec<f64>, a: u64, b: u64) {
 priv fn triangular_solve(a: Vec<f64>, move rhs: Value, n: u64, stride: u64, upper: bool, transpose: bool) -> Value fails { Error } {
     let backwards = upper != transpose
     for j in 0..(rhs.len() / n) {
+        // Apply each solved entry down a contiguous column. Every row
+        // still sees subtractions in exactly the original order.
+        if !transpose {
+            let column=j*n
+            for step in 0..n {
+                let k=if backwards { n-1-step } else { step }
+                let diag=a[k+k*stride]
+                if diag==0.0 { fail Error { message:"singular matrix in 'backsolve'. First zero in diagonal [${k+1}]" } }
+                let v=rhs.nums[column+k]/diag
+                rhs.nums[column+k]=v
+                let start=if backwards { 0u64 } else { k+1 }
+                let end=if backwards { k } else { n }
+                update_rhs(mut rhs.nums[column..(column+n)],a,k*stride,start,end,v)
+            }
+            continue
+        }
         for step in 0..n {
             let i = if backwards { n-1-step } else { step }
             let diagonal_entry = a[i+i*stride]
@@ -197,7 +219,7 @@ priv fn triangular_solve(a: Vec<f64>, move rhs: Value, n: u64, stride: u64, uppe
             let y = rhs.nums[i+j*n]
             for done in 0..step {
                 let k = if backwards { n-1-done } else { done }
-                let offset = if transpose { k+i*stride } else { i+k*stride }
+                let offset = k+i*stride
                 y -= a[offset] * rhs.nums[k+j*n]
             }
             rhs.nums[i+j*n] = y / diagonal_entry
