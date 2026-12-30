@@ -36,19 +36,22 @@ economy and weight.
 
 ## Draw a plot
 
-Click a plot to see its R script, or run the commands below to save both images.
+This view of Mount Eden uses R’s built-in `volcano` dataset. The
+[plotting script](examples/volcano.R) projects the elevation grid onto
+the page and shades each face by height and slope.
 
-| Density of 1,800 simulated points | Quarterly sales by region |
-| :---: | :---: |
-| [![Density plot with a dark diagonal band](examples/density.png)](examples/density.R) | [![Quarterly sales heatmap with a trend line for each of six regions](examples/sales.svg)](examples/sales.R) |
+[![Mount Eden’s crater and ridges drawn in a coral and gold mesh on dark plum](examples/volcano.png)](examples/volcano.R)
 
 ```sh
-./rblood --export density.png density.png examples/density.R
-./rblood --export sales.svg sales.svg examples/sales.R
+./rblood --export volcano.png volcano.png examples/volcano.R
 ```
 
 Scripts write files in memory. With `--export`, the first path names the file
 inside R and the second tells `rblood` where to save it on your machine.
+
+More examples include a [density plot](examples/density.R), a
+[sales heatmap with trend lines](examples/sales.R) and
+[clustered data](examples/heatmap.R).
 
 ## How fast is it?
 
