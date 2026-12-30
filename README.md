@@ -47,9 +47,14 @@ ways to build a dendrogram in [clusters.R](examples/clusters.R).
 
 ## How fast is it?
 
-**1,000 linear fits took 144.8 ms of CPU time in Blood and 289.5 ms in GNU R**
-on an Apple M2 Max. Both programs ran the same R code and printed the final
-coefficients once.
+On an Apple M2 Max, R in Blood used **about half the CPU time** of GNU R
+for 1,000 linear fits. Both ran `lm(mpg ~ wt, mtcars)` in a
+single process and printed the final coefficients once.
+
+[![Median CPU time in milliseconds for R in Blood and GNU R across startup, one fit and 1,000 fits](benchmarks/cpu.svg)](benchmarks/README.md)
+
+<details>
+<summary>View timings as a table</summary>
 
 | Work per process | R in Blood | GNU R 4.6.2 |
 | --- | ---: | ---: |
@@ -57,11 +62,12 @@ coefficients once.
 | Fit `lm(mpg ~ wt, mtcars)` once | 14.2 ms | 110.9 ms |
 | Fit it 1,000 times | 144.8 ms | 289.5 ms |
 
-Each cell is the median of 11 fresh processes after two warmups. The
-[benchmark harness](benchmarks/) alternates execution order and checks that
-both programs print identical output. CPU time includes startup and exit,
-which account for much of the single-fit cost. The results describe this
-model and machine. See the [individual CPU and wall times](benchmarks/results.json).
+</details>
+
+Each bar shows the median of 11 fresh processes after two warmups.
+The first row gives a baseline for startup, printing and exit. The [benchmark harness](benchmarks/)
+alternates execution order and checks that both programs print identical
+output. See the [individual CPU and wall times](benchmarks/results.json).
 
 ## Inside the interpreter
 

@@ -16,10 +16,13 @@ any stderr or a difference in stdout. The regression workloads print the
 final coefficients rounded to four decimal places.
 
 [results.json](results.json) records each process's user plus system CPU
-time and wall time in milliseconds. The table in the [README](../README.md)
-uses median CPU time. Startup, evaluation, printing and exit are included.
+time and wall time in milliseconds. The chart and table in the [README](../README.md)
+show median CPU time. Startup, evaluation, printing and exit are included.
 The CLIs initialize different environments, so the first workload is useful
 for interpreting the cost of a single fit.
+
+Run `python3 benchmarks/chart.py` with Python 3.10 or later to regenerate
+[the chart](cpu.svg) from the checked-in samples.
 
 The recorded [source snapshot](https://github.com/bernaferrari/R-rust/tree/9c3836b9759d084a68bc3046b35e8b1a81d0a55d/blood)
 is identified by its Git tree in the results file.
