@@ -40,7 +40,11 @@ priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
         }
         return logical(false)
     }
-    idx.sort_by { a, b => if reverse { vector_order(x, b, a) } else { vector_order(x, a, b) } }
+    if radix_candidate(x) {
+        numeric_radix(mut idx,x,reverse,true)
+    } else {
+        idx.sort_by { a, b => if reverse { vector_order(x, b, a) } else { vector_order(x, a, b) } }
+    }
     if na_last == 0.0 {
         absent.append_copy(idx)
         idx = move absent

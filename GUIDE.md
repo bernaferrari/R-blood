@@ -200,6 +200,12 @@ tab-separated alias and page pairs from `help/AnIndex`.
   and retain compensated summation in the original order. Bounded integer
   products can skip the correction when all partial sums are exact. Missing
   and non-finite inputs follow the scalar product path.
+  For symmetric matrices of order 64 or more, `eigen(only.values=TRUE)`
+  reduces the lower triangle to tridiagonal form and uses shifted QL.
+  Requests for eigenvectors still use Jacobi rotations. Complete finite
+  matrices can reuse centered columns in `cov()` and `cor()`, including
+  per-column ranks for Spearman correlation. Inputs needing pairwise
+  deletion keep the per-pair calculation.
   The spline bases from `splines::ns()` and `splines::bs()` store the
   training knots and boundary conditions for new observations. Natural
   splines continue linearly beyond the boundaries. `princomp()` accepts

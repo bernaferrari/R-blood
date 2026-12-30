@@ -1,0 +1,26 @@
+namespace rblood
+
+test "column covariance and correlation agree with individual pairs across tile boundaries" {
+    let s=Session.new()
+    let _=s.run("set.seed(12);x<-matrix(rnorm(133),19,7); y<-matrix(rnorm(95),19,5); a<-cor(x); b<-cov(x,y);stopifnot(identical(a,t(a)),abs(a[7,2]-cor(x[,7],x[,2]))<1e-12,abs(b[6,5]-cov(x[,6],y[,5]))<1e-12)")?
+    let _=s.run("x[,2]<-1; a<-cor(x);stopifnot(a[2,2]==1,is.na(a[2,7]),is.na(a[7,2]));x[1,1]<-NA;stopifnot(is.na(cov(x)[1,3]),is.finite(cov(x,use='pairwise.complete.obs')[1,3]))")?
+    let _=s.run("x<-round(y); a<-cor(x,method='spearman'); stopifnot(abs(a[1,5]-cor(x[,1],x[,5],method='spearman'))<1e-12)")?
+}
+
+test "radix permutations are stable through ties, missing values, sign and direction" {
+    let s=Session.new()
+    let _=s.run("x<-rep(c(-Inf,-0,Inf,0,NA,NaN,3,-5),200);i<-order(x,na.last=NA);stopifnot(length(i)==1200,all(i[1:200]==seq(1,1600,8)),all(i[401:404]==c(2,4,10,12)),all(sort(x)==x[i]))")?
+    let _=s.run("key<-rep(c(2,1,1,2),300);subkey<-rep(c(3,2,4,1),300);o<-order(key,subkey,decreasing=c(FALSE,TRUE));stopifnot(all(o[1:300]==seq(3,1200,4)),all(o[901:1200]==seq(4,1200,4)))")?
+    let _=s.run("j<-order(x,decreasing=TRUE,na.last=FALSE);stopifnot(all(j[1:4]==c(5,6,13,14)),all(j[401:600]==seq(3,1600,8)));set.seed(42);z<-runif(1025);stopifnot(all(diff(z[order(z)])>=0),all(diff(sort(z,decreasing=TRUE))<=0))")?
+}
+
+test "dense arithmetic preserves attributes, scalar direction, tails and exceptional values" {
+    let s=Session.new()
+    let _=s.run("x<-matrix(as.double(1:35),5); a<-2-x; b<-3/x;stopifnot(identical(dim(a),dim(x)),a[5,7]==-33,b[5,7]==3/35,all(x+x==2*x),all(x*x==x^2));x[1]<-NaN;stopifnot(is.nan(mean(x)),mean(x,na.rm=TRUE)==18.5);x[2]<-NA;stopifnot(is.na((x+2)[2]))")?
+}
+
+test "symmetric values match the Jacobi path and retain repeated roots" {
+    let s=Session.new()
+    let _=s.run("set.seed(3);x<-matrix(runif(65*65),65);a<-x+t(x);v<-eigen(a,symmetric=TRUE,only.values=TRUE);w<-eigen(a,symmetric=TRUE);stopifnot(is.null(v$$vectors),max(abs(v$$values-w$$values))<1e-10)")?
+    let _=s.run("d<-rep(c(2,1),32);stopifnot(all(eigen(diag(d),symmetric=TRUE,only.values=TRUE)$$values==sort(d,decreasing=TRUE)));u<-eigen(matrix(1,64,64),symmetric=TRUE,only.values=TRUE)$$values;stopifnot(abs(u[1]-64)<1e-11,max(abs(u[-1]))<1e-11)")?
+}

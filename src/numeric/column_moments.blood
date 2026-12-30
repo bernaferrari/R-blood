@@ -1,0 +1,72 @@
+namespace rblood
+
+priv struct CenteredColumns {
+    values: Vec<f64>
+    norms: Vec<f64>
+}
+
+// Complete observations share a mean and (for Spearman) a single ranking
+// across every pair containing the column. Preserve the scalar summation order.
+priv fn center_columns(x:Vec<f64>,n:u64,p:u64,ranks:bool) -> CenteredColumns {
+    let values=x.clone()
+    let norms=Vec.with_capacity<f64>(p)
+    for j in 0..p {
+        let base=j*n
+        if ranks {
+            let ranked=midranks(x.slice(base,base+n)).0
+            for i in 0..n { values[base+i]=ranked[i] }
+        }
+        let mean:f64=0.0
+        for i in 0..n { mean+=values[base+i] }
+        mean/=n.to_f64()
+        let ss:f64=0.0
+        for i in 0..n {
+            let v=values[base+i]-mean
+            values[base+i]=v
+            ss+=v*v
+        }
+        norms.push(ss.sqrt())
+    }
+    CenteredColumns {values:move values,norms:move norms}
+}
+
+// Compute four independent dot products per pass through the right column.
+// Mirroring is valid only for the one-argument covariance/correlation form.
+priv fn column_moments(mut out:Value, x:CenteredColumns, y:CenteredColumns,
+                        n:u64, correlation:bool, symmetric:bool) {
+    let p=x.norms.len()
+    let q=y.norms.len()
+    let packed=Vec.filled<f64>(4*n,0.0)
+    let base=0u64
+    while base<p {
+        let width=std.num.min(p-base,4u64)
+        for i in 0..n {
+            for r in 0..width { packed[4*i+r]=x.values[(base+r)*n+i] }
+        }
+        let first=if symmetric { base } else { 0u64 }
+        for j in first..q {
+            let sum=std.simd.f64x4.splat(0.0)
+            for i in 0..n {
+                let v=std.simd.f64x4.load_slice(packed,4*i)
+                sum=sum+v*std.simd.f64x4.splat(y.values[j*n+i])
+            }
+            let dots=std.simd.f64x4.to_array(sum)
+            for r in 0..width {
+                let k=base+r
+                if symmetric && k>j { continue }
+                let value=if !correlation { dots[r]/(n-1).to_f64() }
+                    else if symmetric && k==j { 1.0 }
+                    else if x.norms[k]==0.0 || y.norms[j]==0.0 { std.f64.NAN }
+                    else { (dots[r]/(x.norms[k]*y.norms[j])).clamp(-1.0,1.0) }
+                if value.is_nan() {
+                    out.mark_na(j*p+k)
+                    if symmetric { out.mark_na(k*p+j) }
+                } else {
+                    out.nums[j*p+k]=value
+                    if symmetric { out.nums[k*p+j]=value }
+                }
+            }
+        }
+        base+=width
+    }
+}

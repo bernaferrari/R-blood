@@ -77,6 +77,19 @@ priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: 
         let rlabels = if x.dim.len() == 2 { axis_labels(x, 1) } else { [] }
         let clabels = if yv_obj.dim.len() == 2 { axis_labels(yv_obj, 1) } else { [] }
         if !rlabels.is_empty() || !clabels.is_empty() { label_matrix(mut out, rlabels, clabels) }
+        // Pairwise deletion requires different observations for each pair.
+        // Keep that path for any missing or non-finite data.
+        if !kendall && nr>=2 && nc1>=4 && nc2>=4 && x.is_numeric() && yv_obj.is_numeric() &&
+            dense_product_input(x) && (other.is_none() || dense_product_input(yv_obj)) {
+            let left=center_columns(x.nums,nr,nc1,spearman)
+            if other.is_none() {
+                column_moments(mut out,left,left,nr,name=="cor",true)
+            } else {
+                let right=center_columns(yv_obj.nums,nr,nc2,spearman)
+                column_moments(mut out,left,right,nr,name=="cor",false)
+            }
+            return out
+        }
         let keep_rows: Vec<u64> = []
         if complete {
             for i in 0..nr {
@@ -214,15 +227,23 @@ priv fn ordered_summary(name: str, x: Value, args: Vec<Value>, names: Vec<str>, 
     let total = Accumulator {}
     let n: u64 = 0
     let sorted: Vec<f64> = []
-    for i in 0..x.len() {
-        if x.is_na(i) || x.is_nan(i) {
-            if remove { continue }
-            if median { return missing(x.kind) }
-            if !average { fail Error { message: "missing values and NaN's not allowed if 'na.rm' is FALSE" } }
-            if x.is_na(i) { return missing(.Double) }
+    if average && trim<=0.0 && plain_numeric_buffer(x) {
+        for value in x.nums {
+            if remove && value.is_nan() { continue }
+            accumulate_number(mut total,value)
+            n+=1
         }
-        if average && trim <= 0.0 { accumulate_number(mut total, x.nums[i]) } else { sorted.push(x.nums[i]) }
-        n += 1
+    } else {
+        for i in 0..x.len() {
+            if x.is_na(i) || x.is_nan(i) {
+                if remove { continue }
+                if median { return missing(x.kind) }
+                if !average { fail Error { message: "missing values and NaN's not allowed if 'na.rm' is FALSE" } }
+                if x.is_na(i) { return missing(.Double) }
+            }
+            if average && trim <= 0.0 { accumulate_number(mut total, x.nums[i]) } else { sorted.push(x.nums[i]) }
+            n += 1
+        }
     }
     if average && trim <= 0.0 {
         let sum = accumulated_number(total)

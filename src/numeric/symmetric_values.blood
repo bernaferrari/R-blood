@@ -1,0 +1,112 @@
+namespace rblood
+
+// Reduce a scaled real symmetric matrix to a tridiagonal by Householder
+// similarities. Only the lower triangle is read. The vectors are scratch
+// because the caller requested eigenvalues alone.
+priv fn symmetric_values(mut a:Vec<f64>,n:u64,scale:f64) -> Option<Value> {
+    let d=Vec.filled<f64>(n,0.0)
+    let e=Vec.filled<f64>(n,0.0)
+    let v=Vec.filled<f64>(n,0.0)
+    let w=Vec.filled<f64>(n,0.0)
+    for j in 0..n {
+        for i in j..n { a[i+j*n]/=scale }
+    }
+    for k in 0..(n-2) {
+        let first=k+1
+        let base=k*n
+        d[k]=a[k+base]
+        let size:f64=0.0
+        for i in (first+1)..n { size=size.max(a[base+i].abs()) }
+        if size==0.0 {
+            e[k]=a[base+first]
+            continue
+        }
+        size=size.max(a[base+first].abs())
+        let ss:f64=0.0
+        for i in first..n {
+            let x=a[base+i]/size
+            ss+=x*x
+            v[i]=x
+            w[i]=0.0
+        }
+        let alpha = -ss.sqrt().copysign(v[first])
+        e[k]=alpha*size
+        v[first]-=alpha
+        let norm=(ss-alpha*(a[base+first]/size)).sqrt()
+        // v has squared length two, so H = I - v v'. Form A v
+        // from each stored entry once, accounting for its mirror.
+        for i in first..n { v[i]/=norm }
+        for j in first..n {
+            let col=j*n
+            let x=v[j]
+            let sum=a[col+j]*x
+            for i in (j+1)..n {
+                let z=a[col+i]
+                sum+=z*v[i]
+                w[i]+=z*x
+            }
+            w[j]+=sum
+        }
+        let dot:f64=0.0
+        for i in first..n { dot+=w[i]*v[i] }
+        for i in first..n { w[i]-=0.5*dot*v[i] }
+        for j in first..n {
+            let col=j*n
+            let x=v[j]
+            let y=w[j]
+            for i in j..n { a[col+i]-=x*w[i]+y*v[i] }
+        }
+    }
+    d[n-2]=a[(n-2)*(n+1)]
+    d[n-1]=a[n*n-1]
+    e[n-2]=a[(n-1)*n-1]
+    if !tridiagonal_ql(mut d,mut e) { return .None }
+    for i in 0..n {
+        if !d[i].is_finite() { return .None }
+        d[i]*=scale
+    }
+    d.sort_by { x,y => if x>y { .Less } else if x<y { .Greater } else { .Equal } }
+    .Some(eigen_result(Value {kind:.Double,nums:move d},Value {},true))
+}
+
+// Implicit shifted QL, deflating one leading value at a time. A zero
+// rotation splits the active block. On nonconvergence retry with Jacobi.
+priv fn tridiagonal_ql(mut d:Vec<f64>,mut e:Vec<f64>) -> bool {
+    for l in 0..d.len() {
+        let iterations=0u64
+        loop {
+            let m=l
+            while m+1<d.len() && e[m].abs()>std.f64.EPSILON*(d[m].abs()+d[m+1].abs()) { m+=1 }
+            if m==l { break }
+            if iterations>=64 { return false }
+            iterations+=1
+            let delta=(d[l+1]-d[l])*0.5
+            let shift=delta+delta.hypot(e[l]).copysign(delta)
+            if shift==0.0 { return false }
+            let g=d[m]-d[l]+e[l]*(e[l]/shift)
+            let sn:f64=1.0
+            let cs:f64=1.0
+            let correction:f64=0.0
+            let i=m
+            while i>l {
+                i-=1
+                let f=sn*e[i]
+                let b=cs*e[i]
+                let r=f.hypot(g)
+                e[i+1]=r
+                if r==0.0 { return false }
+                sn=f/r
+                cs=g/r
+                g=d[i+1]-correction
+                let rotation=(d[i]-g)*sn+2.0*cs*b
+                correction=sn*rotation
+                d[i+1]=g+correction
+                g=cs*rotation-b
+            }
+            d[l]-=correction
+            e[l]=g
+            e[m]=0.0
+        }
+    }
+    true
+}

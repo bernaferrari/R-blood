@@ -247,6 +247,14 @@ priv fn checked_operator(op: str, args: Vec<Value>, mut overflow: bool) -> Value
     if out.names.is_empty() && x.len() == y.len() && out.dim.is_empty() {
         out.names = y.names.clone()
     }
+    let length=std.num.max(x.len(),y.len())
+    if kind==.Double && length>=32 && (op is "+" | "-" | "*" | "/") &&
+        (x.len()==y.len() || x.len()==1 || y.len()==1) &&
+        plain_numeric_buffer(x) && plain_numeric_buffer(y) {
+        out.nums=Vec.filled(length,0.0)
+        dense_arithmetic(op,x.nums,y.nums,mut out.nums[..])
+        return out
+    }
     for i in 0..std.num.max(x.len(), y.len()) {
         let j = i % x.len()
         let k = i % y.len()
@@ -453,4 +461,24 @@ priv fn complex_quotient(a: f64, ia: f64, b: f64, ib: f64) -> (f64,f64) {
     let x = a/scale
     let y = ia/scale
     ((x*u+y*v)/d,(y*u-x*v)/d)
+}
+
+// Only ordinary numeric buffers can bypass per-element NA and ALTREP checks.
+priv fn plain_numeric_buffer(x:Value) -> bool {
+    x.is_numeric() && x.na.is_empty() && x.mapping.is_none() && x.custom.is_none() && x.len()==x.nums.len()
+}
+
+priv fn dense_arithmetic(op:str,x:[f64],y:[f64],mut out:[f64]) {
+    let a=std.simd.f64x4.splat(x[0])
+    let b=std.simd.f64x4.splat(y[0])
+    let code=op.byte(0)
+    let i=0u64
+    while i+4<=out.len() {
+        let u=if x.len()==1 { a } else { std.simd.f64x4.load_slice(x,i) }
+        let v=if y.len()==1 { b } else { std.simd.f64x4.load_slice(y,i) }
+        let z=match code { '+' => u+v, '-' => u-v, '*' => u*v, _ => u/v }
+        std.simd.f64x4.store_slice(z,mut out,i)
+        i+=4
+    }
+    for k in i..out.len() { out[k]=real_operation(op,x[k%x.len()],y[k%y.len()]) }
 }

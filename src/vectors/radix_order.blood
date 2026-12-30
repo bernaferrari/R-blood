@@ -1,0 +1,44 @@
+namespace rblood
+
+// Monotone IEEE keys for stable numeric ordering. Canonicalize signed zero
+// before reversing. Missing values stay on the requested side in both orders.
+priv fn numeric_radix(mut indices:Vec<u64>,x:Value,descending:bool,last:bool) {
+    let sign:u64=0x8000000000000000
+    let keys=Vec.with_capacity<u64>(x.len())
+    for i in 0..x.len() {
+        let v=x.nums[i]
+        if x.is_na(i) || v.is_nan() {
+            keys.push(if last { std.u64.MAX } else { 0u64 })
+            continue
+        }
+        let bits=if v==0.0 { 0u64 } else { v.to_bits() }
+        let key=if bits>=sign { bits ^ std.u64.MAX } else { bits ^ sign }
+        keys.push(if descending { key ^ std.u64.MAX } else { key })
+    }
+    let scratch=Vec.filled<u64>(indices.len(),0)
+    for pass in 0..8 {
+        let shift=pass*8
+        let counts=Vec.filled<u64>(256,0)
+        for i in indices { counts[(keys[i]>>shift)&255]+=1 }
+        let pos=0u64
+        let used=0u64
+        for b in 0..256 {
+            let count=counts[b]
+            if count>0 { used+=1 }
+            counts[b]=pos
+            pos+=count
+        }
+        if used<2 { continue }
+        for i in indices {
+            let b=(keys[i]>>shift)&255
+            scratch[counts[b]]=i
+            counts[b]+=1
+        }
+        std.mem.swap(mut indices,mut scratch)
+    }
+}
+
+priv fn radix_candidate(x:Value) -> bool {
+    x.len()>=1024 && x.is_numeric() && x.custom.is_none() &&
+        x.mapping.is_none() && x.nums.len()==x.len()
+}

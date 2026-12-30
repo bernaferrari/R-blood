@@ -25,6 +25,10 @@ priv fn real_eigen(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails {
     if !io_flag(args,names,"symmetric",1,symmetric) && !symmetric {
         return schur_eigen(x,only,false)?
     }
+    if only && n>=64 {
+        if symmetric_values(mut a,n,scale) is .Some(result) { return result }
+        a=x.nums.clone()
+    }
     let basis: Vec<f64> = []
     if !only { basis = Vec.filled(a.len(),0.0) }
     for i in 0..n {

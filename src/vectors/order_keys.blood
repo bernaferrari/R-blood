@@ -48,9 +48,21 @@ priv fn key_order(keys: Vec<Value>, reverse: Value, missing_last: Value, groups:
         if drop { for key in keys { if key.is_na(i) || key.is_nan(i) { skip = true; break } } }
         if !skip { ix.push(i) }
     }
-    ix.sort_by { i,j =>
-        let cmp = compare_keys(cmp_keys,reverse,last,i,j)
-        if cmp is .Equal { i.cmp(j) } else { cmp }
+    // Sort least significant key first. Every pass is stable, including
+    // ties between missing values. For long key lists prefer early exits
+    // in the comparator over reading every column for every row.
+    let radix=cmp_keys.len()<=3
+    for key in cmp_keys { if !radix_candidate(key) { radix=false; break } }
+    if radix {
+        for step in 0..cmp_keys.len() {
+            let k=cmp_keys.len()-1-step
+            numeric_radix(mut ix,cmp_keys[k],reverse.numeric_at(k%reverse.len())!=0.0,last)
+        }
+    } else {
+        ix.sort_by { i,j =>
+            let cmp = compare_keys(cmp_keys,reverse,last,i,j)
+            if cmp is .Equal { i.cmp(j) } else { cmp }
+        }
     }
     if bad_k is .Some(bk) {
         for p in 1..ix.len() {
