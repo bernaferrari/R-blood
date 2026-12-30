@@ -119,3 +119,48 @@ The polynomial is `x*x + 3*x - 1`. The eigenvalue workload requests no
 eigenvectors. Its largest absolute difference from GNU R was 2.85e-13
 or less. Ordering, sorting and polynomial arithmetic matched GNU R exactly
 on these inputs.
+
+## Sustained throughput
+
+```sh
+blood build rblood.throughput.main --release -o /tmp/rblood-throughput
+python3 benchmarks/throughput.py /tmp/rblood-throughput "$(command -v Rscript)" /tmp/throughput.json
+```
+
+Each interpreter generates its input and runs three warmup iterations
+before the timer starts. The timed region covers one R loop, including
+assignment and any garbage collection. It excludes startup, input generation,
+warmup, the final checksum and shutdown. GNU R uses elapsed `proc.time()`.
+Blood's standalone driver reads the host clock around `Session.run` because
+the normal CLI supplies a fixed time to the guest. That interval includes
+parsing the loop once. Both interpreters use the same input seed and loop.
+
+The harness rotates the run order and reports median milliseconds per
+operation across nine batches. It checks the checksum of every batch.
+Use `--previous` with a second driver built by copying `src/throughput.blood`
+into the earlier source tree and running the same build command there.
+
+### Warmed results on Apple M2 Max
+
+[Raw batch times](throughput-results.json) compare Blood 0.0.25 release
+builds [before](https://github.com/bernaferrari/R-blood/commit/f283e91)
+and [after](https://github.com/bernaferrari/R-blood/commit/90e2677) the
+throughput changes with GNU R 4.6.2 on macOS 27.3. Lower times are better.
+The last column divides GNU R time by current Blood time.
+
+| Operation | Iterations | Previous Blood (ms) | Blood (ms) | GNU R (ms) | Throughput vs GNU R |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Covariance, 1,000 × 100 | 48 | 1.612 | 1.575 | 6.042 | 3.84× |
+| Correlation, 1,000 × 100 | 48 | 1.609 | 1.578 | 6.021 | 3.82× |
+| Symmetric eigenvalues, 256 × 256 | 18 | 6.450 | 3.483 | 5.222 | 1.50× |
+| Order, 100,000 values | 60 | 2.535 | 1.621 | 2.050 | 1.26× |
+| Sort, 100,000 values | 60 | 3.728 | 1.410 | 2.517 | 1.78× |
+| Mean, 500,000 values | 300 | 1.390 | 0.465 | 0.910 | 1.96× |
+| Polynomial, 200,000 values | 150 | 0.673 | 0.279 | 0.373 | 1.34× |
+
+These measurements cover dense random doubles, symmetric eigenvalues
+without eigenvectors, and the expression `x*x + 3*x - 1`. They do not
+measure matrix multiplication, solves or Cholesky. Full outputs were
+compared separately with GNU R. The largest absolute differences were
+4.55e-13 for eigenvalues and 2.23e-15 for the mean, rounded up. Ordering,
+sorting and polynomial results matched exactly on these inputs.
