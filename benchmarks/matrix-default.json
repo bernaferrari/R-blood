@@ -1,0 +1,134 @@
+{
+  "multiply": {
+    "setup": "set.seed(42);n<-384L;x<-matrix(runif(n*n,-1,1),n);y<-matrix(runif(n*n,-1,1),n)",
+    "warm": "for(i in 1:3)z<-x %*% y",
+    "loop": "for(i in 1:30)z<-x %*% y",
+    "batch_ms": {
+      "Blood": [
+        526.033,
+        538.576,
+        550.053,
+        538.854,
+        541.196,
+        539.56,
+        539.058,
+        540.041,
+        538.268
+      ],
+      "GNU R": [
+        30.0,
+        30.0,
+        34.0,
+        40.0,
+        29.0,
+        29.0,
+        29.0,
+        30.0,
+        31.0
+      ]
+    },
+    "median_ms_per_operation": {
+      "Blood": 17.9686,
+      "GNU R": 1.0
+    }
+  },
+  "multiply_blas": {
+    "setup": "set.seed(42);n<-384L;x<-matrix(runif(n*n,-1,1),n);y<-matrix(runif(n*n,-1,1),n);options(matprod=\"blas\")",
+    "warm": "for(i in 1:3)z<-x %*% y",
+    "loop": "for(i in 1:30)z<-x %*% y",
+    "batch_ms": {
+      "Blood": [
+        106.934,
+        103.106,
+        100.811,
+        101.414,
+        101.327,
+        102.209,
+        100.948,
+        102.796,
+        101.557
+      ],
+      "GNU R": [
+        28.0,
+        33.0,
+        26.0,
+        27.0,
+        27.0,
+        26.0,
+        28.0,
+        28.0,
+        34.0
+      ]
+    },
+    "median_ms_per_operation": {
+      "Blood": 3.3852,
+      "GNU R": 0.9333
+    }
+  },
+  "solve": {
+    "setup": "set.seed(42);n<-384L;x<-matrix(runif(n*n,-1,1),n);a<-x+t(x)+diag(2*n,n);b<-runif(n)",
+    "warm": "for(i in 1:3)z<-solve(a,b)",
+    "loop": "for(i in 1:60)z<-solve(a,b)",
+    "batch_ms": {
+      "Blood": [
+        200.028,
+        200.795,
+        200.475,
+        200.939,
+        200.277,
+        200.245,
+        201.797,
+        200.445,
+        200.135
+      ],
+      "GNU R": [
+        122.0,
+        119.0,
+        125.0,
+        117.0,
+        119.0,
+        114.0,
+        117.0,
+        119.0,
+        122.0
+      ]
+    },
+    "median_ms_per_operation": {
+      "Blood": 3.3407,
+      "GNU R": 1.9833
+    }
+  },
+  "chol": {
+    "setup": "set.seed(42);n<-384L;x<-matrix(runif(n*n,-1,1),n);a<-x+t(x)+diag(2*n,n);b<-runif(n)",
+    "warm": "for(i in 1:3)z<-chol(a)",
+    "loop": "for(i in 1:60)z<-chol(a)",
+    "batch_ms": {
+      "Blood": [
+        82.582,
+        82.447,
+        87.105,
+        81.795,
+        81.471,
+        81.767,
+        81.295,
+        81.755,
+        83.334
+      ],
+      "GNU R": [
+        78.0,
+        78.0,
+        77.0,
+        77.0,
+        77.0,
+        77.0,
+        78.0,
+        76.0,
+        78.0
+      ]
+    },
+    "median_ms_per_operation": {
+      "Blood": 1.3633,
+      "GNU R": 1.2833
+    }
+  }
+}

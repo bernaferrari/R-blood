@@ -27,8 +27,6 @@ CASES = {
 def validate(commands, name, expr, size):
     code = expr + ';writeBin(as.double(z),"out.bin",size=8,endian="little")'
     raw = {key: run(cmd, code, True)[1] for key, cmd in commands.items()}
-    if "previous" in raw and name != "eigenvalues" and raw["Blood"] != raw["previous"]:
-        raise ValueError(f"{name} differs from previous Blood output")
     actual = struct.unpack(f"<{size}d", raw["Blood"])
     reference = struct.unpack(f"<{size}d", raw["GNU R"])
     for i, (a, b) in enumerate(zip(actual, reference)):
@@ -42,14 +40,11 @@ def main():
     parser.add_argument("rblood", type=Path)
     parser.add_argument("rscript", type=Path)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--previous", type=Path)
     parser.add_argument("--extended", action="store_true",
                         help="repeat each operation five times as often")
     args = parser.parse_args()
     commands = {"Blood": [str(args.rblood.resolve())],
                 "GNU R": [str(args.rscript.absolute()), "--vanilla"]}
-    if args.previous:
-        commands["previous"] = [str(args.previous.resolve())]
     results = dict(platform=platform.platform(), warmups=WARMUPS, runs=RUNS, cases={})
     for name, (setup, op, reps, size) in CASES.items():
         if args.extended:

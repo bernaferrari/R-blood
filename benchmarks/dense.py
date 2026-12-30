@@ -44,8 +44,6 @@ def run(command, code, export=False):
 def validate(commands, op, n):
     code = script(op, n, 1, True)
     values = {k: run(cmd, code, True)[1] for k, cmd in commands.items()}
-    if "previous" in values and values["previous"] != values["Blood"]:
-        raise ValueError(f"{op} differs from the previous build")
     count = n if op == "solve" else n*n
     actual = struct.unpack(f"<{count}d", values["Blood"])
     reference = struct.unpack(f"<{count}d", values["GNU R"])
@@ -77,13 +75,10 @@ def main():
     parser.add_argument("rblood", type=Path)
     parser.add_argument("rscript", type=Path)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--previous", type=Path)
     parser.add_argument("--size", type=int, default=384)
     args = parser.parse_args()
     commands = {"Blood": [str(args.rblood.resolve())],
                 "GNU R": [str(args.rscript.absolute()), "--vanilla"]}
-    if args.previous:
-        commands["previous"] = [str(args.previous.resolve())]
     info = subprocess.check_output(commands["GNU R"] + [
         "-e", 'cat(R.version.string,extSoftVersion()["BLAS"],La_library(),sep="\\n")'
     ], text=True).splitlines()
@@ -92,9 +87,8 @@ def main():
     for op in OPS:
         error = validate(commands, op, args.size)
         for reps in (5, 25):
-            group = {k: v for k, v in commands.items() if reps == 5 or k != "previous"}
             code = script(op, args.size, reps, False)
-            samples = measure(group, code)
+            samples = measure(commands, code)
             medians = {k: round(statistics.median(v), 3) for k, v in samples.items()}
             print(op, reps, medians, flush=True)
             result["cases"][f"{op}-{reps}"] = dict(

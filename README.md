@@ -73,6 +73,11 @@ harness checked that the outputs were identical. See the [raw timings](benchmark
 
 </details>
 
+[Warmed benchmarks](benchmarks/README.md#sustained-throughput) exclude
+startup and input generation. They cover vector operations, statistics and
+[dense matrix operations](benchmarks/README.md#warmed-matrix-operations)
+with GNU R using both its default thread settings and one thread.
+
 ## Compatibility
 
 R in Blood implements part of R. Check the [known limits](GUIDE.md#known-limits)

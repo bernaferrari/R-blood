@@ -7,6 +7,19 @@ import subprocess
 from pathlib import Path
 
 from workloads import CASES
+from dense import OPS
+
+
+def matrix_cases(n):
+    common = f"n<-{n}L;x<-matrix(runif(n*n,-1,1),n);"
+    cases = {}
+    for key, op in OPS.items():
+        data = ("y<-matrix(runif(n*n,-1,1),n)" if key == "multiply"
+                else "a<-x+t(x)+diag(2*n,n);b<-runif(n)")
+        cases[key] = (common + data, op, 5 if key == "multiply" else 10, n)
+        if key == "multiply":
+            cases["multiply_blas"] = (common + data + ';options(matprod="blas")', op, 5, n)
+    return cases
 
 
 def sample(cmd, setup, warm, loop, gnu):
@@ -30,14 +43,13 @@ def main():
     parser.add_argument("driver")
     parser.add_argument("rscript")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--previous")
     parser.add_argument("--runs", type=int, default=9)
+    parser.add_argument("--matrix-size", type=int, help="time matrix products, solve and chol at this order")
     args = parser.parse_args()
     commands = {"Blood": args.driver, "GNU R": args.rscript}
-    if args.previous:
-        commands["previous"] = args.previous
     results = {}
-    for name, (data, op, count, _) in CASES.items():
+    cases = matrix_cases(args.matrix_size) if args.matrix_size else CASES
+    for name, (data, op, count, _) in cases.items():
         setup = "set.seed(42);" + data
         reps = count * 6
         warm = f"for(i in 1:3)z<-{op}"
