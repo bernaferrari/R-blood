@@ -1,22 +1,23 @@
 ![R in Blood — a red blood cell drawn as a curved wireframe](assets/brand/header.png)
 
-An independent R interpreter written in [Blood](https://github.com/anomalyco/blood).
-Run R scripts, fit models and draw plots with the `rblood` CLI. The parser,
-evaluator, bytecode compiler, numerical routines and graphics devices all run
-in Blood. You can use it without installing GNU R or Rust.
-
-[Get started](#get-started) · [Plot examples](#draw-a-plot) · [Benchmarks](#how-fast-is-it) · [Architecture](#inside-the-interpreter) · [Compatibility](#compatibility)
+**R in Blood** is an independent R interpreter. Use `rblood`
+to run R scripts, fit models and draw plots without installing GNU R or Rust.
 
 ## Get started
 
-Install the [Blood toolchain manager](https://github.com/anomalyco/blood), then
-clone the repository so the CLI can load its bundled datasets.
+Install the [Blood toolchain manager](https://github.com/anomalyco/blood),
+then build the interpreter from the repository root.
 
 ```sh
 git clone https://github.com/bernaferrari/R-blood.git
 cd R-blood
 blood toolchain install 0.0.25
 blood build --release -o ./rblood
+```
+
+Fit a linear model to the 32 cars in the bundled `mtcars` dataset.
+
+```sh
 ./rblood -e 'fit <- lm(mpg ~ wt, mtcars); round(coef(fit), 4)'
 ```
 
@@ -25,13 +26,14 @@ blood build --release -o ./rblood
     37.2851     -5.3445
 ```
 
-The built-in `mtcars` dataset contains 32 cars. The fitted line predicts
-about **5.34 fewer miles per gallon** for every additional 1,000 pounds of
-weight. Both coefficients agree with GNU R to the four decimals shown.
+The model predicts **5.34 fewer miles per gallon** for every additional
+1,000 pounds of weight. Both coefficients match GNU R to four decimal places.
 
 ## Draw a plot
 
-| [Density of 1,800 simulated points](examples/density.R) | [Clustered sales by quarter](examples/heatmap.R) |
+Click a plot to see its R script, or run the commands below to save both images.
+
+| Density of 1,800 simulated points | Quarterly sales by region |
 | :---: | :---: |
 | [![Density plot with a dark diagonal band](examples/density.png)](examples/density.R) | [![Sales heatmap with row and column dendrograms](examples/heatmap.png)](examples/heatmap.R) |
 
@@ -40,21 +42,19 @@ weight. Both coefficients agree with GNU R to the four decimals shown.
 ./rblood --export heatmap.png heatmap.png examples/heatmap.R
 ```
 
-R scripts write to an in-memory filesystem. The first path after `--export`
-names the file inside R. The second is where the CLI saves it on your machine.
-Try changing the palette in [density.R](examples/density.R) or compare two
-ways to build a dendrogram in [clusters.R](examples/clusters.R).
+Scripts write files in memory. With `--export`, the first path names the file
+inside R and the second tells `rblood` where to save it on your machine.
 
 ## How fast is it?
 
 On an Apple M2 Max, R in Blood used **about half the CPU time** of GNU R
-for 1,000 linear fits. Both ran `lm(mpg ~ wt, mtcars)` in a
-single process and printed the final coefficients once.
+to fit the same linear model 1,000 times in one process. Each bar shows
+the median of 11 runs and includes startup and exit.
 
 [![Median CPU time in milliseconds for R in Blood and GNU R across startup, one fit and 1,000 fits](benchmarks/cpu.svg)](benchmarks/README.md)
 
 <details>
-<summary>View timings as a table</summary>
+<summary>Timings and benchmark method</summary>
 
 | Work per process | R in Blood | GNU R 4.6.2 |
 | --- | ---: | ---: |
@@ -62,43 +62,29 @@ single process and printed the final coefficients once.
 | Fit `lm(mpg ~ wt, mtcars)` once | 14.2 ms | 110.9 ms |
 | Fit it 1,000 times | 144.8 ms | 289.5 ms |
 
+After two warmups, the [benchmark harness](benchmarks/) alternated which
+interpreter ran first. Each printed the final coefficients once, and the
+harness checked that the outputs were identical. See the [raw timings](benchmarks/results.json).
+
 </details>
-
-Each bar shows the median of 11 fresh processes after two warmups.
-The first row gives a baseline for startup, printing and exit. The [benchmark harness](benchmarks/)
-alternates execution order and checks that both programs print identical
-output. See the [individual CPU and wall times](benchmarks/results.json).
-
-## Inside the interpreter
-
-| Follow an R expression | Where to look |
-| --- | --- |
-| Parse source and retain byte offsets for diagnostics | [syntax](src/syntax/) |
-| Resolve names, force promises and dispatch methods | [eval](src/eval/) |
-| Compile expressions to bytecode | [compiler](src/compiler/) |
-| Store objects, attributes and shared references | [sexp](src/sexp/) |
-| Keep ranges compact and materialize values on demand | [altrep](src/altrep/) |
-| Trace reachable objects and run finalizers | [resources](src/resources/) |
-| Draw to PNG, SVG, PDF and other devices | [graphics](src/graphics/) |
 
 ## Compatibility
 
-The [validation snapshot](migration/README.md#current-validation) reports
-**1,309 of 1,309 shared conformance cases matched** and **765 unit tests passed**.
-All 110 runtime fixtures and 68 upstream R scripts exited successfully.
-The upstream run checks exit status only. Some network tests replay captured
-responses.
+R in Blood implements part of R. Check the [known limits](GUIDE.md#known-limits)
+before relying on a specific package or native extension.
 
-This is a partial implementation. Check the [known limits](GUIDE.md#known-limits)
-before relying on a particular package or native extension. The
-[interpreter guide](GUIDE.md) covers debugging, package imports, embedding
-and the object model.
+| Test suite | Result |
+| --- | --- |
+| Shared conformance cases | 1,309 of 1,309 matched |
+| Unit tests | 765 passed |
+| Runtime fixtures | 110 exited successfully |
+| Upstream R scripts | 68 exited successfully |
 
+The upstream suite checks exit status only. Some network tests replay
+captured responses. See the [validation report](migration/README.md#current-validation).
 
-## Run the tests
-
-From the repository root, run the Blood unit tests and compare the interpreter
-with the bundled R conformance cases.
+<details>
+<summary>Run the tests</summary>
 
 ```sh
 blood test --release
@@ -107,7 +93,24 @@ blood build rblood.verify.main --release -o ./verify
 tail -n 1 results.tsv
 ```
 
-See [test inputs](tests/README.md) for the runtime and upstream suites.
+The [test guide](tests/README.md) covers the runtime and upstream suites.
+
+</details>
+
+## Inside the interpreter
+
+The [interpreter guide](GUIDE.md) covers debugging, package imports,
+embedding and the object model.
+
+| Source | Responsibility |
+| --- | --- |
+| [syntax](src/syntax/) | Parse R code and track source locations |
+| [eval](src/eval/) | Resolve names, force promises and dispatch methods |
+| [compiler](src/compiler/) | Compile expressions to bytecode |
+| [sexp](src/sexp/) | Store R objects, attributes and shared references |
+| [altrep](src/altrep/) | Keep ranges compact and materialize values on demand |
+| [resources](src/resources/) | Trace reachable objects and run finalizers |
+| [graphics](src/graphics/) | Render plots to PNG, SVG, PDF and other formats |
 
 ## Origins and license
 
