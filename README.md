@@ -40,11 +40,11 @@ Click a plot to see its R script, or run the commands below to save both images.
 
 | Density of 1,800 simulated points | Quarterly sales by region |
 | :---: | :---: |
-| [![Density plot with a dark diagonal band](examples/density.png)](examples/density.R) | [![Sales heatmap with row and column dendrograms](examples/heatmap.png)](examples/heatmap.R) |
+| [![Density plot with a dark diagonal band](examples/density.png)](examples/density.R) | [![Quarterly sales heatmap with a trend line for each of six regions](examples/sales.svg)](examples/sales.R) |
 
 ```sh
 ./rblood --export density.png density.png examples/density.R
-./rblood --export heatmap.png heatmap.png examples/heatmap.R
+./rblood --export sales.svg sales.svg examples/sales.R
 ```
 
 Scripts write files in memory. With `--export`, the first path names the file
