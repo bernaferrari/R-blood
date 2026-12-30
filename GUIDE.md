@@ -119,8 +119,8 @@ that checkout in `r-source/` at the repository root. Normal builds use
 the checked-in index. Run these commands from the repository root to regenerate it.
 
 ```sh
-blood run rblood.help_index.main > packages/help_aliases.tmp &&
-  mv -f packages/help_aliases.tmp packages/help_aliases.blood
+blood run rblood.help_index.main > src/packages/help_aliases.tmp &&
+  mv -f src/packages/help_aliases.tmp src/packages/help_aliases.blood
 ```
 
 For packages installed in the session, the interpreter also reads
@@ -128,31 +128,31 @@ tab-separated alias and page pairs from `help/AnIndex`.
 
 ## Interpreter boundaries
 
-* `sexp/` owns the typed object heap. Ordinary bindings and forced
+* `src/sexp/` owns the typed object heap. Ordinary bindings and forced
   promises store handles. Pairlists, calls, expression vectors, lists,
   strings and attributes carry edges to other nodes. A symbol table interns
   names. Character atoms have separate caches for text and byte strings.
   Integer and logical payloads use 32-bit storage. Real and complex
   payloads retain R's NA representation separately from ordinary NaNs.
-* `altrep/` stores long integer and real unit-step ranges as a start,
+* `src/altrep/` stores long integer and real unit-step ranges as a start,
   step and count. Ranges of 64 or more elements can stay compact through
   indexing, contiguous slices, selected arithmetic, summaries and version
   3 serialization. Deferred numeric strings retain their decimal mark and
   scientific notation penalty. String region reads intern only the requested
   atoms. Base wrappers retain their sort and missingness metadata until a
   write detaches the vector. Dense kernels request bounded expansion.
-* [ALTREP extensions](altrep/README.md) include read-only and writable
+* [ALTREP extensions](src/altrep/README.md) include read-only and writable
   guest file mappings, a session-local Blood class registry and lazy
   run-length vectors for large `inverse.rle()` results. An in-bounds
   write that preserves storage type updates the shared guest entry.
   Type changes and extensions detach. Standalone values are snapshots.
-* `resources/` traces lexical scopes, closures, promises, code, heap
+* `src/resources/` traces lexical scopes, closures, promises, code, heap
   handles and external resources. A weak value becomes reachable through
   its key. The collector queues finalizers, then traces again if a callback
   may have restored reachability. External pointer tokens are opaque.
-* `syntax/` turns UTF-8 source into an arena of nodes with byte offsets.
+* `src/syntax/` turns UTF-8 source into an arena of nodes with byte offsets.
   Roots and child links are indices. The parser has no runtime dependencies.
-* `eval/` owns syntax, lexical frames, promises, closures, and dynamic
+* `src/eval/` owns syntax, lexical frames, promises, closures, and dynamic
   evaluation contexts. A closure retains its defining environment. Each
   invocation records its caller separately for stack inspection and
   nonlocal returns. A promise keeps its original expression for
@@ -164,7 +164,7 @@ tab-separated alias and page pairs from `help/AnIndex`.
   current result with `returnValue()` and replace it with `return()`.
   Interpreted and compiled loops register their environments so a lazy
   argument can transfer control back to the loop that supplied it.
-* `compiler/` emits version 12 GNU R bytecode. Local compilation, JIT,
+* `src/compiler/` emits version 12 GNU R bytecode. Local compilation, JIT,
   `.Internal(mkCode)` and deserialization use the same decoder. It checks
   constant indices, instruction boundaries, switch tables and stack state
   at branch joins before installing a plan. Execution keeps values, open
@@ -177,45 +177,45 @@ tab-separated alias and page pairs from `help/AnIndex`.
   streams are errors. Explicit guards handle masked functions and special
   forms keep access to the original call. JIT defaults to off. Level 3
   includes top-level loops. `cmpfile` and `loadcmp` use guest files.
-* `packages/` reads source trees, installed package metadata and lazy-load
+* `src/packages/` reads source trees, installed package metadata and lazy-load
   databases from guest library directories. Each namespace has its own
   imports, exports, methods and hooks. Bindings imported or attached from
   the same database share promises. Persistent references carry shared
-  enclosures across database entries. `methods/` owns S4 class definitions,
+  enclosures across database entries. `src/methods/` owns S4 class definitions,
   inheritance, coercions and generic method selection. S3 and S4 group
   dispatch share the evaluator's argument promises.
-* `value.blood` defines evaluator work buffers. A dense snapshot can
+* `src/value.blood` defines evaluator work buffers. A dense snapshot can
   carry reference IDs, so it belongs to the session that produced it.
-  `vectors/` handles coercion, indexing, replacement,
-  recycling and grouping. `print.blood` formats values independently of the CLI.
-* `numeric/`, `probability/`, `distributions.blood` and `tukey.blood` implement
+  `src/vectors/` handles coercion, indexing, replacement,
+  recycling and grouping. `src/print.blood` formats values independently of the CLI.
+* `src/numeric/`, `src/probability/`, `src/distributions.blood` and `src/tukey.blood` implement
   numerical operations on those values. Noncentral chi-square, beta and
   F calculations use Poisson mixtures. Noncentral t calculations integrate
   over the conditional normal distribution. Formula expansion and matrix
-  construction live in `eval/`. Fitting and prediction share predictor
+  construction live in `src/eval/`. Fitting and prediction share predictor
   transformations, interaction ordering and training factor levels.
   The spline bases from `splines::ns()` and `splines::bs()` store the
   training knots and boundary conditions for new observations. Natural
   splines continue linearly beyond the boundaries. `princomp()` accepts
   formulas, observation matrices and covariance estimates. A covariance
   matrix alone supplies no center, so scores for new rows are missing.
-* `descriptive/` handles density estimation, Fourier transforms, smoothers
-  and related statistics. `optimization/` separates R callbacks from the
-  numerical search and integration routines. `learning/` handles clustering
-  and local regression. `timeseries/` covers time indexes, filtering,
+* `src/descriptive/` handles density estimation, Fourier transforms, smoothers
+  and related statistics. `src/optimization/` separates R callbacks from the
+  numerical search and integration routines. `src/learning/` handles clustering
+  and local regression. `src/timeseries/` covers time indexes, filtering,
   state-space models, ARIMA and forecasting. Vector autoregression shares
   the multivariate Yule–Walker and Burg kernels with the stats routines.
   `predict.ar()` uses the selected lag matrices and preserves the time
   index. Multivariate forecast standard errors are returned as missing.
   With `na.action = na.pass`, Yule–Walker fits retain gaps between
   observations and require all columns to be missing on the same rows.
-* `random/` implements generator state, normal draws and distribution
-  samplers. `eval/random.blood` owns the default engine and sampling logic.
+* `src/random/` implements generator state, normal draws and distribution
+  samplers. `src/eval/random.blood` owns the default engine and sampling logic.
   The global `.Random.seed` binding allows saving and restoring a stream.
-* `calendar/` implements civil dates, time zones and duration arithmetic.
+* `src/calendar/` implements civil dates, time zones and duration arithmetic.
   Embedders can use `set_time(seconds)` with a Unix timestamp. The CLI samples
   the clock at the start of a run. Pure sessions start at the Unix epoch.
-* `serialization/` reads and writes R version 2 and 3 streams in ASCII,
+* `src/serialization/` reads and writes R version 2 and 3 streams in ASCII,
   hexadecimal ASCII, XDR and native little-endian binary. It registers each
   environment before reading its bindings so closures, parents and cycles
   can refer to the same frame. It handles promises, active and locked
@@ -225,9 +225,9 @@ tab-separated alias and page pairs from `help/AnIndex`.
   supports gzip, bzip2 and XZ. Raw LZMA2 records share the XZ decoder.
   `infoRDS` exposes stream version and encoding. Use `set_datasets(bytes)`
   to supply a named list from a shared RDS archive.
-* `io/`, `tables/` and `graphics/` share session-owned byte storage.
+* `src/io/`, `src/tables/` and `src/graphics/` share session-owned byte storage.
   The evaluator manages text connection bindings, output sinks and captures.
-  `main.blood` performs host I/O. The separate `rblood.verify` executable
+  `src/main.blood` performs host I/O. The separate `rblood.verify` executable
   reads the repository's conformance fixtures.
 
 For embedding, create a `rblood.Session.new()` and call `session.run(source)`.
@@ -377,7 +377,7 @@ UTF-8. Close a writable pipe to run its consumer.
 
 Use `Session.register_program(path, callback)` to install a pure Blood command.
 `Sys.which()` and the guest shell resolve registered paths using the session's
-`PATH`. The [callback](io/programs.blood) receives the argument vector, standard
+`PATH`. The [callback](src/io/programs.blood) receives the argument vector, standard
 input, environment and remaining timeout. It returns an exit status and an
 ordered list of writes to standard output and standard error. Each write can
 specify a delay in seconds. Delays and `sleep` consume virtual time. A timeout
@@ -449,7 +449,7 @@ parameter vector and return `Result<f64,Error>` and `Result<Vec<f64>,Error>`.
 In `BfgsControl`, an empty mask optimizes every parameter. Otherwise the mask
 must have one entry per parameter and each false entry fixes that coordinate.
 The result includes the final parameters, objective, function and gradient
-counts, and convergence flag. See the [Rosenbrock example](optimization/vmmin_tests.blood)
+counts, and convergence flag. See the [Rosenbrock example](src/optimization/vmmin_tests.blood)
 for the callback interface and registration as a session routine.
 
 `nlm()` reads analytic derivatives from the scalar objective's `gradient`
@@ -461,7 +461,7 @@ counts to GNU R, where both default to `1e-6`.
 
 ### Register a Blood routine
 
-`Session.register_routine` accepts a [BloodRoutine](routines/registry.blood)
+`Session.register_routine` accepts a [BloodRoutine](src/routines/registry.blood)
 with a package name, symbol, interface, fixed arity and callback. A callback
 receives evaluated values and argument names. The package and interface
 must agree with the calling symbol. For `.C` and `.Fortran`, return a list
@@ -474,7 +474,7 @@ and `dyn.unload(path)` removes them. A symbol descriptor from a previous
 load stays invalid if the library is loaded again. These paths identify
 registrations in the session. They never invoke the host dynamic loader.
 
-The [standard table](routines/catalog.blood) supplies built-in implementations.
+The [standard table](src/routines/catalog.blood) supplies built-in implementations.
 Use `getNativeSymbolInfo`, `getDLLRegisteredRoutines` or `is.loaded` to inspect
 the session. Registration never opens a host library.
 

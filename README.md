@@ -1,4 +1,4 @@
-# R in Blood
+<h1 align="center"><img src="assets/brand/header.svg" alt="R in Blood" width="100%"></h1>
 
 An independent R interpreter written in [Blood](https://github.com/anomalyco/blood).
 Run R scripts, fit models and draw plots with the `rblood` CLI. The parser,
@@ -67,13 +67,13 @@ model and machine. See the [individual CPU and wall times](benchmarks/results.js
 
 | Follow an R expression | Where to look |
 | --- | --- |
-| Parse source and retain byte offsets for diagnostics | [syntax](syntax/) |
-| Resolve names, force promises and dispatch methods | [eval](eval/) |
-| Compile expressions to bytecode | [compiler](compiler/) |
-| Store objects, attributes and shared references | [sexp](sexp/) |
-| Keep ranges compact and materialize values on demand | [altrep](altrep/) |
-| Trace reachable objects and run finalizers | [resources](resources/) |
-| Draw to PNG, SVG, PDF and other devices | [graphics](graphics/) |
+| Parse source and retain byte offsets for diagnostics | [syntax](src/syntax/) |
+| Resolve names, force promises and dispatch methods | [eval](src/eval/) |
+| Compile expressions to bytecode | [compiler](src/compiler/) |
+| Store objects, attributes and shared references | [sexp](src/sexp/) |
+| Keep ranges compact and materialize values on demand | [altrep](src/altrep/) |
+| Trace reachable objects and run finalizers | [resources](src/resources/) |
+| Draw to PNG, SVG, PDF and other devices | [graphics](src/graphics/) |
 
 ## Compatibility
 
