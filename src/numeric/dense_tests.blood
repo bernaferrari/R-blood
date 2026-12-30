@@ -1,0 +1,27 @@
+namespace rblood
+
+test "partial pivoting across panels preserves multiple RHS, inverses and input matrices" {
+    let s=Session.new()
+    let _=s.run("set.seed(70);for(n in c(1,2,3,4,5,7,8,9,13,17,33)) { a<-matrix(rnorm(n*n),n);b<-matrix(runif(n*5),n);original<-a;v<-solve(a,b);stopifnot(identical(a,original),max(abs(a%*%v-b))<1e-10,max(abs(a%*%solve(a)-diag(n)))<1e-10) }")?
+}
+
+test "condition checks and singular pivots remain distinct" {
+    let s=Session.new()
+    let _=s.run("a<-diag(c(1,1,1,1,1e-18));stopifnot(inherits(try(solve(a),silent=TRUE),'try-error'),abs(solve(a,tol=0)[5,5]/1e18-1)<1e-14);a[5,5]<-0;stopifnot(det(a)==0,inherits(try(solve(a,tol=0),silent=TRUE),'try-error'))")?
+}
+
+test "upper Cholesky ignores the unused lower triangle and handles incomplete panels" {
+    let s=Session.new()
+    let _=s.run("set.seed(43);for(n in c(3,4,5,7,8,9,17)) { x<-matrix(runif(n*n),n);a<-crossprod(x)+diag(n);b<-a;b[n,1]<-999;u<-chol(b);stopifnot(u[n,1]==0,max(abs(crossprod(u)-a))<1e-11) }")?
+    assert (try s.run("chol(diag(c(1,1,1,1,-1)))")).is_err()
+}
+
+test "dense products keep the compensated residual and propagate missing rows" {
+    let s=Session.new()
+    let _=s.run("x<-matrix(rep(c(1e20,1,-1e20,0),each=13),13,8);y<-matrix(1,8,7);stopifnot(all(x%*%y==2),all(crossprod(t(x),y)==2),all(tcrossprod(x,t(y))==2));x[5,2]<-NA;z<-x%*%y;stopifnot(all(is.na(z[5,])),all(z[-5,]==2))")?
+}
+
+test "integer and symmetric products agree with independent scalar dot products" {
+    let s=Session.new()
+    let _=s.run("x<-matrix(1:221,17,13);a<-crossprod(x);b<-tcrossprod(x);stopifnot(identical(a,t(a)),identical(b,t(b)),a[1,13]==sum(x[,1]*x[,13]),b[17,2]==sum(x[17,]*x[2,]))")?
+}

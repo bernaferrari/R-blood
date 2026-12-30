@@ -372,6 +372,13 @@ priv fn matrix_product(name: str, x: Value, y: Value) -> Value fails { Error } {
         matrix_product_names(mut out,x,y,trans_x,trans_y)
         return out
     }
+    if rows>=8 && cols>=4 && inner>=8 && inner<=65536 &&
+        dense_product_input(x) && dense_product_input(y) {
+        let nums=dense_product(x.nums,y.nums,rows,inner,cols,trans_x,trans_y)
+        let out=Value { kind:.Double, dim:[rows,cols], nums:move nums }
+        matrix_product_names(mut out,x,y,trans_x,trans_y)
+        return out
+    }
     let out = Value { kind: .Double, dim: [rows,cols], nums: Vec.with_capacity(size) }
     for j in 0..cols {
         for i in 0..rows {

@@ -194,6 +194,12 @@ tab-separated alias and page pairs from `help/AnIndex`.
   over the conditional normal distribution. Formula expansion and matrix
   construction live in `src/eval/`. Fitting and prediction share predictor
   transformations, interaction ordering and training factor levels.
+  Dense real `solve()` reuses one pivoted LU factorization for the condition
+  estimate and every right-hand side. LU and Cholesky update columns in
+  four-pivot blocks. Real matrix products process eight output rows together
+  and retain compensated summation in the original order. Bounded integer
+  products can skip the correction when all partial sums are exact. Missing
+  and non-finite inputs follow the scalar product path.
   The spline bases from `splines::ns()` and `splines::bs()` store the
   training knots and boundary conditions for new observations. Natural
   splines continue linearly beyond the boundaries. `princomp()` accepts

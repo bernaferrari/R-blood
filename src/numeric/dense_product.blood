@@ -1,0 +1,102 @@
+namespace rblood
+
+// With at most MAX_LENGTH terms this bound leaves ample exponent headroom
+// for products, partial sums and corrections. Exceptional inputs keep the
+// scalar path, including NA masks and non-finite intermediate sums.
+priv fn dense_product_input(v:Value) -> bool {
+    if v.custom.is_some() || v.mapping.is_some() || v.nums.len()!=v.len() { return false }
+    for missing in v.na { if missing { return false } }
+    for x in v.nums { if !x.is_finite() || x.abs()>1.0e140 { return false } }
+    true
+}
+
+// Bound the sum of absolute products. Below 2^52 every integer term
+// and partial sum is exactly representable, so no residual can be lost.
+priv fn integral_maximum(xs:[f64]) -> f64 {
+    let bound:f64=0.0
+    for x in xs {
+        if x.trunc()!=x { return std.f64.INFINITY }
+        bound=bound.max(x.abs())
+    }
+    bound
+}
+
+// Vector Neumaier summation. Independent output rows occupy adjacent lanes.
+// Never reassociate across k or fuse the rounded product with the addition.
+priv fn product_step(mut total:simd<f64,4>,mut correction:simd<f64,4>,term:simd<f64,4>) {
+    let next=total+term
+    let larger=std.simd.f64x4.abs(total)>=std.simd.f64x4.abs(term)
+    let big=std.simd.f64x4.select(larger,total,term)
+    let small=std.simd.f64x4.select(larger,term,total)
+    correction=correction+((big-next)+small)
+    total=next
+}
+
+priv fn product_columns(left:[f64],right:[f64],mut out:[f64],rows:u64,inner:u64,
+                        cols:u64,offset:u64,width:u64,trans_y:bool,symmetric:bool,exact:bool) {
+    let step=if trans_y { cols } else { 1u64 }
+    let first=if symmetric { offset } else { 0u64 }
+    for j in first..cols {
+        let lo=std.simd.f64x4.splat(0.0)
+        let hi=lo
+        let err_lo=lo
+        let err_hi=lo
+        let base=if trans_y { j } else { j*inner }
+        if exact {
+            for k in 0..inner {
+                let y=std.simd.f64x4.splat(right[base+k*step])
+                lo=lo+std.simd.f64x4.load_slice(left,k*8)*y
+                hi=hi+std.simd.f64x4.load_slice(left,k*8+4)*y
+            }
+        } else {
+            for k in 0..inner {
+                let y=std.simd.f64x4.splat(right[base+k*step])
+                let x0=std.simd.f64x4.load_slice(left,k*8)
+                let x1=std.simd.f64x4.load_slice(left,k*8+4)
+                product_step(mut lo,mut err_lo,x0*y)
+                product_step(mut hi,mut err_hi,x1*y)
+            }
+        }
+        let dst=j*rows+offset
+        if width==8 {
+            std.simd.f64x4.store_slice(lo+err_lo,mut out,dst)
+            std.simd.f64x4.store_slice(hi+err_hi,mut out,dst+4)
+        } else {
+            let a=std.simd.f64x4.to_array(lo+err_lo)
+            let b=std.simd.f64x4.to_array(hi+err_hi)
+            for i in 0..width { out[dst+i]=if i<4 { a[i] } else { b[i-4] } }
+        }
+    }
+}
+
+// Pack only the current eight rows, including transpose views. Reuse them
+// across every column and write directly into column-major result storage.
+priv fn dense_product(x:Vec<f64>,y:Vec<f64>,rows:u64,inner:u64,cols:u64,
+                      trans_x:bool,trans_y:bool) -> Vec<f64> {
+    let out=Vec.filled<f64>(rows*cols,0.0)
+    let left=Vec.filled<f64>(inner*8,0.0)
+    let symmetric=rows==cols && trans_x!=trans_y && x==y
+    let exact=integral_maximum(x)*integral_maximum(y)*inner.to_f64()<4503599627370496.0
+    let offset=0u64
+    while offset<rows {
+        let width=std.num.min(8u64,rows-offset)
+        for k in 0..inner {
+            for i in 0..width {
+                let index=if trans_x { (offset+i)*inner+k } else { offset+i+k*rows }
+                left[k*8+i]=x[index]
+            }
+        }
+        product_columns(left,y,mut out[..],rows,inner,cols,offset,width,trans_y,symmetric,exact)
+        // All columns before this tile were computed by earlier tiles.
+        if symmetric {
+            for j in 0..offset {
+                for i in offset..(offset+width) {
+                    let mirrored=out[i*rows+j]
+                    out[j*rows+i]=mirrored
+                }
+            }
+        }
+        offset+=width
+    }
+    out
+}

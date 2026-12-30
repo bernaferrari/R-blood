@@ -5,7 +5,7 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     let key = if triangular { if name == "backsolve" { "r" } else { "l" } }
         else if name == "solve" { "a" } else { "x" }
     let .Some(i) = argument(names, key, 0) else { fail Error { message: "missing matrix argument" } }
-    let a = args[i].clone()
+    let a = args[i]
     if (name == "solve" || name == "chol") && a.dim.is_empty() && a.len() == 1 && (a.is_numeric() || a.kind == .Complex) {
         let promoted = a.clone()
         promoted.dim = [1, 1]
@@ -13,8 +13,12 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
             promoted.attrs.insert("dimnames", Value { kind: .List, items: [Value { kind: .Character, strings: promoted.names.clone() }, Value {}] })
             promoted.names.clear()
         }
-        a = promoted
+        return matrix_algebra(name,promoted,args,names,triangular)?
     }
+    matrix_algebra(name,a,args,names,triangular)?
+}
+
+priv fn matrix_algebra(name:str,a:Value,args:Vec<Value>,names:Vec<str>,triangular:bool) -> Value fails { Error } {
     let (rows, cols) = matrix_shape(a)?
     if name == "solve" && (a.kind == .Complex || (argument(names,"b",1) is .Some(j) && args[j].kind == .Complex)) {
         if argument(names,"b",1) is .Some(k) { return complex_solve(a,args[k])? }
@@ -102,16 +106,8 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
         let transpose = math_arg(args, names, "transpose", 4, 0.0)? != 0.0
         return triangular_solve(a.nums, move rhs, n, rows, upper, transpose)?
     }
-    if name == "solve" {
-        let tol = math_arg(args, names, "tol", 2, std.f64.EPSILON)?
-        if tol > 0.0 {
-            let rcond = dgecon_rcond(a.nums, n, true)
-            if rcond < tol {
-                fail Error { message: "system is computationally singular: reciprocal condition number = $rcond" }
-            }
-        }
-    }
-    let ans = pivoted_solve(a, move rhs, n, false)?
+    let tol=if name=="solve" { math_arg(args,names,"tol",2,std.f64.EPSILON)? } else { 0.0 }
+    let ans=solve_with_tolerance(a,move rhs,n,false,tol)?
     if name == "solve" && argument(names, "b", 1).is_none() {
         if a.attrs.get_view("dimnames") is .Some(dn) && dn.items.len() == 2 &&
             (dn.items[0].kind != .Null || dn.items[1].kind != .Null) {
@@ -140,62 +136,42 @@ priv fn right_hand_side(b: Value, n: u64, truncate: bool) -> Value fails { Error
 
 // Compute the upper triangle U with t(U) %*% U == a.
 priv fn cholesky(a: Value, n: u64) -> Value fails { Error } {
-    let u = Vec.filled<f64>(a.len(), 0.0)
-    for j in 0..n {
-        for i in 0..=j {
-            let d = a.nums[i + j * n]
-            for k in 0..i { d -= u[k + i*n] * u[k + j*n] }
-            if i == j {
-                if d <= 0.0 { fail Error { message: "the leading minor of order ${i+1} is not positive" } }
-                u[i+j*n] = d.sqrt()
-            } else {
-                u[i+j*n] = d / u[i+i*n]
-            }
-        }
-    }
-    Value { kind: .Double, nums: u, dim: a.dim.clone(), attrs: a.attrs.clone() }
+    let u=dense_chol(a.nums,n)?
+    Value { kind: .Double, nums: move u, dim: a.dim.clone(), attrs: a.attrs.clone() }
 }
 
-// Gaussian elimination with partial pivoting. Apply row swaps and the
-// multipliers to all right-hand sides as the upper triangle is formed.
 priv fn pivoted_solve(a: Value, move rhs: Value, n: u64, determinant: bool) -> Value fails { Error } {
-    let u = a.nums.clone()
-    let sign: f64 = 1.0
-    let logdet: f64 = 0.0
-    let nrhs = rhs.len() / n
-    for k in 0..n {
-        let pivot = k
-        for j in (k+1)..n {
-            if u[j+k*n].abs() > u[pivot+k*n].abs() { pivot = j }
-        }
-        if u[pivot+k*n] == 0.0 {
-            if determinant { return number(0.0) }
-            fail Error { message: "system is exactly singular" }
-        }
-        if k != pivot {
-            sign = -sign
-            for j in k..n { exchange_rows(mut u, k+j*n, pivot+j*n) }
-            for j in 0..nrhs { exchange_rows(mut rhs.nums, k+j*n, pivot+j*n) }
-        }
-        let diag = u[k+k*n]
-        if determinant {
-            sign *= diag.signum()
-            logdet += diag.abs().ln()
-        }
-        for i in (k+1)..n {
-            let ratio = u[i+k*n] / diag
-            for j in (k+1)..n {
-                let factor = ratio * u[k+j*n]
-                u[i+j*n] -= factor
-            }
-            for j in 0..nrhs {
-                let factor = ratio * rhs.nums[k+j*n]
-                rhs.nums[i+j*n] -= factor
-            }
+    solve_with_tolerance(a,move rhs,n,determinant,0.0)?
+}
+
+priv fn solve_with_tolerance(a:Value,move rhs:Value,n:u64,determinant:bool,tol:f64) -> Value fails { Error } {
+    let lu=a.nums.clone()
+    let pivots=dense_lu(mut lu,n)
+    if tol>0.0 {
+        let rcond=if pivots.is_empty() { 0.0 } else { factored_rcond(a.nums,lu,n,true) }
+        if rcond<tol {
+            fail Error { message:"system is computationally singular: reciprocal condition number = $rcond" }
         }
     }
-    if determinant { return number(sign * logdet.exp()) }
-    triangular_solve(u, move rhs, n, n, true, false)?
+    if pivots.is_empty() {
+        if determinant { return number(0.0) }
+        fail Error { message:"system is exactly singular" }
+    }
+    if determinant {
+        let sign:f64=1.0
+        let logdet:f64=0.0
+        for k in 0..n {
+            if pivots[k]!=k { sign = -sign }
+            let diag=lu[k+k*n]
+            sign*=diag.signum()
+            logdet+=diag.abs().ln()
+        }
+        return number(sign*logdet.exp())
+    }
+    for j in 0..(rhs.len()/n) {
+        solve_column(lu,pivots,mut rhs.nums[j*n..(j+1)*n])
+    }
+    rhs
 }
 
 priv fn exchange_rows(mut data: Vec<f64>, a: u64, b: u64) {

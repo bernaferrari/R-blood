@@ -1,0 +1,151 @@
+namespace rblood
+
+// Rank-four update to one column of a column-major matrix. Each lane owns
+// one row. Retain the scalar pivot order and round every product separately.
+priv fn subtract_panel(mut a:[f64], n:u64, src:u64, dst:u64, count:u64,
+                       w:f64, x:f64, y:f64, z:f64) {
+    let b=src+n
+    let c=b+n
+    let d=c+n
+    let w4=std.simd.f64x4.splat(w)
+    let x4=std.simd.f64x4.splat(x)
+    let y4=std.simd.f64x4.splat(y)
+    let z4=std.simd.f64x4.splat(z)
+    let i=0u64
+    while i+4<=count {
+        let v=std.simd.f64x4.load_slice(a,dst+i)
+        v=v-std.simd.f64x4.load_slice(a,src+i)*w4
+        v=v-std.simd.f64x4.load_slice(a,b+i)*x4
+        v=v-std.simd.f64x4.load_slice(a,c+i)*y4
+        v=v-std.simd.f64x4.load_slice(a,d+i)*z4
+        std.simd.f64x4.store_slice(v,mut a,dst+i)
+        i+=4
+    }
+    for r in i..count {
+        a[dst+r]=a[dst+r]-a[src+r]*w-a[b+r]*x-a[c+r]*y-a[d+r]*z
+    }
+}
+
+// A panel contains at most four pivots. Swap whole rows, including earlier
+// multipliers, so the same LU can serve the condition estimator and all RHS.
+priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> {
+    let pivots:Vec<u64> = Vec.with_capacity(n)
+    let start=0u64
+    while start<n {
+        let end=std.num.min(start+4,n)
+        for k in start..end {
+            let col=k*n
+            let pivot=k
+            for i in (k+1)..n {
+                if a[col+i].abs()>a[col+pivot].abs() { pivot=i }
+            }
+            if a[col+pivot]==0.0 { return [] }
+            pivots.push(pivot)
+            if k!=pivot {
+                for j in 0..n { exchange_rows(mut a,k+j*n,pivot+j*n) }
+            }
+            let diag=a[col+k]
+            for i in (k+1)..n { a[col+i]/=diag }
+            for j in (k+1)..end {
+                let scale=a[k+j*n]
+                for i in (k+1)..n { a[i+j*n]-=a[col+i]*scale }
+            }
+        }
+        // Solve the four unit-lower equations above each trailing column
+        // before using those values to update the rest of the column.
+        for j in end..n {
+            let base=j*n
+            for k in start..end {
+                let scale=a[base+k]
+                for i in (k+1)..end { a[base+i]-=a[k*n+i]*scale }
+            }
+            let w=a[base+start]
+            let x=a[base+start+1]
+            let y=a[base+start+2]
+            let z=a[base+start+3]
+            subtract_panel(mut a[..],n,start*n+end,base+end,n-end,w,x,y,z)
+        }
+        start=end
+    }
+    pivots
+}
+
+// Operate on the transpose of R's upper triangle. Columns of L are then
+// contiguous, and the lower triangle of the input remains irrelevant.
+priv fn dense_chol(a:Vec<f64>,n:u64) -> Vec<f64> fails { Error } {
+    let l=Vec.filled<f64>(n*n,0.0)
+    for j in 0..n {
+        for i in j..n { l[i+j*n]=a[j+i*n] }
+    }
+    let start=0u64
+    while start<n {
+        let end=std.num.min(start+4,n)
+        for k in start..end {
+            let col=k*n
+            let d=l[col+k]
+            if d<=0.0 { fail Error { message:"the leading minor of order ${k+1} is not positive" } }
+            let diag=d.sqrt()
+            l[col+k]=diag
+            for i in (k+1)..n { l[col+i]/=diag }
+            for j in (k+1)..end {
+                let scale=l[col+j]
+                for i in j..n { l[i+j*n]-=l[col+i]*scale }
+            }
+        }
+        for j in end..n {
+            let src=start*n+j
+            let w=l[src]
+            let x=l[src+n]
+            let y=l[src+2*n]
+            let z=l[src+3*n]
+            subtract_panel(mut l[..],n,src,j*n+j,n-j,w,x,y,z)
+        }
+        start=end
+    }
+    for j in 0..n {
+        for i in (j+1)..n {
+            let v=l[i+j*n]
+            l[j+i*n]=v
+            l[i+j*n]=0.0
+        }
+    }
+    l
+}
+
+// Apply one solved unknown to contiguous rows of a right-hand side.
+// Each column of the LU is read in storage order, even on the backward pass.
+priv fn update_rhs(mut rhs:[f64],lu:[f64],col:u64,first:u64,end:u64,value:f64) {
+    let scale=std.simd.f64x4.splat(value)
+    let i=first
+    while i+4<=end {
+        let x=std.simd.f64x4.load_slice(rhs,i)
+        let y=std.simd.f64x4.load_slice(lu,col+i)
+        std.simd.f64x4.store_slice(x-y*scale,mut rhs,i)
+        i+=4
+    }
+    for k in i..end { rhs[k]-=lu[col+k]*value }
+}
+
+priv fn solve_column(lu:[f64],pivots:[u64],mut rhs:[f64]) {
+    let n=pivots.len()
+    for k in 0..n {
+        let p=pivots[k]
+        if p!=k {
+            let temp=rhs[k]
+            let next=rhs[p]
+            rhs[k]=next
+            rhs[p]=temp
+        }
+    }
+    for k in 0..n {
+        let v=rhs[k]
+        update_rhs(mut rhs,lu,k*n,k+1,n,v)
+    }
+    for step in 0..n {
+        let k=n-1-step
+        let col=k*n
+        let v=rhs[k]/lu[col+k]
+        rhs[k]=v
+        update_rhs(mut rhs,lu,col,0,k,v)
+    }
+}

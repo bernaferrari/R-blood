@@ -336,6 +336,12 @@ priv fn dtrcon_rcond(a: Vec<f64>, n: u64, upper: bool, one_norm: bool) -> f64 {
 
 priv fn dgecon_rcond(a_in: Vec<f64>, n: u64, one_norm: bool) -> f64 {
     if n == 0 { return 1.0 }
+    let lu=a_in.clone()
+    if dense_lu(mut lu,n).is_empty() { return 0.0 }
+    factored_rcond(a_in,lu,n,one_norm)
+}
+
+priv fn factored_rcond(a_in:Vec<f64>,a:Vec<f64>,n:u64,one_norm:bool) -> f64 {
     let anorm: f64 = 0.0
     if one_norm {
         for j in 0..n {
@@ -351,21 +357,6 @@ priv fn dgecon_rcond(a_in: Vec<f64>, n: u64, one_norm: bool) -> f64 {
         }
     }
     if anorm == 0.0 { return 0.0 }
-    let a = a_in.clone()
-    for j in 0..n {
-        let jp = j
-        for i in (j + 1)..n { if a[i + j * n].abs() > a[jp + j * n].abs() { jp = i } }
-        if a[jp + j * n] == 0.0 { return 0.0 }
-        if jp != j {
-            for col in 0..n { exchange_rows(mut a, j + col * n, jp + col * n) }
-        }
-        let ajj = a[j + j * n]
-        for i in (j + 1)..n { a[i + j * n] /= ajj }
-        for col in (j + 1)..n {
-            let scale = a[j + col * n]
-            for i in (j + 1)..n { a[i + col * n] -= a[i + j * n] * scale }
-        }
-    }
     let kase1: u64 = if one_norm { 1 } else { 2 }
     let st = Dlacn2State { x: Vec.filled(n, 0.0), v: Vec.filled(n, 0.0), isgn: Vec.filled(n, 0), n }
     loop {
