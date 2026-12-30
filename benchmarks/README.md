@@ -153,33 +153,31 @@ sorting and polynomial results matched exactly on these inputs.
 
 ```sh
 python3 benchmarks/throughput.py /tmp/rblood-throughput "$(command -v Rscript)" /tmp/default.json --matrix-size 384
-OMP_NUM_THREADS=1 python3 benchmarks/throughput.py /tmp/rblood-throughput "$(command -v Rscript)" /tmp/one.json --matrix-size 384
+RBLOOD_THREADS=1 OMP_NUM_THREADS=1 python3 benchmarks/throughput.py /tmp/rblood-throughput "$(command -v Rscript)" /tmp/one.json --matrix-size 384
 ```
 
-These runs use 384 × 384 doubles on an M2 Max with [Blood](https://github.com/bernaferrari/R-blood/commit/55ad965)
-and GNU R 4.6.2. Blood runs on one core. GNU R uses OpenBLAS 0.3.34.
-The first run leaves its [thread count at the system default](matrix-default.json).
-The second [uses one OpenMP thread](matrix-one.json).
-Both runs time both interpreters. The table shows Blood from the first run.
-Each entry is the median time in
-milliseconds per operation over nine batches.
+The first run uses [automatic threading](matrix-default.json). The second
+sets [both interpreters to one thread](matrix-one.json). Each cell shows
+median milliseconds per operation across nine warmed batches of 384 × 384
+doubles on an M2 Max. Both runs use the [same Blood build](https://github.com/bernaferrari/R-blood/commit/c499bd4)
+and GNU R 4.6.2 with OpenBLAS 0.3.34.
 
-| Operation | Iterations | Blood | GNU R | GNU R, one thread |
-| --- | ---: | ---: | ---: | ---: |
-| Multiply, default | 30 | 17.969 | 1.000 | 2.700 |
-| Multiply, `matprod="blas"` | 30 | 3.385 | 0.933 | 2.633 |
-| Solve, one right-hand side | 60 | 3.341 | 1.983 | 1.683 |
-| Cholesky | 60 | 1.363 | 1.283 | 0.833 |
+| Operation | Iterations | Blood | GNU R | Blood, one thread | GNU R, one thread |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Multiply, default | 30 | 3.129 | 1.033 | 21.755 | 2.700 |
+| Multiply, `matprod="blas"` | 30 | 0.865 | 0.900 | 4.311 | 2.633 |
+| Solve, one right-hand side | 60 | 2.254 | 2.100 | 3.497 | 1.683 |
+| Cholesky | 60 | 1.072 | 1.283 | 1.280 | 0.850 |
+
+With automatic threading, Blood finished Cholesky sooner and the two
+fused product timings were close. GNU R finished the default product and
+solve sooner. On this machine, GNU R's solve and Cholesky were faster
+with one thread. Its OpenMP build uses `OMP_NUM_THREADS` for this limit.
 
 Blood uses compensated sums for the default floating-point product.
 With `options(matprod="blas")`, Blood uses a pure Blood SIMD kernel with
 fused multiply-add. It can lose precision when large terms cancel. The
 setting applies to both interpreters in that row. Restore the default with
 `options(matprod="default")`. On the seeded inputs, all four full results
-agreed with GNU R within 4.3e-14 absolute error.
-
-On this OpenMP build, `OMP_NUM_THREADS=1` limited multiplication to one
-core. A separate 300-product check used 0.795 seconds of CPU time in
-0.795 seconds of elapsed time. Setting only `OPENBLAS_NUM_THREADS=1`
-still used several cores. At this size threading helped multiplication
-but added overhead for the solve and Cholesky workloads.
+matched byte for byte between serial and parallel Blood. The maximum
+absolute difference from GNU R was below 4.3e-14.

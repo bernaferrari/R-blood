@@ -80,7 +80,7 @@ harness checked that the outputs were identical. See the [raw timings](benchmark
 [Warmed benchmarks](benchmarks/README.md#sustained-throughput) exclude
 startup and input generation. They cover vector operations, statistics and
 [dense matrix operations](benchmarks/README.md#warmed-matrix-operations)
-with GNU R using both its default thread settings and one thread.
+with both interpreters using automatic threading and then one thread.
 
 ## Compatibility
 
