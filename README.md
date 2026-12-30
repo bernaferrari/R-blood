@@ -135,3 +135,5 @@ This project began as the Blood port of [R-rust](https://github.com/bernaferrari
 It builds and runs independently. The [GNU R sources](https://github.com/wch/r-source)
 provide reference behavior, test inputs and datasets. See the [license](LICENSE)
 and [data sources](assets/recommended/SOURCES.md).
+
+[![A spiral galaxy with two luminous coral arms and a golden core, drawn in R in Blood](examples/galaxy.png)](examples/galaxy.R)
