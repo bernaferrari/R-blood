@@ -46,7 +46,7 @@ priv fn subset_promises(mut s: Runtime, env: u64, call: rblood.syntax.Node, name
 }
 
 priv fn dispatch_subset(mut s: Runtime, env: u64, node: u64, name: str, x: Value,
-        rhs: Option<Value>) -> Option<Value> fails { Error, Jump } {
+        rhs: Option<Value>) -> Option<Value> needs { MatrixWork } fails { Error, Jump } {
     if (!x.s4 && x.classes.is_empty()) || name == s.methods.s3_bypass || name == s.methods.bypass { return .None }
     if node >= s.code.len() { fail Error { message: "invalid subscript call" } }
     let call = s.code[node].clone()
@@ -60,7 +60,7 @@ priv fn dispatch_subset(mut s: Runtime, env: u64, node: u64, name: str, x: Value
 }
 
 priv fn dispatch_subset_actuals(mut s: Runtime, env: u64, node: u64, name: str, x: Value,
-        actuals: Vec<Actual>) -> Option<Value> fails { Error, Jump } {
+        actuals: Vec<Actual>) -> Option<Value> needs { MatrixWork } fails { Error, Jump } {
     let forced_index = false
     if x.s4 && s.methods.generics.contains(name) {
         let generic = effective_primitive(s,name)
@@ -105,7 +105,7 @@ priv fn dispatch_subset_actuals(mut s: Runtime, env: u64, node: u64, name: str, 
 // EnsureLocal makes an inherited binding local before an index or a
 // replacement closure can inspect the environment. For <<- only the
 // receiver is looked up in the parent. The index stays in the caller.
-priv fn replacement_receiver(mut s: Runtime, env: u64, name: str, outer: bool) -> Value fails { Error, Jump } {
+priv fn replacement_receiver(mut s: Runtime, env: u64, name: str, outer: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     let search = if outer { s.frames[env].parent ?? 0 } else { env }
     let x = lookup_symbol(mut s,search,name,false)?
     if x.mapping is .Some(m) && m.writable {
@@ -135,7 +135,7 @@ priv fn replacement_symbol(mut s: Runtime, name: str) -> u64 {
 // The actuals carry the receiver and RHS values, and share subscript
 // promises between the getter and setter for each level of the path.
 priv fn replacement_call(mut s: Runtime, env: u64, source: u64, receiver: u64,
-        value: Option<u64>, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+        value: Option<u64>, actuals: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let call = s.code[source].clone()
     let head = s.code[call.args[0]].clone()
     let key = replacement_name(s,call.args[0])?
@@ -177,7 +177,7 @@ priv fn replacement_call(mut s: Runtime, env: u64, source: u64, receiver: u64,
     builtin(mut s,env,name,args,names)?
 }
 
-priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, expr: u64, rhs: Value) fails { Error, Jump } {
+priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, expr: u64, rhs: Value) needs { MatrixWork } fails { Error, Jump } {
     let path: Vec<u64> = []
     let root = lhs
     while s.code[root].kind == .Call && s.code[root].args.len() >= 2 {

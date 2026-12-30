@@ -41,7 +41,7 @@ priv fn publish_text(mut s: Runtime, con: Value, closing: bool) fails { Error } 
     }
 }
 
-priv fn make_text_connection(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn make_text_connection(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mode = io_string(args,names,"open",1,"r")
     if !(mode is "" | "r" | "rt" | "rb" | "w" | "wt" | "wb" | "a" | "at" | "ab") { fail Error { message: "invalid 'open' argument" } }
     let object = if argument(names,"object",0) is .Some(i) { args[i].clone() } else { Value {} }
@@ -106,7 +106,7 @@ priv fn emit_diagnostic(mut s: Runtime, text: str) fails { Error } {
     else { s.diagnostics.push(text); s.transcript.push(text) }
 }
 
-priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "textConnection" { return make_text_connection(mut s,env,args,names)? }
     if name == "textConnectionValue" {
         if args.is_empty() || !args[0].classes.contains("textConnection") { fail Error { message: "not a text connection" } }
@@ -157,7 +157,7 @@ priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
     Value {}
 }
 
-priv fn stream_file(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn stream_file(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "closeAllConnections" {
         for id in 3..s.heap.files.connections.len() {
             s.heap.files.connections[id].closed = true
@@ -241,7 +241,7 @@ priv fn stream_file(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
 
 /// Preserve the outer redirections even on a non-local return from one of
 /// the captured expressions. Capture only the requested stream.
-priv fn capture_output(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn capture_output(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let args: Vec<Value> = []
     let names: Vec<str> = []
     let body: Vec<Actual> = []
@@ -271,7 +271,7 @@ priv fn capture_output(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
     Value {}
 }
 
-priv fn capture_stream(mut s: Runtime, env: u64, body: Vec<Actual>, channel: str) -> str fails { Error, Jump } {
+priv fn capture_stream(mut s: Runtime, env: u64, body: Vec<Actual>, channel: str) -> str needs { MatrixWork } fails { Error, Jump } {
     if channel == "message" {
         let saved = std.mem.take(mut s.diagnostics)
         let saved_transcript = std.mem.take(mut s.transcript)

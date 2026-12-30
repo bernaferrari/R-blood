@@ -73,7 +73,7 @@ priv fn vm_sync_roots(mut roots: Vec<Sexp>, base: u64, mut stack: VmStack) {
     stack.synced = stack.len()
 }
 
-priv fn vm_load(mut s: Runtime, mut vm: GnuVm, op: u64, key: str) fails { Error, Jump } {
+priv fn vm_load(mut s: Runtime, mut vm: GnuVm, op: u64, key: str) needs { MatrixWork } fails { Error, Jump } {
     let dots = op == 21 || op == 93
     let miss_ok = op == 92 || op == 93
     if !dots && key != "..." && dots_number(key).is_none() &&
@@ -93,7 +93,7 @@ priv fn vm_load(mut s: Runtime, mut vm: GnuVm, op: u64, key: str) fails { Error,
     vm.stack.push(move x)
 }
 
-priv fn vm_store(mut s: Runtime, vm: GnuVm, target: u64, key: str) fails { Error, Jump } {
+priv fn vm_store(mut s: Runtime, vm: GnuVm, target: u64, key: str) needs { MatrixWork } fails { Error, Jump } {
     let n = vm.stack.len()
     if n == 0 { fail bc_invalid() }
     if vm.stack.slots[n-1] is .Shared(h) && share_handle(mut s,target,key,h)? { return }

@@ -12,7 +12,7 @@ priv fn routine_write(mut dest: Value, data: Vec<f64>) fails { Error } {
     }
 }
 
-priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let key = spec.symbol
     if spec.package == "parallel" { return rng_stream(args[0],key=="nextSubStream")? }
     if spec.package == "splines" {

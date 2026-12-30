@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn gam_register(mut s:Runtime,mut ns:PackageNamespace) fails {Error,Jump} {
+priv fn gam_register(mut s:Runtime,mut ns:PackageNamespace) needs { MatrixWork } fails {Error,Jump} {
     store_local(mut s,ns.scope,"gam",Value {kind:.Builtin,strings:[".mgcv.gam"]})?
     ns.symbols.push("gam")
     for (key,source) in [
@@ -17,7 +17,7 @@ priv fn gam_register(mut s:Runtime,mut ns:PackageNamespace) fails {Error,Jump} {
     }
 }
 
-priv fn gam_builtin(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error,Jump } {
+priv fn gam_builtin(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error,Jump } {
     let training=name==".mgcv.gam"
     let formals:Vec<str> = if training { ["formula","family","data","method","sp"] }
         else { ["object","newdata","type"] }

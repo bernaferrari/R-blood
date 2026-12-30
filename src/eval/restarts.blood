@@ -17,7 +17,7 @@ priv struct Restart {
 // The default error action reports through the current message sink before
 // unwinding to an explicit abort restart. Exiting condition handlers have
 // already had the opportunity to intercept the condition.
-priv fn abort_default_error(mut s: Runtime, error: Error) fails { Error, Jump } {
+priv fn abort_default_error(mut s: Runtime, error: Error) needs { MatrixWork } fails { Error, Jump } {
     let i=s.restarts.len()
     while i>0 {
         i-=1
@@ -58,7 +58,7 @@ priv fn restart_text(x: Value) -> str {
 // Materialize the R-visible environment and default closures only when
 // someone actually asks for a restart object. Repeated lookups of the
 // same dynamic restart must expose the same environment.
-priv fn restart_at(mut s: Runtime, rank: u64) -> Value fails { Error, Jump } {
+priv fn restart_at(mut s: Runtime, rank: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if rank == 0 || rank > s.restarts.len()+1 { return Value {} }
     if rank == s.restarts.len()+1 {
         return Value { kind: .List,classes: ["restart"],items: [string("abort"),Value {}] }
@@ -107,7 +107,7 @@ priv fn restart_spec(mut s: Runtime, name: str, spec: Value) -> Restart fails { 
     r
 }
 
-priv fn with_restarts(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn with_restarts(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let select = handler_expr(call)?
     let specs = handler_arguments(mut s,env,call,select,false)?
     let entries: Vec<Restart> = []
@@ -119,7 +119,7 @@ priv fn with_restarts(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Val
 
 // A handler runs outside the restart it selected, inside any later
 // restart in the same withRestarts call. Nested cleanup runs before it.
-priv fn restart_layer(mut s: Runtime, env: u64, expr: u64, entries: Vec<Restart>, n: u64) -> Value fails { Error, Jump } {
+priv fn restart_layer(mut s: Runtime, env: u64, expr: u64, entries: Vec<Restart>, n: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if n == 0 { return eval(mut s,env,expr)? }
     if n > 160 { fail Error { message: "too many nested restarts" } }
     let r = entries[n-1]
@@ -137,7 +137,7 @@ priv fn restart_layer(mut s: Runtime, env: u64, expr: u64, entries: Vec<Restart>
     }
 }
 
-priv fn applicable_restart(mut s: Runtime, env: u64, rank: u64, cond: Value) -> bool fails { Error, Jump } {
+priv fn applicable_restart(mut s: Runtime, env: u64, rank: u64, cond: Value) -> bool needs { MatrixWork } fails { Error, Jump } {
     if cond.kind == .Null || rank > s.restarts.len() { return true }
     let predicate = s.restarts[s.restarts.len()-rank].predicate.clone()
     if predicate.kind == .Null { return true }
@@ -146,7 +146,7 @@ priv fn applicable_restart(mut s: Runtime, env: u64, rank: u64, cond: Value) -> 
     condition_true(invoke_values(mut s,env,predicate,[cond.clone()],[""])?)?
 }
 
-priv fn available_restarts(mut s: Runtime, env: u64, find: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn available_restarts(mut s: Runtime, env: u64, find: bool, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots = if find { match_evaluated(["name","cond"],args,names)? }
         else { match_evaluated(["cond"],args,names)? }
     let key = if find {
@@ -169,7 +169,7 @@ priv fn available_restarts(mut s: Runtime, env: u64, find: bool, args: Vec<Value
     if find { Value {} } else { listed }
 }
 
-priv fn restart_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn restart_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name is "computeRestarts" | "findRestart" {
         return available_restarts(mut s,env,name == "findRestart",args,names)?
     }

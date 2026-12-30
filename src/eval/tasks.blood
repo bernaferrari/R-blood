@@ -37,7 +37,7 @@ priv fn task_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str
     value
 }
 
-priv fn call_task(mut s: Runtime, task: TaskCallback, node: u64, result: Value, visible: bool) -> bool fails { Error, Jump } {
+priv fn call_task(mut s: Runtime, task: TaskCallback, node: u64, result: Value, visible: bool) -> bool needs { MatrixWork } fails { Error, Jump } {
     let expr = quoted(mut s,0,node,"quote",0)?
     let args: Vec<Value> = [expr,result.clone(),logical(true),logical(visible)]
     if task.extra { args.push(task.data.clone()) }
@@ -49,7 +49,7 @@ priv fn call_task(mut s: Runtime, task: TaskCallback, node: u64, result: Value, 
 
 // Snapshot IDs, allowing a callback to remove itself or register its
 // successor without invalidating iteration or running the successor early.
-priv fn finish_tasks(mut s: Runtime, node: u64, result: Value) {
+priv fn finish_tasks(mut s: Runtime, node: u64, result: Value) needs { MatrixWork } {
     if s.tasks.is_empty() { return }
     let visible = s.visible
     let error = s.last_error.clone()

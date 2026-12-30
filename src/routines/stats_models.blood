@@ -2,7 +2,7 @@ namespace rblood
 
 // Pure Blood implementations of the 26 stats modeling, optimization,
 // differentiation, clustering, and contingency routines.
-priv fn stats_models_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn stats_models_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let key = spec.symbol
     let a = dense_arguments(args)?
     match key {
@@ -424,7 +424,7 @@ priv fn make_lang(op: str, args: Vec<Value>) -> Value {
     Value { kind: .Language, items }
 }
 
-priv fn symbolic_deriv_routine(mut s: Runtime, env: u64, expr: Value, namevec: Value, fun_arg: Value, hessian: Value, rho: Value) -> Value fails { Error, Jump } {
+priv fn symbolic_deriv_routine(mut s: Runtime, env: u64, expr: Value, namevec: Value, fun_arg: Value, hessian: Value, rho: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let body = if expr.kind == .Language && expr.items.len() >= 2 && expr.items[0].text(0) == "~" {
         expr.items[expr.items.len() - 1].clone()
     } else if expr.kind == .Expression && !expr.items.is_empty() {

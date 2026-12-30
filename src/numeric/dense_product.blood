@@ -42,8 +42,8 @@ priv fn product_step(mut total:simd<f64,4>,mut correction:simd<f64,4>,term:simd<
 }
 
 priv fn product_columns(left:[f64],right:[f64],mut out:[f64],rows:u64,inner:u64,
-                        cols:u64,offset:u64,width:u64,trans_y:bool,symmetric:bool,direct:bool) {
-    let step=if trans_y { cols } else { 1u64 }
+                        cols:u64,offset:u64,width:u64,trans_y:bool,symmetric:bool,direct:bool,right_rows:u64) {
+    let step=if trans_y { right_rows } else { 1u64 }
     let first=if symmetric { offset } else { 0u64 }
     // Four adjacent columns share a packed left tile. Direct accumulation
     // is exact for bounded integers and opt-in for floating-point inputs.
@@ -139,7 +139,7 @@ priv fn dense_product(x:Vec<f64>,y:Vec<f64>,rows:u64,inner:u64,cols:u64,
                 left[k*8+i]=x[index]
             }
         }
-        product_columns(left,y,mut out[..],rows,inner,cols,offset,width,trans_y,symmetric,direct)
+        product_columns(left,y,mut out[..],rows,inner,cols,offset,width,trans_y,symmetric,direct,cols)
         // All columns before this tile were computed by earlier tiles.
         if symmetric {
             for j in 0..offset {

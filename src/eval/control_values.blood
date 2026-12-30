@@ -32,7 +32,7 @@ priv fn logic_scalar(x: Value, either: bool, first: bool) -> Value fails { Error
     logical(x.numeric_at(0) != 0.0)
 }
 
-priv fn check_switch_key(mut s: Runtime, key: Value) fails { Error, Jump } {
+priv fn check_switch_key(mut s: Runtime, key: Value) needs { MatrixWork } fails { Error, Jump } {
     if key.len() != 1 || key.is_reference() || key.pairlist || key.kind == .Language || key.bytecode.is_some() {
         fail Error { message: "EXPR must be a length 1 vector" }
     }
@@ -52,7 +52,7 @@ priv fn numeric_switch_case(key: Value, n: u64) -> Option<u64> {
 
 // Expand dots into promise references only. Alternatives can be missing,
 // have side effects, or come from a different lexical environment.
-priv fn select_switch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn select_switch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let key = eval(mut s,env,call.args[1])?
     check_switch_key(mut s,key)?
     let mark = checkpoint(s)
@@ -64,7 +64,7 @@ priv fn select_switch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Val
     select_switch_actuals(mut s,env,key,cases)?
 }
 
-priv fn select_switch_actuals(mut s: Runtime, env: u64, key: Value, cases: Vec<Actual>) -> Value fails { Error, Jump } {
+priv fn select_switch_actuals(mut s: Runtime, env: u64, key: Value, cases: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let n = cases.len()
     let selected = n
     if n == 0 { signal(mut s,"warning","'switch' with no alternatives")? }
@@ -88,7 +88,7 @@ priv fn select_switch_actuals(mut s: Runtime, env: u64, key: Value, cases: Vec<A
     force_promise(mut s,cases[selected].promise,cases[selected].name,env)?
 }
 
-priv fn select_switch_values(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn select_switch_values(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.is_empty() { fail Error { message: "'EXPR' is missing" } }
     let key = args[0]
     check_switch_key(mut s,key)?

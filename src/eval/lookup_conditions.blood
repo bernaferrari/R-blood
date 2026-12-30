@@ -12,7 +12,7 @@ priv enum LookupFailure {
     NativeMissing
 }
 
-priv fn lookup_failure(mut s: Runtime, env: u64, key: str, kind: LookupFailure) -> Value fails { Error, Jump } {
+priv fn lookup_failure(mut s: Runtime, env: u64, key: str, kind: LookupFailure) -> Value needs { MatrixWork } fails { Error, Jump } {
     let site = if kind is .Variable | .Missing | .BytecodeMissing { s.frames[env].invocation } else { s.current_call }
     let mode = match kind {
         .Get(requested) => requested.clone()

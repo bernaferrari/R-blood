@@ -28,7 +28,7 @@ priv fn lazy_stream_environment(mut w: RWriter, value: Value) fails { Error } {
 // Each member is a complete R serialization stream. Share the persistent
 // queue but never share a symbol or a REFSXP number between members.
 priv fn lazy_write_record(mut s: Runtime, mut w: RWriter, mut data: Vec<u8>, mode: u64,
-    value: Value, promise: Option<u64>) -> Value fails { Error, Jump } {
+    value: Value, promise: Option<u64>) -> Value needs { MatrixWork } fails { Error, Jump } {
     w.references = 0
     w.symbols = Map.new()
     w.environments = Map.new()
@@ -43,7 +43,7 @@ priv fn lazy_write_record(mut s: Runtime, mut w: RWriter, mut data: Vec<u8>, mod
 }
 
 priv fn lazy_write_frame(mut s: Runtime, mut w: RWriter, mut data: Vec<u8>, mode: u64,
-    environment: Value) -> Value fails { Error, Jump } {
+    environment: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     if environment.id >= s.frames.len() { fail Error { message: "invalid lazy-load environment" } }
     let frame = s.frames[environment.id].clone()
     let names: Vec<str> = []
@@ -106,7 +106,7 @@ priv fn lazy_write_frame(mut s: Runtime, mut w: RWriter, mut data: Vec<u8>, mode
     Value { kind: .List,names: ["eagerKey","lazyKeys"],items: [eager,lazy_keys] }
 }
 
-priv fn lazy_write_references(mut s: Runtime, mut w: RWriter, mut data: Vec<u8>, mode: u64) -> Value fails { Error, Jump } {
+priv fn lazy_write_references(mut s: Runtime, mut w: RWriter, mut data: Vec<u8>, mode: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     let records: Map<str,Value> = Map.new()
     let references = Value { kind: .List }
     let i: u64 = 0

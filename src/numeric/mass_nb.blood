@@ -31,7 +31,7 @@ priv fn mass_nb_deviance(y:f64,mu:f64,theta:f64) -> f64 {
     2.0*(glm_log_ratio(y,mu)-(theta+y)*((y-mu)/(theta+mu)).log1p())
 }
 
-priv fn mass_nb(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn mass_nb(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots=match_evaluated(["formula","data","weights","subset","na.action","start","etastart","mustart","control","method","model","x","y","contrasts","init.theta","link"],args,names)?
     let .Some(j)=slots[0] else { fail Error {message:"missing model formula"} }
     if slots[15] is .Some(k) && args[k].text(0)!="log" { fail Error {message:"glm.nb currently supports only the log link"} }

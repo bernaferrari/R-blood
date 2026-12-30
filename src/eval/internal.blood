@@ -49,7 +49,7 @@ priv fn require_internal(name: str) fails { Error } {
     if !internal_value_name(name) { fail Error { message: "there is no .Internal function '$name'" } }
 }
 
-priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value fails { Error, Jump } {
+priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     let call = s.code[node].clone()
     if call.kind != .Call || call.args.is_empty() { fail Error { message: "invalid .Internal() argument" } }
     let name = s.code[call.args[0]].text.clone()
@@ -83,7 +83,7 @@ priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value fails { Erro
     internal_values(mut s,env,name,args,names)?
 }
 
-priv fn internal_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn internal_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     s.visible = true
     if adapter_arity(name) is .Some(arity) {
         if arity >= 0 { internal_arity(name,args.len(),arity.to_u64())? }

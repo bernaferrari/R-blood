@@ -28,7 +28,7 @@ priv fn s3_primitive(name: str) -> bool {
         "update" | "TukeyHSD" | "cophenetic" | "qr" | "as.hclust" | "merge"
 }
 
-priv fn prefer_ops(mut s: Runtime, env: u64, x: Value, y: Value, left: S3Method, right: S3Method, reverse: bool) -> bool fails { Error, Jump } {
+priv fn prefer_ops(mut s: Runtime, env: u64, x: Value, y: Value, left: S3Method, right: S3Method, reverse: bool) -> bool needs { MatrixWork } fails { Error, Jump } {
     let choice = s3_select(mut s,env,"chooseOpsMethod","",x.classes,0,false)?
     let .Some(hit) = choice else { return false }
     let call = if s.current_call is .Some(id) { quoted(mut s,env,id,"quote",0)? } else { Value {} }
@@ -37,7 +37,7 @@ priv fn prefer_ops(mut s: Runtime, env: u64, x: Value, y: Value, left: S3Method,
     preference.kind == .Logical && preference.len() == 1 && !preference.is_na(0) && preference.nums[0] != 0.0
 }
 
-priv fn resolve_ops(mut s: Runtime, env: u64, name: str, args: Vec<Value>, left: S3Method, right: S3Method) -> Option<S3Method> fails { Error, Jump } {
+priv fn resolve_ops(mut s: Runtime, env: u64, name: str, args: Vec<Value>, left: S3Method, right: S3Method) -> Option<S3Method> needs { MatrixWork } fails { Error, Jump } {
     let same = session_identical(s,[left.function.clone(),right.function.clone()],["",""])
     if same.nums[0] != 0.0 { return .Some(left.clone()) }
     if right.key == "Ops.difftime" && (left.key is "+.POSIXt" | "-.POSIXt" | "+.Date" | "-.Date") {
@@ -78,7 +78,7 @@ priv fn primitive_actuals(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec
     actuals
 }
 
-priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error, Jump } {
+priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> needs { MatrixWork } fails { Error, Jump } {
     if name == s.methods.s3_bypass { s.methods.s3_bypass = ""; return .None }
     if args.is_empty() { return .None }
     let generic = if name == "seq.int" { "seq" } else { name.clone() }

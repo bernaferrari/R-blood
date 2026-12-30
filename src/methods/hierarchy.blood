@@ -241,13 +241,13 @@ priv fn declare_prototype(mut def: ClassDef, value: Value) fails { Error } {
 
 // Namespace exports and reflective lookups see the same class metadata
 // as the dispatcher. Publish only after the definition is fully built.
-priv fn publish_class(mut s: Runtime, env: u64, key: str, move def: ClassDef) fails { Error, Jump } {
+priv fn publish_class(mut s: Runtime, env: u64, key: str, move def: ClassDef) needs { MatrixWork } fails { Error, Jump } {
     bind_value(mut s,env,".__C__$key",class_metadata(key,def))?
     s.methods.extensions = Map.new()
     s.classes.insert(key.clone(),move def)
 }
 
-priv fn register_class(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn register_class(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let key = args[0].text(0)
     if key.is_empty() || args[0].kind!=.Character || args[0].len()!=1 { fail Error { message:"invalid class name" } }
     if s.classes.get_view(key) is .Some(previous) && previous.sealed { fail Error { message:"class '$key' is sealed" } }
@@ -287,7 +287,7 @@ priv fn register_class(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<st
 
 // The constructor is a regular closure over the defining environment.
 // Build its syntax directly, keeping arbitrary class names as literal data.
-priv fn class_constructor(mut s: Runtime, env: u64, key: str) -> Value fails { Error, Jump } {
+priv fn class_constructor(mut s: Runtime, env: u64, key: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let k = s.code.len()
     s.code.push(rblood.syntax.Node { kind:.Symbol,text:"new",offset:0 })
     s.code.push(rblood.syntax.Node { kind:.String,text:key.clone(),offset:0 })

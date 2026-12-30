@@ -25,7 +25,7 @@ priv fn package_data_catalog(s: Runtime, root: str, pkg: str, aliases: Value, la
     package_table([packages,libraries,items,titles],["Package","LibPath","Item","Title"],"packageIQR")?
 }
 
-priv fn package_load_data_file(mut s: Runtime, scope: u64, root: str, key: str) -> bool fails { Error, Jump } {
+priv fn package_load_data_file(mut s: Runtime, scope: u64, root: str, key: str) -> bool needs { MatrixWork } fails { Error, Jump } {
     if key.is_empty() || key.contains("/") || key == ".." { return false }
     for suffix in [".rda",".RData",".rdata",".R",".r",".csv",".tab",".txt"] {
         let path = "$root/data/$key$suffix"
@@ -46,7 +46,7 @@ priv fn package_load_data_file(mut s: Runtime, scope: u64, root: str, key: str) 
     false
 }
 
-priv fn package_external_data(mut s: Runtime, pkg: str, scope: u64, keys: Vec<str>, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn package_external_data(mut s: Runtime, pkg: str, scope: u64, keys: Vec<str>, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let paths = package_paths(s,args,names,std.u64.MAX)
     let .Some(root) = package_root(s,pkg,paths) else { fail Error { message: "there is no package called '$pkg'" } }
     let base = "$root/data/Rdata"

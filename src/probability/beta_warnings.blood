@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn beta_warnings(mut s: Runtime, args: Vec<Value>, names: Vec<str>) fails { Error, Jump } {
+priv fn beta_warnings(mut s: Runtime, args: Vec<Value>, names: Vec<str>) needs { MatrixWork } fails { Error, Jump } {
     let slots = distribution_slots(args,names,["q","shape1","shape2","ncp","lower.tail","log.p"])?
     let .Some(q) = slots[0] else { return }
     let .Some(a) = slots[1] else { return }

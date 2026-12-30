@@ -154,17 +154,19 @@ priv fn glm_fit(x: Value, y: Value, family: Value, weights: Value, offset: Value
 // handling as lm.fit. The final QR describes the last working design, while
 // predictors, fitted values, and working residuals are on their own scales.
 priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset: Value, initial: GlmInitial, control: Value) -> Value fails { Error } {
-    if family.kind==.List && model_field(family,"family")?.text(0)=="quasi" {
-        fail Error { message:"custom variance callbacks require an evaluation environment" }
-    }
-    let runtime = Runtime {}
-    glm_runtime_iterations(mut runtime,0,x,y,family,weights,offset,initial,control) catch {
-        Error { message,call } => fail Error { message,call }
-        _ => fail Error { message:"invalid model callback" }
+    provide { MatrixWork.Serial } {
+        if family.kind==.List && model_field(family,"family")?.text(0)=="quasi" {
+            fail Error { message:"custom variance callbacks require an evaluation environment" }
+        }
+        let runtime = Runtime {}
+        glm_runtime_iterations(mut runtime,0,x,y,family,weights,offset,initial,control) catch {
+            Error { message,call } => fail Error { message,call }
+            _ => fail Error { message:"invalid model callback" }
+        }
     }
 }
 
-priv fn quasi_deviance(mut s: Runtime, scope: u64, family: Value, y: Value, mu: Value, weights: Value) -> f64 fails { Error, Jump } {
+priv fn quasi_deviance(mut s: Runtime, scope: u64, family: Value, y: Value, mu: Value, weights: Value) -> f64 needs { MatrixWork } fails { Error, Jump } {
     let valid = invoke_values(mut s,scope,model_field(family,"validmu")?,[mu.clone()],[""])?
     if valid.len()!=1 || valid.is_na(0) || valid.numeric_at(0)==0.0 { return std.f64.NAN }
     let residuals = invoke_values(mut s,scope,model_field(family,"dev.resids")?,[y.clone(),mu.clone(),weights.clone()],["","",""])?
@@ -174,7 +176,7 @@ priv fn quasi_deviance(mut s: Runtime, scope: u64, family: Value, y: Value, mu: 
     dev
 }
 
-priv fn glm_runtime_iterations(mut s: Runtime, scope: u64, x: Value, y: Value, family: Value, weights: Value, offset: Value, initial: GlmInitial, control: Value) -> Value fails { Error, Jump } {
+priv fn glm_runtime_iterations(mut s: Runtime, scope: u64, x: Value, y: Value, family: Value, weights: Value, offset: Value, initial: GlmInitial, control: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let maxit = checked_count(io_number(control.items,control.names,"maxit",1,25.0))?
     let epsilon = io_number(control.items,control.names,"epsilon",0,1e-8)
     let (n,p) = matrix_shape(x)?

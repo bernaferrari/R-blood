@@ -28,7 +28,7 @@ priv fn vm_vector_call(mut s: Runtime, vm: GnuVm, index: u64, name: str) -> u64 
 // A complex assignment evaluates the RHS first. Its original value stays
 // below a marker and the working LHS/RHS pair. Nested getters and setters
 // use only the pair above the marker and leave a single updated object.
-priv fn vm_assign_start(mut s: Runtime, mut vm: GnuVm, index: u64, outer: bool) fails { Error, Jump } {
+priv fn vm_assign_start(mut s: Runtime, mut vm: GnuVm, index: u64, outer: bool) needs { MatrixWork } fails { Error, Jump } {
     let symbol = vm_pool(s,vm,index)?
     if symbol.kind != .Symbol || symbol.text(0).is_empty() || vm.stack.is_empty() { fail bc_invalid() }
     let key = symbol.text(0)
@@ -39,7 +39,7 @@ priv fn vm_assign_start(mut s: Runtime, mut vm: GnuVm, index: u64, outer: bool) 
     vm.stack.slots.push(move rhs)
 }
 
-priv fn vm_assign_end(mut s: Runtime, mut vm: GnuVm, index: u64, outer: bool) fails { Error, Jump } {
+priv fn vm_assign_end(mut s: Runtime, mut vm: GnuVm, index: u64, outer: bool) needs { MatrixWork } fails { Error, Jump } {
     if vm.stack.len() < 3 { fail bc_invalid() }
     let symbol = vm_pool(s,vm,index)?
     let value = take_operand(s.heap,mut vm.stack)?
@@ -56,7 +56,7 @@ priv fn vm_assign_end(mut s: Runtime, mut vm: GnuVm, index: u64, outer: bool) fa
 // START*/DFLT* build arguments in the ordinary VM call stack. The
 // rank-specialized instructions instead leave their indices on the value
 // stack. Both protocols branch past all index code on a successful method.
-priv fn vm_vector_start(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, target: u64) fails { Error, Jump } {
+priv fn vm_vector_start(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, target: u64) needs { MatrixWork } fails { Error, Jump } {
     let name = vm_vector_name(op)?
     let id = vm_vector_call(mut s,vm,index,name)?
     let write = name.ends_with("<-")
@@ -78,7 +78,7 @@ priv fn vm_vector_start(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, targ
     }
 }
 
-priv fn vm_vector_default(mut s: Runtime, mut vm: GnuVm, op: u64) fails { Error, Jump } {
+priv fn vm_vector_default(mut s: Runtime, mut vm: GnuVm, op: u64) needs { MatrixWork } fails { Error, Jump } {
     let .Ok(frame) = try vm.calls.pop() else { fail bc_invalid() }
     if frame.dispatch != op-1 || frame.base != vm.stack.len() || frame.eager.is_empty() ||
         frame.names.len() != frame.eager.len() { fail bc_invalid() }
@@ -96,7 +96,7 @@ priv fn vm_vector_default(mut s: Runtime, mut vm: GnuVm, op: u64) fails { Error,
     vm.stack.push(move value)
 }
 
-priv fn vm_dollar(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, field: u64) fails { Error, Jump } {
+priv fn vm_dollar(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, field: u64) needs { MatrixWork } fails { Error, Jump } {
     let name = vm_vector_name(op)?
     let id = vm_vector_call(mut s,vm,index,name)?
     let key = vm_pool(s,vm,field)?
@@ -119,7 +119,7 @@ priv fn vm_dollar(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, field: u64
     vm.stack.push(move value)
 }
 
-priv fn vm_ranked_subset(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, rank: u64) fails { Error, Jump } {
+priv fn vm_ranked_subset(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, rank: u64) needs { MatrixWork } fails { Error, Jump } {
     let name = vm_vector_name(op)?
     let write = name.ends_with("<-")
     let width: u64 = if write { 2 } else { 1 }
@@ -145,7 +145,7 @@ priv fn vm_ranked_subset(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, ran
     vm.stack.push(move value)
 }
 
-priv fn vm_vector_op(mut s: Runtime, mut vm: GnuVm, op: u64, a: u64, b: u64) fails { Error, Jump } {
+priv fn vm_vector_op(mut s: Runtime, mut vm: GnuVm, op: u64, a: u64, b: u64) needs { MatrixWork } fails { Error, Jump } {
     match op {
         61 | 96 => vm_assign_start(mut s,mut vm,a,op == 96)?
         62 | 97 => vm_assign_end(mut s,mut vm,a,op == 97)?

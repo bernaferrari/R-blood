@@ -44,7 +44,7 @@ priv fn compiler_settings(mut s: Runtime, name: str, args: Vec<Value>, names: Ve
 
 // .Rc files have a workspace magic line followed by an ordinary list of
 // code objects. No top-level expression runs until loadcmp is called.
-priv fn compile_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn compile_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let src = io_string(args,names,"infile",0,"")
     if src.is_empty() { fail Error { message: "missing 'infile'" } }
     let stem = if src.len() > 2 && src.byte(src.len()-2) == '.' { src[0..src.len()-2].clone() } else { src.clone() }
@@ -78,7 +78,7 @@ priv fn compile_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value
     Value {}
 }
 
-priv fn load_compiled_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn load_compiled_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let file = io_string(args,names,"file",0,"")
     let path = canonical(s.heap.files,file)
     if entry_id(s.heap.files,path).is_none() { fail Error { message: "file '$file' does not exist" } }

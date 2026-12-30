@@ -2,7 +2,7 @@ namespace rblood
 
 // Each scheduled batch gets an independent copy of the interpreter. Return
 // a serialized list, never a worker-local heap handle or closure index.
-priv fn run_batch(mut worker:Runtime,env:u64,args:Vec<Value>,names:Vec<str>,first:u64,stride:u64) -> Vec<u8> fails { Error,Jump } {
+priv fn run_batch(mut worker:Runtime,env:u64,args:Vec<Value>,names:Vec<str>,first:u64,stride:u64) -> Vec<u8> needs { MatrixWork } fails { Error,Jump } {
     let results=Value {kind:.List}
     let j=first
     while j<args[0].len() {
@@ -16,7 +16,7 @@ priv fn run_batch(mut worker:Runtime,env:u64,args:Vec<Value>,names:Vec<str>,firs
     encode_snapshot(mut worker,results,3,false,true,false)?
 }
 
-priv fn parallel_apply(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error,Jump } {
+priv fn parallel_apply(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error,Jump } {
     if args.len()<4 { fail Error {message:"missing parallel arguments"} }
     let count=sparse_coordinate(args[2],0)?
     if count==0 { fail Error {message:"'mc.cores' must be >= 1"} }

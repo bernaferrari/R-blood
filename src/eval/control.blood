@@ -24,7 +24,7 @@ priv fn condition_true(x: Value) -> bool fails { Error } {
     fail Error { message: "argument is not interpretable as logical" }
 }
 
-priv fn lazy_logic(mut s: Runtime, env: u64, ids: Vec<u64>, disjunction: bool) -> Value fails { Error, Jump } {
+priv fn lazy_logic(mut s: Runtime, env: u64, ids: Vec<u64>, disjunction: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     let unknown = false
     for i in 1..3 {
         let x = logic_scalar(eval(mut s,env,ids[i])?,disjunction,i == 1)?
@@ -36,7 +36,7 @@ priv fn lazy_logic(mut s: Runtime, env: u64, ids: Vec<u64>, disjunction: bool) -
     logical(!disjunction)
 }
 
-priv fn run_loop(mut s: Runtime, env: u64, ids: Vec<u64>, name: str) -> Value fails { Error, Jump } {
+priv fn run_loop(mut s: Runtime, env: u64, ids: Vec<u64>, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let seq = Value {}
     let variable = s.code[ids[1]].text.clone()
     if name == "for" {
@@ -74,7 +74,7 @@ priv fn run_loop(mut s: Runtime, env: u64, ids: Vec<u64>, name: str) -> Value fa
     Value {}
 }
 
-priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     check_primitive_tags(name,call.names)?
     let ids = call.args
     let n = ids.len() - 1

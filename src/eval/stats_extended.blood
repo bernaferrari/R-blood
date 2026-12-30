@@ -385,7 +385,7 @@ priv fn fa_loss(r_nums: Vec<f64>, p: u64, k: u64, cand: Vec<f64>) -> f64 {
     loss
 }
 
-priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     match name {
         "is.tskernel" => return logical(!args.is_empty() && args[0].classes.contains("tskernel"))
         "stem" => {

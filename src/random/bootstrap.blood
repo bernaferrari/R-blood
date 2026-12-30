@@ -2,7 +2,7 @@ namespace rblood
 
 // Ordinary nonparametric resampling. Draw in column-major order before
 // invoking any user code, so callbacks cannot perturb later sample indices.
-priv fn bootstrap(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error,Jump } {
+priv fn bootstrap(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error,Jump } {
     if args.len()<5 { fail Error {message:"missing bootstrap arguments"} }
     let data=args[0]
     let stat=function_value(mut s,env,args[1])?

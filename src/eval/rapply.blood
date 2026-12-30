@@ -10,7 +10,7 @@ priv struct RecursiveMapping {
 // Preserve attributes in replace mode. In list mode only the names of
 // the original lists survive, including the names of empty branches.
 priv fn map_branch(mut s: Runtime, env: u64, x: Value, plan: RecursiveMapping,
-                   depth: u64, mut remaining: u64) -> Value fails { Error, Jump } {
+                   depth: u64, mut remaining: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if depth > 256 { fail Error { message: "recursive list is too deep" } }
     if x.kind is .List | .Expression | .Null {
         if x.len() > remaining { fail Error { message: "recursive result is too large" } }
@@ -33,7 +33,7 @@ priv fn map_branch(mut s: Runtime, env: u64, x: Value, plan: RecursiveMapping,
     if plan.replace { x.clone() } else { plan.fallback.clone() }
 }
 
-priv fn recursive_mapping(mut s: Runtime, env: u64, actuals: Vec<Actual>, internal: bool) -> Value fails { Error, Jump } {
+priv fn recursive_mapping(mut s: Runtime, env: u64, actuals: Vec<Actual>, internal: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     let fields: Vec<str> = ["object","f","classes","deflt","how","..."]
     let matches = checked_arguments(s,fields,actuals)?
     let .Some(i) = matches.slots[0] else { fail Error { message: "missing object" } }

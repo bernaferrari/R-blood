@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
     let x = args[0]
     if name == "isByteCode" { return logical(x.kind == .Expression && x.plan.is_some()) }
@@ -69,7 +69,7 @@ priv fn plan_label(id: u64) -> str {
 
 // The compiler's per-call options must not escape into the session. All
 // nested argument and closure plans see the same optimization setting.
-priv fn compiler_apply(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn compiler_apply(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if !(name is "cmpfun" | "compile") { return compiler_builtin(mut s,name,args)? }
     let formals: Vec<str> = if name == "cmpfun" { ["f","options"] } else { ["e","env","options","srcref"] }
     let slots = match_evaluated(formals,args,names)?

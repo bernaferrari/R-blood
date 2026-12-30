@@ -293,7 +293,7 @@ priv fn scan_stream(bytes: Vec<u8>, mut input: LineInput, mut state: ScanState, 
     while state.column != 0 { let _ = scan_emit(mut state,"",syntax)? }
 }
 
-priv fn scan_input(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error,Jump } {
+priv fn scan_input(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error,Jump } {
     let shape = if argument(names,"what",1) is .Some(i) { args[i].clone() } else { Value { kind: .Double } }
     let state = ScanState {}
     if shape.kind == .List {

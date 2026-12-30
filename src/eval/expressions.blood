@@ -64,14 +64,14 @@ priv fn install_language(mut s: Runtime, x: Value, depth: u64) -> u64 fails { Er
     id
 }
 
-priv fn eval_language(mut s: Runtime, env: u64, x: Value) -> Value fails { Error, Jump } {
+priv fn eval_language(mut s: Runtime, env: u64, x: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let id = install_language(mut s,x,0)?
     eval(mut s,env,id)?
 }
 
 // Preserve the parser position on the condition itself, even when a line
 // directive has changed the filename or the logical line number.
-priv fn parse_failure(mut s: Runtime, env: u64, source: str, offset: u64, detail: str, file: str) -> Value fails { Error, Jump } {
+priv fn parse_failure(mut s: Runtime, env: u64, source: str, offset: u64, detail: str, file: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let (row,line,col,start,filename) = parse_position(source,offset)
     let error = parse_message(source,offset,detail,file,row,line,col,start,filename)
     if s.handlers.is_empty() && s.global_handlers.is_empty() { fail error }
@@ -87,7 +87,7 @@ priv fn parse_failure(mut s: Runtime, env: u64, source: str, offset: u64, detail
     fail Jump.Reported(move error)
 }
 
-priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let count = io_number(args,names,"n",1,-1.0)
     let limit = if count < 0.0 || !count.is_finite() { std.u64.MAX } else { checked_count(count)? }
     if limit == 0 { return as_expression([],[]) }

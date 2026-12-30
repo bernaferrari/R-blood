@@ -64,7 +64,7 @@ priv fn binding_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value fa
     Value {}
 }
 
-priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.is_empty() { fail Error { message: "missing environment" } }
     let x = args[0]
     if name == "parent.env<-" {
@@ -126,7 +126,7 @@ priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value fai
     Value { kind: .Environment, id: s.search[pos] }
 }
 
-priv fn delayed_assign(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn delayed_assign(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots = syntax_slots(s,call,["x","value","eval.env","assign.env"])?
     let .Some(x) = slots[0] else { return lookup_failure(mut s,env,"x",.Missing)? }
     let .Some(value) = slots[1] else { return lookup_failure(mut s,env,"value",.Missing)? }
@@ -149,7 +149,7 @@ priv fn delayed_assign(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
     Value {}
 }
 
-priv fn dots_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn dots_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let arity = if name == "...elt" { 1u64 } else { 0u64 }
     if args.len() != arity {
         fail Error { message: "${args.len()} arguments passed to '$name' which requires $arity" }

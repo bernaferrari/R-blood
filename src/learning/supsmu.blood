@@ -12,7 +12,7 @@ priv fn smoother_output(mut s: Runtime, trace: SmootherTrace) fails { Error } {
 
 // The public R interface compares span before coercion. A class can
 // provide separate Ops and as.double methods, each with observable effects.
-priv fn smoother_span(mut s: Runtime, env: u64, setting: Value) -> f64 fails { Error, Jump } {
+priv fn smoother_span(mut s: Runtime, env: u64, setting: Value) -> f64 needs { MatrixWork } fails { Error, Jump } {
     if setting.kind == .Null { return 0.0 }
     if condition_true(builtin(mut s,env,"==",[setting.clone(),string("cv")],["",""])?)? { return 0.0 }
     if condition_true(builtin(mut s,env,"<",[setting.clone(),number(0.0)],["",""])?)? ||
@@ -26,7 +26,7 @@ priv fn smoother_span(mut s: Runtime, env: u64, setting: Value) -> f64 fails { E
     span
 }
 
-priv fn fit_supsmu(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn fit_supsmu(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let x = learn_arg(args,names,"x",0)
     let y = learn_arg(args,names,"y",1)
     let n = y.len()

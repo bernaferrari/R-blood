@@ -113,7 +113,7 @@ priv fn recommended_data(pkg: str) -> Vec<str> {
     }
 }
 
-priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error, Jump } {
+priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) needs { MatrixWork } fails { Error, Jump } {
     if ns.name is "MASS" | "nlme" | "survival" {
         let keys=recommended_data(ns.name)
         let scope=package_frame(mut s,"lazydata:${ns.name}",1)
@@ -729,7 +729,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
     ns.symbols.sort()
 }
 
-priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal: bool) -> Value fails { Error, Jump } {
+priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     if ns.standard && internal && ns.name == "methods" && key == ".BasicFunsList" {
         return basic_functions(mut s)?
     }
@@ -775,7 +775,7 @@ priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal:
 
 // Share the promise slot across imports, re-exports and attachments. This
 // preserves active bindings and never forces unrelated database entries.
-priv fn package_binding(mut s: Runtime, ns: PackageNamespace, key: str) -> Binding fails { Error, Jump } {
+priv fn package_binding(mut s: Runtime, ns: PackageNamespace, key: str) -> Binding needs { MatrixWork } fails { Error, Jump } {
     if ns.symbols.contains(key) {
         if s.frames[ns.scope].locals.lookup(key) is .Some(binding) { return binding.clone() }
         if s.frames[ns.imports].locals.lookup(key) is .Some(binding) { return binding.clone() }
@@ -785,7 +785,7 @@ priv fn package_binding(mut s: Runtime, ns: PackageNamespace, key: str) -> Bindi
     stored_binding(mut s.heap,move value)?
 }
 
-priv fn package_import(mut s: Runtime, mut ns: PackageNamespace, spec: PackageImport, paths: Vec<str>) fails { Error, Jump } {
+priv fn package_import(mut s: Runtime, mut ns: PackageNamespace, spec: PackageImport, paths: Vec<str>) needs { MatrixWork } fails { Error, Jump } {
     let provider = package_load(mut s,spec.provider,paths)?
     if !ns.dependencies.contains(provider.name) { ns.dependencies.push(provider.name.clone()) }
     let keys = if spec.only.is_empty() { provider.symbols.clone() } else { spec.only.clone() }
@@ -807,7 +807,7 @@ priv fn package_import(mut s: Runtime, mut ns: PackageNamespace, spec: PackageIm
     ns.imported.insert(provider.name.clone(),move selected)
 }
 
-priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<str,str>, paths: Vec<str>) fails { Error, Jump } {
+priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<str,str>, paths: Vec<str>) needs { MatrixWork } fails { Error, Jump } {
     let manifest = package_namespace_manifest(mut s,ns.root)?
     for field in ["Depends","Imports"] {
         let dependencies = package_dependencies_field(fields.lookup(field) ?? "")?
@@ -916,7 +916,7 @@ priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<s
     }
 }
 
-priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamespace fails { Error, Jump } {
+priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamespace needs { MatrixWork } fails { Error, Jump } {
     if s.packages.loaded.lookup(pkg) is .Some(existing) { return existing.clone() }
     if s.packages.loading.contains(pkg) { fail Error { message: "cyclic namespace dependency involving '$pkg'" } }
     if s.packages.loading.len() >= 128 { fail Error { message: "namespace dependency nesting limit reached" } }
@@ -957,7 +957,7 @@ priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamesp
     s.packages.loaded.lookup(pkg) ?? ns
 }
 
-priv fn package_export(mut s: Runtime, env: u64, pkg: str, key: str, internal: bool) -> Value fails { Error, Jump } {
+priv fn package_export(mut s: Runtime, env: u64, pkg: str, key: str, internal: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     if pkg == "datasets" && !internal {
         if dataset(mut s,key)? is .Some(x) { return x.clone() }
         fail Error { message: "'$key' is not an exported object from 'namespace:datasets'" }

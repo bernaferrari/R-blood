@@ -11,7 +11,7 @@ priv fn lazy_codec(args: Vec<Value>, names: Vec<str>, pos: u64) -> u64 fails { E
     1
 }
 
-priv fn lazy_encode(mut s: Runtime, env: u64, value: Value, mode: u64, ascii: bool, hook: Option<Value>) -> Vec<u8> fails { Error, Jump } {
+priv fn lazy_encode(mut s: Runtime, env: u64, value: Value, mode: u64, ascii: bool, hook: Option<Value>) -> Vec<u8> needs { MatrixWork } fails { Error, Jump } {
     let writer = RWriter { ascii, big: true, caller: env, hook: hook.clone() }
     let plain = encode_with_writer(mut s,move writer,value,3,false)?
     lazy_pack(move plain,mode)?
@@ -47,7 +47,7 @@ priv fn lazy_append(mut data: Vec<u8>, record: Vec<u8>) -> Value fails { Error }
     key
 }
 
-priv fn lazy_insert(mut s: Runtime, env: u64, variable: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn lazy_insert(mut s: Runtime, env: u64, variable: bool, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let index: u64 = if variable { 2 } else { 1 }
     if args.len() <= index { fail Error { message: "missing lazy-load value or file" } }
     let x = if variable {
@@ -64,7 +64,7 @@ priv fn lazy_insert(mut s: Runtime, env: u64, variable: bool, args: Vec<Value>, 
     lazy_append(mut s.heap.files.entries[file].bytes,data)?
 }
 
-priv fn lazy_make_database(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn lazy_make_database(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let .Some(k) = argument(names,"from",0) else { fail Error { message: "missing lazy-load source" } }
     let from = args[k]
     if !(from.kind is .Environment | .List) || (from.kind == .List && from.names.len() != from.len()) {
@@ -130,7 +130,7 @@ priv fn lazy_make_database(mut s: Runtime, env: u64, args: Vec<Value>, names: Ve
     Value {}
 }
 
-priv fn lazy_fetch(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn lazy_fetch(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let .Some(i) = argument(names,"key",0) else { fail Error { message: "missing lazy-load database key" } }
     let extent = package_extent(args[i])?
     let path = canonical(s.heap.files,io_string(args,names,"file",1,""))
@@ -161,7 +161,7 @@ priv fn lazy_fetch(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) 
     value
 }
 
-priv fn lazy_exec(mut s: Runtime, env: u64, id: u64, keys: Value, fun: Value) -> Value fails { Error, Jump } {
+priv fn lazy_exec(mut s: Runtime, env: u64, id: u64, keys: Value, fun: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let scope = package_frame(mut s,"",2)
     let path = s.packages.databases[id].path.clone()
     let mode = s.packages.databases[id].mode
@@ -187,7 +187,7 @@ priv fn lazy_exec(mut s: Runtime, env: u64, id: u64, keys: Value, fun: Value) ->
     invoke_values(mut s,env,fun,[Value { kind: .Environment,id: scope }],[""])?
 }
 
-priv fn lazy_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn lazy_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     match name {
         "lazyLoadDBinsertValue" | "lazyLoadDBinsertVariable" => return lazy_insert(mut s,env,name == "lazyLoadDBinsertVariable",args,names)?
         "makeLazyLoadDB" => return lazy_make_database(mut s,env,args,names)?

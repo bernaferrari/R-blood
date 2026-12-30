@@ -2,7 +2,7 @@ namespace rblood
 
 // Recall uses the closure that established the frame. Its original name
 // may no longer be bound, or the caller may have used an anonymous closure.
-priv fn recall_invocation(mut s: Runtime, scope: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+priv fn recall_invocation(mut s: Runtime, scope: u64, actuals: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if scope >= s.frames.len() || !s.stack.contains(scope) {
         fail Error { message: "'Recall' called from outside a closure" }
     }
@@ -18,7 +18,7 @@ priv fn recall_invocation(mut s: Runtime, scope: u64, actuals: Vec<Actual>) -> V
 
 // When running the R-level wrapper itself its arguments are already
 // promises. The closure to re-enter is the caller of that wrapper.
-priv fn internal_recall(mut s: Runtime, env: u64) -> Value fails { Error, Jump } {
+priv fn internal_recall(mut s: Runtime, env: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     let n = s.stack.len()
     if n < 2 || s.stack[n-1] != env { fail Error { message: "'Recall' called from outside a closure" } }
     let scope = s.frames[env].caller
@@ -37,7 +37,7 @@ priv fn force_prefix(x: Value) -> u64 {
     n.trunc().to_u64()
 }
 
-priv fn explicit_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn explicit_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "declare" {
         s.visible = false
         return Value {}

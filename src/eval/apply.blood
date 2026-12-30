@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn function_value(mut s: Runtime, env: u64, value: Value) -> Value fails { Error, Jump } {
+priv fn function_value(mut s: Runtime, env: u64, value: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     if value.kind is .Character && value.len() == 1 {
         return lookup_symbol(mut s, env, value.strings[0], true)?
     }
@@ -42,7 +42,7 @@ priv fn simplify_list(values: Value, higher: bool) -> Value fails { Error } {
 
 // Each evaluation has its own function scope. Assignment stays local and
 // closures produced by different iterations may capture different bindings.
-priv fn replicate_expr(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn replicate_expr(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let .Some(i) = argument(call.names, "n", 0) else { fail Error { message: "invalid 'n'" } }
     let .Some(j) = argument(call.names, "expr", 1) else { fail Error { message: "invalid 'expr'" } }
     let count = eval(mut s, env, call.args[i+1])?
@@ -68,7 +68,7 @@ priv fn replicate_expr(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
     results
 }
 
-priv fn apply_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn apply_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "do.call" { return do_call(mut s,env,args,names)? }
     if name is "tapply" | "by" {
         let rows = name == "by" && !args.is_empty() && (args[0].dim.len() == 2 || args[0].classes.contains("data.frame"))
@@ -111,7 +111,7 @@ priv fn functional_name(name: str) -> bool {
 }
 
 priv fn functional_flag(mut s: Runtime, env: u64, actuals: Vec<Actual>, slot: Option<u64>,
-        field: str, fallback: bool) -> bool fails { Error, Jump } {
+        field: str, fallback: bool) -> bool needs { MatrixWork } fails { Error, Jump } {
     let .Some(i) = slot else { return fallback }
     if s.promises[actuals[i].promise].absent { return fallback }
     let x = force_promise(mut s,actuals[i].promise,field,env)?
@@ -120,7 +120,7 @@ priv fn functional_flag(mut s: Runtime, env: u64, actuals: Vec<Actual>, slot: Op
 
 // Return an ordinary closure so ... is forwarded without forcing or
 // relabeling the arguments, including after a serialization round trip.
-priv fn negate_function(mut s: Runtime, f: Value) -> Value fails { Error, Jump } {
+priv fn negate_function(mut s: Runtime, f: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let params = Value { kind: .List,pairlist: true,items: [Value { kind: .Missing }],names: ["..."] }
     let inner = as_call([symbol("f"),symbol("...")],[])?
     let body = as_call([symbol("!"),inner],[])?
@@ -130,7 +130,7 @@ priv fn negate_function(mut s: Runtime, f: Value) -> Value fails { Error, Jump }
     build_function(mut s,scope,params,body)?
 }
 
-priv fn functional_apply(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+priv fn functional_apply(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let fields: Vec<str> = match name {
         "Negate" => ["f"]
         "Reduce" => ["f","x","init","right","accumulate","simplify"]
@@ -166,7 +166,7 @@ priv fn functional_apply(mut s: Runtime, env: u64, name: str, actuals: Vec<Actua
 
 // Fold directly over input positions. Right folds swap operand order
 // and reverse the accumulated list so positions stay aligned with x.
-priv fn reduce_values(mut s: Runtime, env: u64, actuals: Vec<Actual>, slots: Vec<Option<u64>>) -> Value fails { Error, Jump } {
+priv fn reduce_values(mut s: Runtime, env: u64, actuals: Vec<Actual>, slots: Vec<Option<u64>>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let .Some(j) = slots[1] else { fail Error { message: "argument \"x\" is missing, with no default" } }
     let input = force_promise(mut s,actuals[j].promise,"x",env)?
     let init = slots[2]

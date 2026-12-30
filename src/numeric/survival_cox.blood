@@ -83,7 +83,7 @@ priv fn cox_likelihood(sets:Vec<SurvivalRows>,time:Vec<f64>,event:Vec<f64>,x:Val
     ConditionalFit {loglik:likelihood,score:gradient,information:info}
 }
 
-priv fn cox_regression(mut s:Runtime,sets:Vec<SurvivalRows>,time:Vec<f64>,event:Vec<f64>,x:Value,columns:Vec<str>,rn:Vec<str>,method:str) -> Value fails { Error, Jump } {
+priv fn cox_regression(mut s:Runtime,sets:Vec<SurvivalRows>,time:Vec<f64>,event:Vec<f64>,x:Value,columns:Vec<str>,rn:Vec<str>,method:str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let n=x.dim[0]
     let p=x.dim[1]
     let events=0u64

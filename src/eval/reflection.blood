@@ -71,18 +71,18 @@ priv fn remove_source_attrs(mut x: Value, depth: u64) fails { Error } {
     }
 }
 
-priv fn closure_parts(mut s: Runtime, x: Value) -> Value fails { Error, Jump } {
+priv fn closure_parts(mut s: Runtime, x: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     if x.kind != .Closure || x.id >= s.closures.len() { fail Error { message: "argument is not a function" } }
     let closure = s.closures[x.id]
     quoted(mut s,closure.env,closure.node,"quote",0)?
 }
 
-priv fn build_function(mut s: Runtime, scope: u64, params: Value, body: Value) -> Value fails { Error, Jump } {
+priv fn build_function(mut s: Runtime, scope: u64, params: Value, body: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let code = as_call([symbol("function"),params.clone(),body.clone()],[])?
     eval_language(mut s,scope,code)?
 }
 
-priv fn change_function(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn change_function(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.len() < 2 { fail Error { message: "replacement value is missing" } }
     let old = args[0]
     let replacement = args[args.len()-1].clone()
@@ -138,7 +138,7 @@ priv fn change_function(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     result
 }
 
-priv fn function_list(mut s: Runtime, x: Value) -> Value fails { Error, Jump } {
+priv fn function_list(mut s: Runtime, x: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     if x.kind == .Builtin {
         if !x.strings.is_empty() && x.strings[0] == "as.list" {
             let body = as_call([symbol("UseMethod"), string("as.list")], [])?
@@ -160,7 +160,7 @@ priv fn direct_promise_value(p: Promise) -> Option<Sexp> {
     .None
 }
 
-priv fn promise_expression(mut s: Runtime, p: u64) -> Value fails { Error, Jump } {
+priv fn promise_expression(mut s: Runtime, p: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     let promise = s.promises[p].clone()
     if direct_promise_value(promise) is .Some(handle) { return heap_value(s.heap,handle)? }
     if promise.lazy_record.is_some() { return symbol("<lazy-load>") }
@@ -171,7 +171,7 @@ priv fn promise_expression(mut s: Runtime, p: u64) -> Value fails { Error, Jump 
 // match.call expands the first literal ... in the caller's frame. Unlike
 // ordinary argument collection this substitutes ..n for unevaluated syntax,
 // keeping a forwarded argument's identity without forcing its promise.
-priv fn invocation_actuals(mut s: Runtime, caller: u64, call: rblood.syntax.Node) -> Vec<Actual> fails { Error, Jump } {
+priv fn invocation_actuals(mut s: Runtime, caller: u64, call: rblood.syntax.Node) -> Vec<Actual> needs { MatrixWork } fails { Error, Jump } {
     let out: Vec<Actual> = []
     let expanded = false
     for i in 1..call.args.len() {
@@ -197,7 +197,7 @@ priv fn invocation_actuals(mut s: Runtime, caller: u64, call: rblood.syntax.Node
     out
 }
 
-priv fn matched_invocation(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn matched_invocation(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let parameters = match_evaluated(["definition","call","expand.dots","envir"],args,names)?
     let definition = if parameters[0] is .Some(i) && !(args[i].kind is .Null | .Missing) {
         if args[i].kind != .Closure { fail Error { message: "invalid 'definition' argument" } }
@@ -262,7 +262,7 @@ priv fn matched_invocation(mut s: Runtime, env: u64, args: Vec<Value>, names: Ve
     as_call(move items,move labels)?
 }
 
-priv fn reflection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn reflection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "match.call" { return matched_invocation(mut s,env,args,names)? }
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
     let x = args[0]

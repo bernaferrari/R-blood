@@ -22,7 +22,7 @@ priv fn option_defaults() -> Map<str, Value> {
     options
 }
 
-priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "getOption" {
         if args.is_empty() || !(args[0].kind is .Character) || args[0].len() != 1 { fail Error { message: "'x' must be a character string" } }
         if s.options.lookup(args[0].text(0)) is .Some(value) { return value }
@@ -343,7 +343,7 @@ priv fn equal_values(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fai
 
 // Compare lexical bindings only when both inputs carry environments.
 // Ellipses are compared by their unevaluated expressions and tags.
-priv fn equal_dispatch(mut s: Runtime,args: Vec<Value>,names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn equal_dispatch(mut s: Runtime,args: Vec<Value>,names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.len()<2 { return equal_values(s,args,names)? }
     let a = args[0]
     let b = args[1]

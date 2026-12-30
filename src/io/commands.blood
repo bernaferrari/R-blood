@@ -339,7 +339,7 @@ priv fn command_destination(value: Value, name: str) -> str fails { Error } {
     "/dev/null"
 }
 
-priv fn system_command(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn system_command(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     initialize_files(mut s.heap.files)
     let second = name == "system2"
     let fields: Vec<str> = if second {

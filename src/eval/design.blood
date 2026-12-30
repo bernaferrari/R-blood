@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn resolve_frame(mut s: Runtime, scope: u64, formula: Value, terms: Terms, data: Value,
-                      response: bool, levels: Value) -> Value fails { Error, Jump } {
+                      response: bool, levels: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let frame = Value { kind: .List, classes: ["data.frame"] }
     if response && formula.items.len() == 3 {
         let y = predictor(mut s,scope,formula.items[1])?
@@ -209,7 +209,7 @@ priv fn model_design(terms: Terms, frame: Value) -> Value fails { Error } {
     matrix
 }
 
-priv fn prediction_matrix(mut s: Runtime, env: u64, fit: Value, newdata: Value) -> Value fails { Error, Jump } {
+priv fn prediction_matrix(mut s: Runtime, env: u64, fit: Value, newdata: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let formula = model_field(fit,"terms")?
     let parent = if formula.attrs.lookup(".Environment") is .Some(e) && e.kind is .Environment { e.id } else { env }
     let mark = checkpoint(s)
@@ -256,7 +256,7 @@ priv fn prediction_matrix(mut s: Runtime, env: u64, fit: Value, newdata: Value) 
     design
 }
 
-priv fn factor_contrast(mut s: Runtime, env: u64, x: Value) -> Value fails { Error, Jump } {
+priv fn factor_contrast(mut s: Runtime, env: u64, x: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let labels: Vec<str> = if x.kind==.Logical { ["FALSE","TRUE"] } else { x.levels.clone() }
     let n = labels.len()
     if n<2 { return Value { kind:.Double,dim:[n,0] } }

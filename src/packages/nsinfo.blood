@@ -3,7 +3,7 @@ namespace rblood
 // Installed trees may retain the parsed NAMESPACE as an RDS object. Use
 // the same declarative representation as the source parser so imports,
 // validation and S3 registration follow a single path.
-priv fn package_namespace_manifest(mut s: Runtime, root: str) -> PackageManifest fails { Error } {
+priv fn package_namespace_manifest(mut s: Runtime, root: str) -> PackageManifest needs { MatrixWork } fails { Error } {
     let metadata = "$root/Meta/nsInfo.rds"
     if entry_id(s.heap.files,"$root/NAMESPACE").is_some() || entry_id(s.heap.files,metadata).is_none() {
         return package_manifest(s.heap.files,root)?

@@ -63,7 +63,7 @@ priv fn cran_details(db:Value, rows:Vec<u64>, pkg:str) -> str fails { Error } {
     std.text.join(descriptions,"\n\n")
 }
 
-priv fn cran_summary(mut s:Runtime, env:u64, args:Vec<Value>, names:Vec<str>) -> Value fails {Error,Jump} {
+priv fn cran_summary(mut s:Runtime, env:u64, args:Vec<Value>, names:Vec<str>) -> Value needs { MatrixWork } fails {Error,Jump} {
     let slots=match_evaluated(["packages","results","details","issues"],args,names)?
     let .Some(k)=slots[0] else {fail Error {message:"missing 'packages' argument"}}
     let packages=args[k]

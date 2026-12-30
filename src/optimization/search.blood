@@ -24,7 +24,7 @@ priv fn opt_secant_update(mut h: Vec<f64>, dx: Vec<f64>, dy: Vec<f64>, curvature
     }
 }
 
-priv fn opt_quasi_newton(mut s: Runtime, mut p: OptProblem, move initial: Vec<f64>, algorithm: str, control: Value) -> OptSolution fails { Error, Jump } {
+priv fn opt_quasi_newton(mut s: Runtime, mut p: OptProblem, move initial: Vec<f64>, algorithm: str, control: Value) -> OptSolution needs { MatrixWork } fails { Error, Jump } {
     let n = initial.len()
     let limited = algorithm == "L-BFGS-B"
     let cg = algorithm == "CG"
@@ -125,7 +125,7 @@ priv struct Vertex {
     score: f64
 }
 
-priv fn opt_vertex(mut s: Runtime, mut p: OptProblem, origin: Vec<f64>, end: Vec<f64>, scale: f64) -> Vertex fails { Error, Jump } {
+priv fn opt_vertex(mut s: Runtime, mut p: OptProblem, origin: Vec<f64>, end: Vec<f64>, scale: f64) -> Vertex needs { MatrixWork } fails { Error, Jump } {
     let point: Vec<f64> = []
     for j in 0..origin.len() { point.push(origin[j]+scale*(end[j]-origin[j])) }
     opt_project(p,mut point)?
@@ -133,7 +133,7 @@ priv fn opt_vertex(mut s: Runtime, mut p: OptProblem, origin: Vec<f64>, end: Vec
     Vertex { point, score: if score.is_finite() { score } else { std.f64.INFINITY } }
 }
 
-priv fn opt_simplex(mut s: Runtime, mut p: OptProblem, start: Vec<f64>) -> OptSolution fails { Error, Jump } {
+priv fn opt_simplex(mut s: Runtime, mut p: OptProblem, start: Vec<f64>) -> OptSolution needs { MatrixWork } fails { Error, Jump } {
     let n = start.len()
     let _ = matrix_count([n,n+1])?
     let first = opt_value(mut s,mut p,start)?

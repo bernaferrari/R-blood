@@ -40,23 +40,27 @@ test "scan and tables consume declared file encodings including compressed strea
 }
 
 test "console parser shares unread lines with guest input and preserves raw character data" {
-    let s = Session.new()
-    let data = std.bytes.of_str("f <- function() {\n readLines(n=1)\n}\nx <- f()\n")
-    data.push(233)
-    data.append_cloned(std.bytes.of_str("\niconv(x,'latin1','UTF-8')\n"))
-    console_input(mut s.runtime.input,data)
-    assert run_submission(mut s,"",true)?.strings == ["é"]
-    console_input(mut s.runtime.input,[255,10])
-    assert (try run_submission(mut s,"",true)).is_err()
+    provide { MatrixWork.Serial } {
+        let s = Session.new()
+        let data = std.bytes.of_str("f <- function() {\n readLines(n=1)\n}\nx <- f()\n")
+        data.push(233)
+        data.append_cloned(std.bytes.of_str("\niconv(x,'latin1','UTF-8')\n"))
+        console_input(mut s.runtime.input,data)
+        assert run_submission(mut s,"",true)?.strings == ["é"]
+        console_input(mut s.runtime.input,[255,10])
+        assert (try run_submission(mut s,"",true)).is_err()
+    }
 }
 
 test "scan stops at the blank console record and leaves the next expression available" {
-    let s = Session.new()
-    console_input(mut s.runtime.input,std.bytes.of_str("x <- scan(quiet=TRUE)\n1 2\n3 4\n\nsum(x)\n"))
-    assert run_submission(mut s,"",true)?.nums == [10.0]
-    s.set_stdin("a b\nc d\nend\n")
-    assert s.run("scan(stdin(),what='',nlines=2,quiet=TRUE)")?.strings == ["a","b","c","d"]
-    assert s.run("readLines(n=1)")?.strings == ["end"]
+    provide { MatrixWork.Serial } {
+        let s = Session.new()
+        console_input(mut s.runtime.input,std.bytes.of_str("x <- scan(quiet=TRUE)\n1 2\n3 4\n\nsum(x)\n"))
+        assert run_submission(mut s,"",true)?.nums == [10.0]
+        s.set_stdin("a b\nc d\nend\n")
+        assert s.run("scan(stdin(),what='',nlines=2,quiet=TRUE)")?.strings == ["a","b","c","d"]
+        assert s.run("readLines(n=1)")?.strings == ["end"]
+    }
 }
 
 test "UTF-8 scalar conversion validates raw strings and joins only complete surrogate pairs" {

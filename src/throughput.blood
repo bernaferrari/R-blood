@@ -4,10 +4,17 @@ namespace rblood.throughput
 pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, rblood.Error } {
     let args=std.os.args()
     let s=rblood.Session.new()
+    let serial=(std.os.env("RBLOOD_THREADS") ?? "")=="1"
+    provide { std.tasks.PoolTasks } {
+        measure(mut s,args,serial)?
+    }
+}
+
+priv fn measure(mut s:rblood.Session,args:Vec<str>,serial:bool) needs { std.tasks.Tasks,std.sys.Stdio,std.sys.Clock } fails { std.sys.IoError,rblood.Error } {
     let _=s.run(args[0])?
-    let _=s.run(args[1])?
+    let _=if serial { s.run(args[1])? } else { s.run_parallel(args[1])? }
     let start=std.time.wall_ns()
-    let _=s.run(args[2])?
+    let _=if serial { s.run(args[2])? } else { s.run_parallel(args[2])? }
     let elapsed=std.time.wall_ns()-start
     let _=s.run("cat(round(sum(z),5))")?
     std.sys.Stdio.write_out("${elapsed.to_f64()/1e6} ${s.output()}")?

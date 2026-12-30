@@ -39,7 +39,7 @@ priv fn conjugate_update(previous: Vec<f64>, next: Vec<f64>, delta: Vec<f64>, di
     if opt_dot(d,next) < 0.0 { d } else { next.map { z => -z } }
 }
 
-priv fn opt_anneal(mut s: Runtime, mut p: OptProblem, start: Vec<f64>, control: Value) -> OptSolution fails { Error, Jump } {
+priv fn opt_anneal(mut s: Runtime, mut p: OptProblem, start: Vec<f64>, control: Value) -> OptSolution needs { MatrixWork } fails { Error, Jump } {
     let temp = opt_control(control,"temp",10.0)?
     let batch = opt_count(opt_control(control,"tmax",10.0)?,"tmax")?
     if batch == 0 || !temp.is_finite() || temp <= 0.0 { fail Error { message: "invalid annealing controls" } }

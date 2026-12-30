@@ -63,7 +63,7 @@ priv fn conditional_likelihood(x: Value, y: Value, sets: Vec<Vec<u64>>, beta: Va
     ConditionalFit {loglik:likelihood,score:gradient,information:info}
 }
 
-priv fn conditional_logit(mut s: Runtime,env: u64,args: Vec<Value>,names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn conditional_logit(mut s: Runtime,env: u64,args: Vec<Value>,names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots=match_evaluated(["formula","data","method"],args,names)?
     let .Some(j)=slots[0] else { fail Error {message:"missing model formula"} }
     let formula=args[j]

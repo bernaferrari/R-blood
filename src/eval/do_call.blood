@@ -10,7 +10,7 @@ priv fn enquote_value(value: Value) -> Value fails { Error } {
     as_call([quote_head()?,value.clone()],[])?
 }
 
-priv fn do_call(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn do_call(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots = match_evaluated(["what","args","quote","envir"],args,names)?
     let .Some(i) = slots[0] else { fail Error { message: "argument \"what\" is missing, with no default" } }
     let .Some(j) = slots[1] else { fail Error { message: "argument \"args\" is missing, with no default" } }
@@ -37,7 +37,7 @@ priv fn do_call(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> 
     }
 }
 
-priv fn internal_do_call(mut s: Runtime, env: u64, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn internal_do_call(mut s: Runtime, env: u64, args: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.len() != 3 { fail Error { message: "invalid number of arguments to 'do.call'" } }
     let scope = if args[2].kind == .Missing { Value { kind: .Environment,id: env } } else { args[2].clone() }
     eval_constructed_call(mut s,args[0],args[1],false,scope)?
@@ -47,7 +47,7 @@ priv fn internal_do_call(mut s: Runtime, env: u64, args: Vec<Value>) -> Value fa
 // a strict primitive and a lazy closure. A character target is resolved at
 // the call site; a function target retains its own lexical environment.
 // Constants stay typed, and shared argument nodes need no string parsing.
-priv fn eval_constructed_call(mut s: Runtime, what: Value, supplied: Value, quote: bool, scope: Value) -> Value fails { Error, Jump } {
+priv fn eval_constructed_call(mut s: Runtime, what: Value, supplied: Value, quote: bool, scope: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let head = if what.kind == .Character && what.len() == 1 { symbol(what.text(0)) }
         else if what.kind is .Closure | .Builtin { what.clone() }
         else { fail Error { message: "'what' must be a function or character string" } }

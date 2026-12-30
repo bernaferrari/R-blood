@@ -44,7 +44,7 @@ priv fn news_data(source: str) -> Value fails { Error } {
     out
 }
 
-priv fn news_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn news_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark=checkpoint(s)
     defer release_call(mut s,mark)
     let actuals=collect_actuals(mut s,env,call)?

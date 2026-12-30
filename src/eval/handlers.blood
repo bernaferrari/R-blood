@@ -41,7 +41,7 @@ priv fn next_target(mut s: Runtime) -> u64 fails { Error } {
 
 // Force handler expressions before any of this call's handlers are
 // installed. Forwarded dots retain their original promise environments.
-priv fn handler_arguments(mut s: Runtime, env: u64, call: rblood.syntax.Node, expr: u64, finally: bool) -> Value fails { Error, Jump } {
+priv fn handler_arguments(mut s: Runtime, env: u64, call: rblood.syntax.Node, expr: u64, finally: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     let out = Value { kind: .List }
     for i in 1..call.args.len() {
         if i == expr || (finally && call.names[i-1] == "finally") { continue }
@@ -75,7 +75,7 @@ priv fn handler_specs(mut s: Runtime, env: u64, specs: Value, mode: HandlerMode)
     entries
 }
 
-priv fn calling_handlers(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn calling_handlers(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let select = handler_expr(call)?
     let specs = handler_arguments(mut s,env,call,select,false)?
     let entries = handler_specs(mut s,env,specs,.Calling)?
@@ -124,7 +124,7 @@ priv fn global_handlers(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Va
     Value {}
 }
 
-priv fn suppress_condition(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn suppress_condition(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let select = handler_expr(call)?
     let key = if name == "suppressWarnings" { "warning" }
         else if name == "suppressMessages" { "message" }
@@ -141,7 +141,7 @@ priv fn suppress_condition(mut s: Runtime, env: u64, call: rblood.syntax.Node, n
     eval(mut s,env,call.args[select])?
 }
 
-priv fn call_handler(mut s: Runtime, h: Handler, cond: Value, simple_error: bool) fails { Error, Jump } {
+priv fn call_handler(mut s: Runtime, h: Handler, cond: Value, simple_error: bool) needs { MatrixWork } fails { Error, Jump } {
     if h.mode == .Suppress {
         for label in h.classes {
             if cond.classes.contains(label) {
@@ -164,7 +164,7 @@ priv fn call_handler(mut s: Runtime, h: Handler, cond: Value, simple_error: bool
 // A signal raised inside a calling handler sees only handlers established
 // earlier. Hide both the selected entry and intervening entries until the
 // callback returns. Dynamic handlers precede process-style global handlers.
-priv fn dispatch_condition_at(mut s: Runtime, cond: Value, location: Value, simple_error: bool) -> bool fails { Error, Jump } {
+priv fn dispatch_condition_at(mut s: Runtime, cond: Value, location: Value, simple_error: bool) -> bool needs { MatrixWork } fails { Error, Jump } {
     let visible = s.visible
     defer { s.visible = visible }
     let signaled = false
@@ -209,7 +209,7 @@ priv fn dispatch_condition_at(mut s: Runtime, cond: Value, location: Value, simp
 // A nonlocal transfer only reaches the matching activation after nested
 // calls and on.exit actions have unwound. Later handlers in the same call
 // still surround the selected handler, exactly as nested tryCatch calls do.
-priv fn catch_layer(mut s: Runtime, env: u64, expr: u64, entries: Vec<Handler>, n: u64, mut invoked: bool) -> Value fails { Error, Jump } {
+priv fn catch_layer(mut s: Runtime, env: u64, expr: u64, entries: Vec<Handler>, n: u64, mut invoked: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     if n == 0 { return eval(mut s,env,expr)? }
     if n > 160 { fail Error { message: "too many condition handlers" } }
     let handler = entries[n-1]
@@ -226,7 +226,7 @@ priv fn catch_layer(mut s: Runtime, env: u64, expr: u64, entries: Vec<Handler>, 
     }
 }
 
-priv fn try_catch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn try_catch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     defer run_finally(mut s,env,call)?
     let select = handler_expr(call)?
     let captures = s.captures
@@ -262,7 +262,7 @@ priv fn try_catch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
     result
 }
 
-priv fn run_finally(mut s: Runtime, env: u64, call: rblood.syntax.Node) fails { Error, Jump } {
+priv fn run_finally(mut s: Runtime, env: u64, call: rblood.syntax.Node) needs { MatrixWork } fails { Error, Jump } {
     if argument(call.names,"finally",std.u64.MAX) is .Some(i) {
         let visible = s.visible
         let _ = eval(mut s,env,call.args[i+1])?
@@ -270,7 +270,7 @@ priv fn run_finally(mut s: Runtime, env: u64, call: rblood.syntax.Node) fails { 
     }
 }
 
-priv fn try_expression(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn try_expression(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let select = handler_expr(call)?
     let id = next_target(mut s)?
     let base = s.handlers.len()

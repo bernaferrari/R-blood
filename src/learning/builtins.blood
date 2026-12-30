@@ -25,7 +25,7 @@ priv fn learn_arg(args: Vec<Value>, names: Vec<str>, key: str, pos: u64) -> Valu
     Value {}
 }
 
-priv fn learning_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn learning_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.len() != names.len() { fail Error { message: "invalid argument names" } }
     if name is "ns" | "bs" { return new_spline_basis(mut s,name,args,names)? }
     if name is "predict" | "predict.ns" | "predict.bs" && !args.is_empty() &&

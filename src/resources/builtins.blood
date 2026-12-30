@@ -16,7 +16,7 @@ priv fn finalizer_option(value: Value) -> bool fails { Error } {
     }
 }
 
-priv fn resource_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn resource_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name is "object.size" | "format.object_size" | "print.object_size" {
         return size_builtin(mut s,name,args,names)?
     }

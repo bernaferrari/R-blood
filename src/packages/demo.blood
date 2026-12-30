@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn demo_titles(mut s: Runtime, root: str) -> Map<str,str> fails { Error } {
+priv fn demo_titles(mut s: Runtime, root: str) -> Map<str,str> needs { MatrixWork } fails { Error } {
     let titles: Map<str,str> = Map.new()
     let index = "$root/Meta/demo.rds"
     if entry_id(s.heap.files,index).is_some() {
@@ -22,7 +22,7 @@ priv fn demo_titles(mut s: Runtime, root: str) -> Map<str,str> fails { Error } {
     titles
 }
 
-priv fn run_demo(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn run_demo(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     package_library_setup(mut s)?
     let slots = match_evaluated(["topic","package","lib.loc","character.only","verbose","type","echo","ask","encoding"],args,names)?
     let topic = lookup_option(args,slots[0],Value {})

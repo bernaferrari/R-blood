@@ -33,7 +33,7 @@ priv fn cran_mirror(s: Runtime, area: str) -> str fails { Error } {
     cran_repository(s)?
 }
 
-priv fn cran_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn cran_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name=="standard_package_names" {
         let _=match_evaluated([],args,names)?
         let base=Value {kind:.Character}

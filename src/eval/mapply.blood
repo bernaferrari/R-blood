@@ -20,14 +20,14 @@ priv struct Mapping {
     invocation: Option<u64> = .None
 }
 
-priv fn mapping_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn mapping_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let actuals = collect_actuals(mut s,env,call)?
     mapping_actuals(mut s,env,name,actuals)?
 }
 
-priv fn mapping_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn mapping_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let actuals: Vec<Actual> = []
@@ -37,7 +37,7 @@ priv fn mapping_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
     mapping_actuals(mut s,env,name,actuals)?
 }
 
-priv fn mapping_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn mapping_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let n: u64 = match name {
         "rapply" => 5
         "lapply" => 2
@@ -73,7 +73,7 @@ priv fn mapping_formals(name: str) -> Vec<str> fails { Error } {
     }
 }
 
-priv fn mapping_function(mut s: Runtime, env: u64, formal: u64, field: str) -> Value fails { Error, Jump } {
+priv fn mapping_function(mut s: Runtime, env: u64, formal: u64, field: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let target = force_promise(mut s,formal,field,env)?
     if target.kind == .Symbol { return lookup_symbol(mut s,env,target.text(0),true)? }
     if target.kind == .Character {
@@ -94,7 +94,7 @@ priv fn mapping_function(mut s: Runtime, env: u64, formal: u64, field: str) -> V
     function_value(mut s,env,target)?
 }
 
-priv fn mapping_input(mut s: Runtime, env: u64, x: Value) -> Value fails { Error, Jump } {
+priv fn mapping_input(mut s: Runtime, env: u64, x: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     if x.len() > MAX_LENGTH { fail Error { message: "result too large to materialize" } }
     if x.kind == .Closure { return function_list(mut s,x)? }
     if x.kind == .Builtin { return list_from_vector(x) }
@@ -104,7 +104,7 @@ priv fn mapping_input(mut s: Runtime, env: u64, x: Value) -> Value fails { Error
     x.clone()
 }
 
-priv fn mapping_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+priv fn mapping_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "rapply" { return recursive_mapping(mut s,env,actuals,false)? }
     if name == "apply" { return apply_array(mut s,env,actuals)? }
     if functional_name(name) { return functional_apply(mut s,env,name,actuals)? }
@@ -169,7 +169,7 @@ priv fn mapping_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual
     result
 }
 
-priv fn mapping_length(mut s: Runtime, env: u64, x: Value, multi: bool) -> u64 fails { Error, Jump } {
+priv fn mapping_length(mut s: Runtime, env: u64, x: Value, multi: bool) -> u64 needs { MatrixWork } fails { Error, Jump } {
     if multi && (x.s4 || !x.classes.is_empty()) {
         let n = builtin(mut s,env,"length",[x.clone()],[""])?
         if n.len() != 1 || !n.is_numeric() || n.is_na(0) { fail Error { message: "invalid length" } }
@@ -178,7 +178,7 @@ priv fn mapping_length(mut s: Runtime, env: u64, x: Value, multi: bool) -> u64 f
     x.len()
 }
 
-priv fn mapping_element(mut s: Runtime, env: u64, x: Value, i: u64, multi: bool) -> Value fails { Error, Jump } {
+priv fn mapping_element(mut s: Runtime, env: u64, x: Value, i: u64, multi: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     if (multi || x.kind==.List) && (x.s4 || !x.classes.is_empty()) {
         return builtin(mut s,env,"[[",[x.clone(),integer(i.to_i64()+1)],["",""])?
     }
@@ -215,7 +215,7 @@ priv fn mapping_row_invocation(mut s: Runtime, plan: Mapping, lengths: Vec<u64>,
     install_language(mut s,as_call(move items,move names)?,0)?
 }
 
-priv fn mapping_invoke(mut s: Runtime, env: u64, plan: Mapping, lengths: Vec<u64>, row: u64) -> Value fails { Error, Jump } {
+priv fn mapping_invoke(mut s: Runtime, env: u64, plan: Mapping, lengths: Vec<u64>, row: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     let args: Vec<Value> = []
     for j in 0..plan.inputs.len() {
         args.push(mapping_element(mut s,env,plan.inputs[j],row%lengths[j],plan.multi)?)
@@ -238,7 +238,7 @@ priv fn mapping_invoke(mut s: Runtime, env: u64, plan: Mapping, lengths: Vec<u64
     mapping_arguments(mut s,env,plan,move args)?
 }
 
-priv fn mapping_arguments(mut s: Runtime, env: u64, plan: Mapping, move args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn mapping_arguments(mut s: Runtime, env: u64, plan: Mapping, move args: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     if plan.tags.len() != args.len() { fail Error { message: "invalid mapping arguments" } }
@@ -342,7 +342,7 @@ priv fn mapping_type_accepts(kind: Type, actual: Type) -> bool {
 }
 
 priv fn mapping_typed(mut s: Runtime, env: u64, plan: Mapping, lengths: Vec<u64>,
-        n: u64, template: Value, columns: Value) -> Value fails { Error, Jump } {
+        n: u64, template: Value, columns: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     if template.pairlist || !(template.kind is .Logical | .Integer | .Double | .Complex | .Raw | .Character | .List) {
         fail Error { message: "'FUN.VALUE' must be a vector" }
     }
@@ -407,7 +407,7 @@ priv fn packable_scalar(item: Value, kind: Type) -> bool {
         item.wrapper.is_none() && item.deferred.is_none() && item.sequence.is_none()
 }
 
-priv fn mapping_run(mut s: Runtime, env: u64, move plan: Mapping, more: Value) -> Value fails { Error, Jump } {
+priv fn mapping_run(mut s: Runtime, env: u64, move plan: Mapping, more: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let saved = begin_mapping(mut s)
     defer end_mapping(mut s,saved)
     let lengths: Vec<u64> = []
@@ -480,7 +480,7 @@ priv fn mapping_run(mut s: Runtime, env: u64, move plan: Mapping, more: Value) -
 // Construct an ordinary closure, using the original formal pairlist. A
 // missing argument is left out of mapply entirely so FUN evaluates its
 // own default on each invocation. There is no wrapper registry to persist.
-priv fn vectorized_function(mut s: Runtime, plan: Mapping, requested: Option<Value>) -> Value fails { Error, Jump } {
+priv fn vectorized_function(mut s: Runtime, plan: Mapping, requested: Option<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let params = if plan.fun.kind == .Closure {
         closure_parts(mut s,plan.fun)?.items[1].clone()
     } else if plan.fun.kind == .Builtin {

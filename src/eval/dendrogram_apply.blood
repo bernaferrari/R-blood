@@ -3,7 +3,7 @@ namespace rblood
 // Call FUN in preorder on the original nodes. Install transformed
 // children on the way back up. Keeping the traversal stack explicit
 // leaves room for user callbacks even on an unbalanced tree.
-priv fn dendrogram_apply(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn dendrogram_apply(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.len()<2 || !args[0].classes.contains("dendrogram") { fail Error { message: "'X' is not a dendrogram" } }
     let pending: Vec<Value> = [args[0].clone()]
     let counts: Vec<u64> = [0]

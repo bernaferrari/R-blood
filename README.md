@@ -52,6 +52,10 @@ inside R and the second tells `rblood` where to save it on your machine.
 
 ## How fast is it?
 
+Large matrix products, linear solves and Cholesky factorizations use
+[multiple CPU cores](GUIDE.md#multicore-matrices) automatically. Set
+`RBLOOD_THREADS=1` for serial execution.
+
 On an Apple M2 Max, R in Blood used **about half the CPU time** of GNU R
 to fit the same linear model 1,000 times in one process. Each bar shows
 the median of 11 runs and includes startup and exit.
@@ -86,7 +90,7 @@ before relying on a specific package or native extension.
 | Test suite | Result |
 | --- | --- |
 | Shared conformance cases | 1,309 of 1,309 matched |
-| Unit tests | 804 passed |
+| Unit tests | 805 passed |
 | Runtime fixtures | 110 exited successfully |
 | Upstream R scripts | 68 exited successfully |
 

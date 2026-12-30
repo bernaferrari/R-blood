@@ -150,21 +150,23 @@ priv fn bfgs_value(mut b: BfgsSearch, value: f64) fails { Error } {
 
 pub fn minimize_bfgs(start: Vec<f64>, control: BfgsControl, objective: fn(Vec<f64>) -> Result<f64,Error>,
         gradient: fn(Vec<f64>) -> Result<Vec<f64>,Error>) -> BfgsResult fails { Error } {
-    let b = bfgs_search(start,control)?
-    while b.request != .Done {
-        if b.request == .Objective {
-            let value = match objective(b.par) { .Ok(x) => x, .Err(e) => fail e.clone() }
-            bfgs_value(mut b,value)?
-        } else {
-            let g = match gradient(b.par) { .Ok(x) => x.clone(), .Err(e) => fail e.clone() }
-            bfgs_gradient(mut b,g)?
+    provide { MatrixWork.Serial } {
+        let b = bfgs_search(start,control)?
+        while b.request != .Done {
+            if b.request == .Objective {
+                let value = match objective(b.par) { .Ok(x) => x, .Err(e) => fail e.clone() }
+                bfgs_value(mut b,value)?
+            } else {
+                let g = match gradient(b.par) { .Ok(x) => x.clone(), .Err(e) => fail e.clone() }
+                bfgs_gradient(mut b,g)?
+            }
         }
+        BfgsResult { par: b.par.clone(),value: b.minimum,evaluations: b.evaluations,gradients: b.gradients,
+            converged: control.maxit == 0 || b.gradients < control.maxit }
     }
-    BfgsResult { par: b.par.clone(),value: b.minimum,evaluations: b.evaluations,gradients: b.gradients,
-        converged: control.maxit == 0 || b.gradients < control.maxit }
 }
 
-priv fn opt_vmmin(mut s: Runtime, mut p: OptProblem, start: Vec<f64>, control: Value) -> OptSolution fails { Error, Jump } {
+priv fn opt_vmmin(mut s: Runtime, mut p: OptProblem, start: Vec<f64>, control: Value) -> OptSolution needs { MatrixWork } fails { Error, Jump } {
     let report = opt_count(opt_control(control,"REPORT",10.0)?,"REPORT")?
     if report == 0 && p.maxiter > 0 { fail Error { message: "REPORT must be > 0 (method = \"BFGS\")" } }
     let trace = opt_control(control,"trace",0.0)? != 0.0

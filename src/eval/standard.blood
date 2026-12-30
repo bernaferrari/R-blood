@@ -29,7 +29,7 @@ priv fn strtoi_element(input: str, radix: u64) -> Option<f64> {
     .Some(if negative { -result.to_f64() } else { result.to_f64() })
 }
 
-priv fn standard_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn standard_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name.starts_with(".mgcv.") { return gam_builtin(mut s,env,name,args,names)? }
     if name.starts_with(".nnet.") { return multinom_builtin(mut s,env,name,args,names)? }
     if name.starts_with(".rpart.") { return rpart_builtin(mut s,env,name,args,names)? }

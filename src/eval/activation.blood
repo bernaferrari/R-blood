@@ -31,7 +31,7 @@ priv fn request_loop_jump(s: Runtime, env: u64, stop: bool) fails { Error, Jump 
     fail Jump.Next(env)
 }
 
-priv fn activation_body(mut s: Runtime, env: u64, body: ActivationBody) -> Completion fails { Error, Jump } {
+priv fn activation_body(mut s: Runtime, env: u64, body: ActivationBody) -> Completion needs { MatrixWork } fails { Error, Jump } {
     let value = match body {
         .Closure { id,body: node } => debug_body(mut s,env,id,node)?
         .Expression(x) => eval_expression_value(mut s,env,x)?
@@ -46,7 +46,7 @@ priv fn activation_body(mut s: Runtime, env: u64, body: ActivationBody) -> Compl
 
 // Catch transfers from cleanup at the same boundary as the body. An exit
 // can replace the result, recover from an error or target an outer context.
-priv fn activation_outcome(mut s: Runtime, env: u64, body: ActivationBody) -> Completion {
+priv fn activation_outcome(mut s: Runtime, env: u64, body: ActivationBody) -> Completion needs { MatrixWork } {
     activation_body(mut s,env,body) catch {
         Error { message,call } => .Raised(Error { message,call })
         Jump.Return { target,value } if target == env => .Returned(move value)
@@ -62,7 +62,7 @@ priv fn activation_outcome(mut s: Runtime, env: u64, body: ActivationBody) -> Co
     }
 }
 
-priv fn run_activation(mut s: Runtime, frame: u64, env: u64, body: ActivationBody) -> Value fails { Error, Jump } {
+priv fn run_activation(mut s: Runtime, frame: u64, env: u64, body: ActivationBody) -> Value needs { MatrixWork } fails { Error, Jump } {
     s.stack.push(frame)
     defer {
         unwind_internal(mut s,frame)

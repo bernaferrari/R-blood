@@ -114,7 +114,7 @@ priv fn tk_geometry(mut s: Runtime, manager: str, action: str,args: Vec<Value>,n
     tcl_result("")
 }
 
-priv fn tcl_command(mut s: Runtime,env: u64,name: str,args: Vec<Value>,names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn tcl_command(mut s: Runtime,env: u64,name: str,args: Vec<Value>,names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name=="tclVersion" { return string(if io_flag(args,names,"with_patchlevel",0,false) { "$TCL_COMPAT.0" } else { TCL_COMPAT }) }
     if name=="tclServiceMode" {
         let previous=s.tcl.service

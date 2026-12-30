@@ -18,7 +18,7 @@ priv fn compact_stream_sequence(x: Value) -> bool {
     true
 }
 
-priv fn stream_sequence(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+priv fn stream_sequence(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     let code: i64 = 238
     if !x.classes.is_empty() { code += 256 }
     if x.s4 { code += 65536 }
@@ -37,7 +37,7 @@ priv fn stream_sequence(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fa
 
 // The deferred_string state is a dotted pair (source . scipen), unlike
 // the proper pairlist used for the ALTREP class descriptor.
-priv fn stream_deferred_text(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+priv fn stream_deferred_text(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     let flags: i64 = 238
     if !x.classes.is_empty() { flags += 256 }
     if x.s4 { flags += 65536 }
@@ -56,7 +56,7 @@ priv fn stream_deferred_text(mut s: Runtime, mut w: RWriter, x: Value, depth: u6
     stream_pairs(mut s,mut w,attributes(x),false,depth+1)?
 }
 
-priv fn stream_wrapper(mut s: Runtime, mut w: RWriter, x: Value, meta: WrapperMeta, depth: u64) fails { Error, Jump } {
+priv fn stream_wrapper(mut s: Runtime, mut w: RWriter, x: Value, meta: WrapperMeta, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     validate_wrapper(x)?
     let flags: i64 = 238
     if !x.classes.is_empty() { flags += 256 }

@@ -75,13 +75,13 @@ priv fn package_unpack_record(move bytes: Vec<u8>, mode: u64) -> Vec<u8> fails {
     data
 }
 
-priv fn package_read_rds(mut s: Runtime, path: str) -> Value fails { Error } {
+priv fn package_read_rds(mut s: Runtime, path: str) -> Value needs { MatrixWork } fails { Error } {
     let .Some(file) = entry_id(s.heap.files,path) else { fail Error { message: "cannot open file '$path'" } }
     let bytes = s.heap.files.entries[file].bytes.clone()
     package_decode_rds(mut s,move bytes)?
 }
 
-priv fn package_decode_rds(mut s: Runtime, move bytes: Vec<u8>) -> Value fails { Error } {
+priv fn package_decode_rds(mut s: Runtime, move bytes: Vec<u8>) -> Value needs { MatrixWork } fails { Error } {
     if bytes.len() >= 3 && bytes[0] == 66 && bytes[1] == 90 && bytes[2] == 104 {
         bytes = decompress_bzip2(bytes,MAX_LENGTH)?
     } else if (bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139) ||
@@ -107,7 +107,7 @@ priv fn package_check_keys(keys: Value) fails { Error } {
     }
 }
 
-priv fn package_open_database(mut s: Runtime, base: str, pkg: str, scope: u64) -> u64 fails { Error } {
+priv fn package_open_database(mut s: Runtime, base: str, pkg: str, scope: u64) -> u64 needs { MatrixWork } fails { Error } {
     let index = package_read_rds(mut s,"$base.rdx")?
     let variables = package_field(index,"variables")
     let references = package_field(index,"references")
@@ -147,7 +147,7 @@ priv fn package_install_keys(mut s: Runtime, id: u64, scope: u64, keys: Value) f
     if !keys.items.is_empty() { s.captures += 1 }
 }
 
-priv fn package_install_database(mut s: Runtime, base: str, pkg: str, scope: u64) fails { Error } {
+priv fn package_install_database(mut s: Runtime, base: str, pkg: str, scope: u64) needs { MatrixWork } fails { Error } {
     let id = package_open_database(mut s,base,pkg,scope)?
     let keys = s.packages.databases[id].variables.clone()
     s.packages.databases[id].variables = Value {}
@@ -168,7 +168,7 @@ priv fn package_record_bytes(s: Runtime, id: u64, extent: PackageExtent) -> Vec<
 // A record can visit the same persistent reference recursively. Publish
 // placeholders before decoding edges, but commit them only when the entire
 // outermost record succeeds, in lockstep with decode_snapshot's rollback.
-priv fn package_decode_record(mut s: Runtime, id: u64, extent: PackageExtent) -> Value fails { Error } {
+priv fn package_decode_record(mut s: Runtime, id: u64, extent: PackageExtent) -> Value needs { MatrixWork } fails { Error } {
     if id >= s.packages.databases.len() || s.packages.databases[id].depth >= 128 {
         fail Error { message: "invalid or excessively nested lazy-load reference" }
     }
@@ -202,7 +202,7 @@ priv fn package_decode_record(mut s: Runtime, id: u64, extent: PackageExtent) ->
     value
 }
 
-priv fn force_package_record(mut s: Runtime, id: u64) -> Value fails { Error, Jump } {
+priv fn force_package_record(mut s: Runtime, id: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     let .Some(record) = s.packages.records.get_cloned(id) else { fail Error { message: "invalid lazy-load record" } }
     if record.database >= s.packages.databases.len() { fail Error { message: "invalid lazy-load database" } }
     if record.reference is .Some(key) {
@@ -240,7 +240,7 @@ priv fn force_package_record(mut s: Runtime, id: u64) -> Value fails { Error, Ju
     value
 }
 
-priv fn restore_package_reference(mut s: Runtime, database: u64, key: Vec<str>) -> Value fails { Error } {
+priv fn restore_package_reference(mut s: Runtime, database: u64, key: Vec<str>) -> Value needs { MatrixWork } fails { Error } {
     if database >= s.packages.databases.len() || key.is_empty() { fail Error { message: "invalid persistent reference" } }
     if s.packages.databases[database].hook is .Some(hook) {
         let caller = s.packages.databases[database].scope

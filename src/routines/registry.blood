@@ -110,7 +110,7 @@ priv fn routine_query(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) 
         items: [string(item.symbol),routine_descriptor(item),dll,integer(item.arity)] }
 }
 
-priv fn routine_call(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value fails { Error, Jump } {
+priv fn routine_call(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let .Some(kind) = routine_interface(name) else { fail Error { message: "invalid routine interface" } }
     if input.is_empty() { fail Error { message: "missing native routine name" } }
     let first = if input[0].kind == .List { model_field(input[0],"address")? } else { input[0].clone() }

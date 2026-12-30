@@ -2,7 +2,7 @@ namespace rblood
 
 // Substitution is a single lookup in the requested frame. Do not chase
 // parent bindings or recursively replace symbols inside a replacement.
-priv fn substitution_binding(mut s: Runtime, env: u64, key: str) -> Option<Value> fails { Error, Jump } {
+priv fn substitution_binding(mut s: Runtime, env: u64, key: str) -> Option<Value> needs { MatrixWork } fails { Error, Jump } {
     if env == 0 { return .None }
     let .Some(binding) = s.frames[env].locals.lookup(key) else { return .None }
     match binding {
@@ -17,7 +17,7 @@ priv fn substitution_binding(mut s: Runtime, env: u64, key: str) -> Option<Value
 
 // An unbound ellipsis stays literal. An empty DOTSXP contributes no
 // arguments. A bound ordinary value cannot masquerade as a DOTSXP.
-priv fn substitution_dots(mut s: Runtime, env: u64) -> Option<Vec<Actual>> fails { Error, Jump } {
+priv fn substitution_dots(mut s: Runtime, env: u64) -> Option<Vec<Actual>> needs { MatrixWork } fails { Error, Jump } {
     if env == 0 { return .None }
     if s.frames[env].has_dots { return .Some(s.frames[env].dots.clone()) }
     let .Some(value) = substitution_binding(mut s,env,"...")? else { return .None }
@@ -41,7 +41,7 @@ priv fn substitution_scope(mut s: Runtime, data: Value) -> u64 fails { Error } {
     id
 }
 
-priv fn substitute_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn substitute_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     // This is a special primitive. Match the raw argument list, leaving
@@ -68,7 +68,7 @@ priv fn quote_macro(s: Runtime, node: rblood.syntax.Node, key: str) -> bool {
     (head.kind is .Symbol | .Quoted) && head.text == key
 }
 
-priv fn backquote_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn backquote_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let actuals = collect_actuals(mut s,env,call)?
@@ -97,7 +97,7 @@ priv fn backquote_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
     quoted(mut s,scope,expr,mode,0)?
 }
 
-priv fn unquote_argument(mut s: Runtime, env: u64, node: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn unquote_argument(mut s: Runtime, env: u64, node: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     if node.args.len() < 2 { fail Error { message: "subscript out of bounds" } }
     eval(mut s,env,node.args[1])?
 }
@@ -115,7 +115,7 @@ priv fn splice_arguments(mut items: Vec<Value>, mut names: Vec<str>, x: Value) f
 }
 
 priv fn quote_arguments(mut s: Runtime, env: u64, node: rblood.syntax.Node, mode: str, depth: u64,
-        begin: u64, end: u64, mut items: Vec<Value>, mut names: Vec<str>) fails { Error, Jump } {
+        begin: u64, end: u64, mut items: Vec<Value>, mut names: Vec<str>) needs { MatrixWork } fails { Error, Jump } {
     for i in begin..end {
         let child = node.args[i]
         if mode == "substitute" && (s.code[child].kind is .Symbol | .Quoted) && s.code[child].text == "..." &&
@@ -135,7 +135,7 @@ priv fn quote_arguments(mut s: Runtime, env: u64, node: rblood.syntax.Node, mode
     }
 }
 
-priv fn quoted_call(mut s: Runtime, env: u64, node: rblood.syntax.Node, mode: str, depth: u64) -> Value fails { Error, Jump } {
+priv fn quoted_call(mut s: Runtime, env: u64, node: rblood.syntax.Node, mode: str, depth: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if (mode is "bquote" | "splice") && quote_macro(s,node,".") { return unquote_argument(mut s,env,node)? }
     if mode == "splice" && quote_macro(s,node,"..") { fail Error { message: "can only splice inside a call" } }
     let items: Vec<Value> = []

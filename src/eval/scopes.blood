@@ -2,7 +2,7 @@ namespace rblood
 
 // Keep the original node for quoted expressions, including calls to
 // return() and on.exit(). Only the environment selectors run in the caller.
-priv fn eval_quoted(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn eval_quoted(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let fields: Vec<str> = if name == "local" { ["expr","envir"] } else { ["expr","envir","enclos"] }
     let slots = syntax_slots(s,call,fields)?
     let .Some(i) = slots[0] else { return lookup_failure(mut s,env,"expr",.Missing)? }
@@ -55,7 +55,7 @@ priv fn within_result(data: Value, values: Value, frame: bool) -> Value fails { 
     result
 }
 
-priv fn scoped_data(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn scoped_data(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let actuals = collect_actuals(mut s,env,call)?
@@ -72,7 +72,7 @@ priv fn scoped_data(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: st
 }
 
 priv fn scoped_default(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>, data: Value,
-        expr: Option<u64>) -> Value fails { Error, Jump } {
+        expr: Option<u64>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let within = name is "within" | "within.list" | "within.data.frame"
     let frame = name == "within.data.frame" || (name == "within" && data.classes.contains("data.frame"))
     if within && data.kind != .List {

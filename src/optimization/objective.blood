@@ -58,12 +58,12 @@ priv fn opt_input(p: OptProblem, x: Vec<f64>) -> Value {
     Value { kind: .Double, nums: x.clone(), names: p.labels.clone() }
 }
 
-priv fn opt_value(mut s: Runtime, mut p: OptProblem, x: Vec<f64>) -> f64 fails { Error, Jump } {
+priv fn opt_value(mut s: Runtime, mut p: OptProblem, x: Vec<f64>) -> f64 needs { MatrixWork } fails { Error, Jump } {
     p.calls += 1
     opt_scalar(mut s,p.f,opt_input(p,x))? / p.scale
 }
 
-priv fn opt_gradient(mut s: Runtime, mut p: OptProblem, x: Vec<f64>) -> Vec<f64> fails { Error, Jump } {
+priv fn opt_gradient(mut s: Runtime, mut p: OptProblem, x: Vec<f64>) -> Vec<f64> needs { MatrixWork } fails { Error, Jump } {
     p.gradients += 1
     let n = x.len()
     if p.gradient.kind != .Null {
@@ -91,7 +91,7 @@ priv fn opt_gradient(mut s: Runtime, mut p: OptProblem, x: Vec<f64>) -> Vec<f64>
     g
 }
 
-priv fn opt_hessian(mut s: Runtime, mut p: OptProblem, x: Vec<f64>) -> Value fails { Error, Jump } {
+priv fn opt_hessian(mut s: Runtime, mut p: OptProblem, x: Vec<f64>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let n = x.len()
     if p.hessian.kind != .Null {
         let h = opt_invoke(mut s,p.f,p.hessian,opt_input(p,x))?

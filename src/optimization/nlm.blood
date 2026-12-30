@@ -10,7 +10,7 @@ priv struct NlmPoint {
     hessian: Value = Value {}
 }
 
-priv fn nlm_point(mut s: Runtime, p: OptProblem, x: Vec<f64>) -> NlmPoint fails { Error, Jump } {
+priv fn nlm_point(mut s: Runtime, p: OptProblem, x: Vec<f64>) -> NlmPoint needs { MatrixWork } fails { Error, Jump } {
     let result = opt_invoke(mut s,p.f,p.f.fun,opt_input(p,x))?
     if !result.is_numeric() || result.len() != 1 { fail Error { message: "invalid function value in 'nlm' optimizer" } }
     let point = NlmPoint { x: x.clone(),value: result.numeric_at(0) }
@@ -26,7 +26,7 @@ priv fn nlm_point(mut s: Runtime, p: OptProblem, x: Vec<f64>) -> NlmPoint fails 
     point
 }
 
-priv fn nlm_difference(mut s: Runtime, p: OptProblem, point: NlmPoint, typical: Vec<f64>, first: bool) -> Vec<f64> fails { Error, Jump } {
+priv fn nlm_difference(mut s: Runtime, p: OptProblem, point: NlmPoint, typical: Vec<f64>, first: bool) -> Vec<f64> needs { MatrixWork } fails { Error, Jump } {
     let x = point.x.clone()
     let g: Vec<f64> = []
     for i in 0..x.len() {
@@ -52,7 +52,7 @@ priv fn nlm_difference(mut s: Runtime, p: OptProblem, point: NlmPoint, typical: 
     g
 }
 
-priv fn nlm_minimize(mut s: Runtime, env: u64, call: OptArgs) -> Value fails { Error, Jump } {
+priv fn nlm_minimize(mut s: Runtime, env: u64, call: OptArgs) -> Value needs { MatrixWork } fails { Error, Jump } {
     let start = opt_require(call,"p")?
     let n = start.len()
     if n == 0 || !opt_finite(start) { fail Error { message: "invalid initial parameters" } }

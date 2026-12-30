@@ -43,7 +43,7 @@ priv fn install_cell_attributes(mut heap: SexpHeap, node: Sexp, attrs: Value, fo
     heap.metadata.insert(node.slot,move meta)
 }
 
-priv fn write_host_chain(mut s: Runtime, mut writer: RWriter, x: Sexp, depth: u64) fails { Error,Jump } {
+priv fn write_host_chain(mut s: Runtime, mut writer: RWriter, x: Sexp, depth: u64) needs { MatrixWork } fails { Error,Jump } {
     if depth > 100 { fail stream_error() }
     let tail = x
     let count: u64 = 0
@@ -65,7 +65,7 @@ priv fn write_host_chain(mut s: Runtime, mut writer: RWriter, x: Sexp, depth: u6
     write_host_child(mut s,mut writer,tail,depth+1)?
 }
 
-priv fn write_host_child(mut s: Runtime, mut writer: RWriter, node: Sexp, depth: u64) fails { Error,Jump } {
+priv fn write_host_child(mut s: Runtime, mut writer: RWriter, node: Sexp, depth: u64) needs { MatrixWork } fails { Error,Jump } {
     if depth > 100 { fail stream_error() }
     let kind = heap_type(s.heap,node)?
     if kind == .Pairlist { return write_host_chain(mut s,mut writer,node,depth)? }
@@ -93,7 +93,7 @@ priv struct StagedCell {
 }
 
 priv fn stage_host_chain(mut s:Runtime,mut r:RReader,first:i64,depth:u64,
-        mut graph:Value,mut cells:Vec<StagedCell>) -> u64 fails { Error,Jump } {
+        mut graph:Value,mut cells:Vec<StagedCell>) -> u64 needs { MatrixWork } fails { Error,Jump } {
     if depth>100 { fail stream_error() }
     let root=cells.len()
     let flags=first
@@ -125,7 +125,7 @@ priv fn stage_host_chain(mut s:Runtime,mut r:RReader,first:i64,depth:u64,
     root
 }
 
-priv fn read_host_chain(mut s: Runtime, mut r: RReader, first: i64, mark: GraphMark) -> Sexp fails { Error, Jump } {
+priv fn read_host_chain(mut s: Runtime, mut r: RReader, first: i64, mark: GraphMark) -> Sexp needs { MatrixWork } fails { Error, Jump } {
     let graph=Value {kind:.List}
     let cells:Vec<StagedCell> = []
     let root=stage_host_chain(mut s,mut r,first,0,mut graph,mut cells)?

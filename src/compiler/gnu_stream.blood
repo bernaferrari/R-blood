@@ -17,7 +17,7 @@ priv fn bc_copy(mut r: RReader, value: Value) -> Value fails { Error } {
     value.clone()
 }
 
-priv fn read_bc_pair(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, first: i64, depth: u64) -> Value fails { Error, Jump } {
+priv fn read_bc_pair(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, first: i64, depth: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if depth > 100 { fail stream_error() }
     let tag = first
     let call = false
@@ -89,7 +89,7 @@ priv fn read_bc_pair(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, fi
     result
 }
 
-priv fn read_bc_record(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, depth: u64) -> Value fails { Error, Jump } {
+priv fn read_bc_record(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, depth: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if depth > 100 { fail stream_error() }
     let words = read_object(mut s,mut r,depth+1)?
     if words.kind != .Integer || words.len() == 0 || words.is_na(0) { fail stream_error() }
@@ -109,7 +109,7 @@ priv fn read_bc_record(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, 
     register_gnu_code(mut s,GnuCode { words,constants })?
 }
 
-priv fn read_gnu_bytecode(mut s: Runtime, mut r: RReader, depth: u64) -> Value fails { Error, Jump } {
+priv fn read_gnu_bytecode(mut s: Runtime, mut r: RReader, depth: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if !r.session { fail Error { message: "bytecode requires its owning session" } }
     let size = read_int(mut r)?
     if size < 0 || size.to_u64() > MAX_LENGTH { fail stream_error() }
@@ -121,7 +121,7 @@ priv fn read_gnu_bytecode(mut s: Runtime, mut r: RReader, depth: u64) -> Value f
 
 // Expanding shared syntax is valid for GNU R. Use one empty counter slot
 // in the stream and keep identity-bearing objects in the reference table.
-priv fn stream_bc_pair(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+priv fn stream_bc_pair(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     if depth > 100 { fail stream_error() }
     if x.kind != .Language && !(x.kind == .List && x.pairlist) {
         stream_int(mut w,0)
@@ -170,7 +170,7 @@ priv fn bc_constant_tag(x: Value) -> i64 {
     }
 }
 
-priv fn stream_bc_record(mut s: Runtime, mut w: RWriter, id: u64, depth: u64) fails { Error, Jump } {
+priv fn stream_bc_record(mut s: Runtime, mut w: RWriter, id: u64, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     if id >= s.gnu_code.len() || depth > 100 { fail stream_error() }
     let words = s.gnu_code[id].words.clone()
     stream_object(mut s,mut w,words,depth+1)?
@@ -190,7 +190,7 @@ priv fn stream_bc_record(mut s: Runtime, mut w: RWriter, id: u64, depth: u64) fa
     }
 }
 
-priv fn stream_gnu_bytecode(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+priv fn stream_gnu_bytecode(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     let .Some(id) = x.bytecode else { fail stream_error() }
     stream_int(mut w,21)
     stream_int(mut w,1)

@@ -405,7 +405,7 @@ priv fn prediction_nonestimable(q: Decomposition, design: Value, tol: f64) -> Va
     bad
 }
 
-priv fn prediction_rank_policy(mut s: Runtime, fit: Value, mut design: Value, args: Vec<Value>, names: Vec<str>) fails { Error, Jump } {
+priv fn prediction_rank_policy(mut s: Runtime, fit: Value, mut design: Value, args: Vec<Value>, names: Vec<str>) needs { MatrixWork } fails { Error, Jump } {
     let raw=io_string(args,names,"rankdeficient",std.u64.MAX,"warnif")
     let policy=""
     for option in ["warnif","simple","non-estim","NA","NAwarn"] {

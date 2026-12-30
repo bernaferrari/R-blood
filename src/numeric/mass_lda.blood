@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn mass_model(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn mass_model(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.is_empty() { fail Error {message:"missing model argument"} }
     if name==".mass.glm.nb" { return mass_nb(mut s,env,args,names)? }
     if name==".mass.predict.lda" { return mass_classify(mut s,env,args,names)? }
@@ -63,7 +63,7 @@ priv fn mass_prior(prior: Value, counts: Value, n: u64) -> Value fails { Error }
 
 // Whiten within-group residuals, then find the principal axes of
 // prior-weighted centroids. Neither stage forms a normal matrix.
-priv fn mass_discriminants(mut s: Runtime,move fit:Value,x:Value,group:Value,provided:Value,tol:f64,mle:bool) -> Value fails { Error, Jump } {
+priv fn mass_discriminants(mut s: Runtime,move fit:Value,x:Value,group:Value,provided:Value,tol:f64,mle:bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     let (n,p)=matrix_shape(x)?
     let g=group.levels.len()
     if !finite_design(x) || n!=group.len() || g<2 || n<=g || p==0 || !tol.is_finite() || tol<=0.0 {
@@ -127,7 +127,7 @@ priv fn mass_discriminants(mut s: Runtime,move fit:Value,x:Value,group:Value,pro
     fit
 }
 
-priv fn mass_classify(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn mass_classify(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots=match_evaluated(["object","newdata","prior","dimen","method"],args,names)?
     let .Some(j)=slots[0] else { fail Error {message:"missing lda object"} }
     let fit=args[j]

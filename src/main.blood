@@ -146,7 +146,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     session.set_time(std.time.wall_ns().to_f64() / 1e9)
     let _ = try session.run("library(stats)")
     let result = if session.runtime.debugger.terminal { terminal_run(mut session,source)? }
-        else { try run_submission(mut session,source,console) }
+        else if (std.os.env("RBLOOD_THREADS") ?? "")=="1" {
+            provide { MatrixWork.Serial } { try run_submission(mut session,source,console) }
+        } else { provide { std.tasks.PoolTasks, MatrixWork.Pool } { try run_submission(mut session,source,console) } }
     let finished = try session.finish()
     std.sys.Stdio.write_out(session.output())?
     let diagnostics = session.diagnostics()

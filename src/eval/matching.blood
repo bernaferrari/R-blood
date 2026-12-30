@@ -2,7 +2,7 @@ namespace rblood
 
 // match.arg can recover a formal's default without evaluating the supplied
 // expression twice. char.expand forces its fallback only on a failed match.
-priv fn match_choice(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn match_choice(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let expand = name == "char.expand"
     let .Some(i) = argument(call.names,if expand { "input" } else { "arg" },0) else { fail Error { message: "missing argument" } }
     let expr = call.args[i+1]

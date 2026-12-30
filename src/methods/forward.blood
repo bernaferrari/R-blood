@@ -43,7 +43,7 @@ priv fn override_method_arguments(s: Runtime, env: u64, mut actuals: Vec<Actual>
     }
 }
 
-priv fn next_s3_method(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn next_s3_method(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let .Some(method) = s.frames[env].method.clone() else { fail Error { message: "'NextMethod' called from outside a function" } }
     let state = method.clone()
     let mark = checkpoint(s)
@@ -86,7 +86,7 @@ priv fn active_method_frame(s: Runtime, env: u64, method: Value) -> u64 {
     env
 }
 
-priv fn resume_formal_method(mut s: Runtime, env: u64, repeat_generic: bool, supplied: Vec<Actual>) -> Value fails { Error, Jump } {
+priv fn resume_formal_method(mut s: Runtime, env: u64, repeat_generic: bool, supplied: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let depth = s.methods.active.len()
     if depth == 0 { fail Error { message: "a method must be active to call the next method" } }
     let state = s.methods.active[depth-1].clone()
@@ -149,7 +149,7 @@ priv fn resume_formal_method(mut s: Runtime, env: u64, repeat_generic: bool, sup
     invoke_formal_method(mut s,env,state.generic,state.target,actuals,move state.remaining)?
 }
 
-priv fn formal_continuation(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn formal_continuation(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let supplied = collect_actuals(mut s,env,call)?

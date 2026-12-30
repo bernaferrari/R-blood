@@ -36,7 +36,7 @@ priv fn help_name(x: Value) -> str fails { Error } {
     fail Error { message: "'topic' should be a name, length-one character vector or reserved word" }
 }
 
-priv fn help_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn help_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     package_library_setup(mut s)?
     let topic = Value {}
     let packages: Vec<str> = []
@@ -133,7 +133,7 @@ test "question mark looks up documented calls without evaluating arguments" {
 // The guest has no listening socket capability. Validate requested ports
 // before reporting the unavailable server, and allow caller-supplied
 // browsers to handle a remote documentation tree without opening a socket.
-priv fn dynamic_help(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn dynamic_help(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     s.visible=false
     if name=="help.start" {
         let remote=argument(names,"remote",4)

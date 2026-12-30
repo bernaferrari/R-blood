@@ -78,7 +78,7 @@ priv fn scatter_cells(x: Vec<f64>, y: Vec<f64>, a: ScatterAxis, b: ScatterAxis, 
     (surface,indexes)
 }
 
-priv fn scatter_palette(mut s: Runtime, env: u64, ramp: Value, count: u64, point: bool) -> Value fails { Error, Jump } {
+priv fn scatter_palette(mut s: Runtime, env: u64, ramp: Value, count: u64, point: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     if ramp.kind!=.Null {
         let palette = invoke_values(mut s,env,ramp,[integer(count.to_i64())],[""])?
         if palette.kind!=.Character || palette.len()==0 { fail Error {message:"invalid 'colramp' result"} }
@@ -99,7 +99,7 @@ priv fn scatter_palette(mut s: Runtime, env: u64, ramp: Value, count: u64, point
     result
 }
 
-priv fn density_scatter(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn density_scatter(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let point = name=="densCols"
     let .Some(xi)=argument(names,"x",0) else { fail Error {message:"missing 'x'"} }
     let x = args[xi].clone()
@@ -232,7 +232,7 @@ priv fn density_scatter(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
 
 // Start each panel before invoking its callback so add=TRUE and low-level
 // drawing operations inherit that panel's clipping and coordinate system.
-priv fn scatter_pairs(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn scatter_pairs(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.is_empty() { fail Error {message:"missing data matrix"} }
     // pairs.default uses numeric level codes for factors. Converting
     // the entire frame first would promote every column to character.

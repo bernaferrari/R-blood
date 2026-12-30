@@ -31,7 +31,7 @@ priv fn basic_parameters(key: str) -> Option<Value> {
     .Some(Value { kind: .List,pairlist: true,names: fields,items })
 }
 
-priv fn basic_generic(mut s: Runtime, key: str) -> Option<Value> fails { Error, Jump } {
+priv fn basic_generic(mut s: Runtime, key: str) -> Option<Value> needs { MatrixWork } fails { Error, Jump } {
     if s.methods.basic.lookup(key) is .Some(fun) { return .Some(fun) }
     if !is_builtin(key) && !is_special(key) { return .None }
     let .Some(params) = basic_parameters(key) else { return .None }
@@ -50,7 +50,7 @@ priv fn basic_generic(mut s: Runtime, key: str) -> Option<Value> fails { Error, 
     .Some(move fun)
 }
 
-priv fn basic_functions(mut s: Runtime) -> Value fails { Error, Jump } {
+priv fn basic_functions(mut s: Runtime) -> Value needs { MatrixWork } fails { Error, Jump } {
     let keys = primitive_generics()
     keys.append_cloned(plain_primitives())
     keys.append_cloned(language_primitives())

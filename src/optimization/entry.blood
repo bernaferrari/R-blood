@@ -58,19 +58,19 @@ priv struct Objective {
     tags: Vec<str> = []
 }
 
-priv fn objective(mut s: Runtime, env: u64, call: OptArgs, key: str) -> Objective fails { Error, Jump } {
+priv fn objective(mut s: Runtime, env: u64, call: OptArgs, key: str) -> Objective needs { MatrixWork } fails { Error, Jump } {
     let fun = function_value(mut s,env,opt_require(call,key)?)?
     Objective { env, fun, extra: call.extra.clone(), tags: call.tags.clone() }
 }
 
-priv fn opt_invoke(mut s: Runtime, f: Objective, fun: Value, move x: Value) -> Value fails { Error, Jump } {
+priv fn opt_invoke(mut s: Runtime, f: Objective, fun: Value, move x: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let params: Vec<Value> = [move x]
     let names: Vec<str> = [""]
     for i in 0..f.extra.len() { params.push(f.extra[i].clone()); names.push(f.tags[i].clone()) }
     invoke_values(mut s,f.env,fun,params,names)?
 }
 
-priv fn opt_scalar(mut s: Runtime, f: Objective, move x: Value) -> f64 fails { Error, Jump } {
+priv fn opt_scalar(mut s: Runtime, f: Objective, move x: Value) -> f64 needs { MatrixWork } fails { Error, Jump } {
     let v = opt_invoke(mut s,f,f.fun,move x)?
     if !(v.kind is .Double | .Integer) || v.nums.len() != 1 {
         fail Error { message: "objective function must return a single numeric value" }
@@ -87,7 +87,7 @@ priv fn is_optimizer(name: str) -> bool {
         "sortedXyData" | "NLSstAsymptotic" | "NLSstClosestX" | "NLSstLfAsymptote" | "NLSstRtAsymptote"
 }
 
-priv fn optimizer_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn optimizer_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let result = match name {
         "uniroot" | "optimize" | "optimise" => opt_interval(mut s,env,name,args,names)?
         "integrate" => opt_integrate(mut s,env,args,names)?

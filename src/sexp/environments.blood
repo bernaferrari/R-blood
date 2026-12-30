@@ -107,7 +107,7 @@ pub fn Session.set_var(mut s: Session, symbol: Sexp, value: Sexp, environment: S
 // Structural mutations share the evaluator's checks, including permanent
 // search frames, cycle detection and the distinction between locking a
 // binding and sealing the set of names in the frame.
-priv fn host_environment_edit(mut s: Runtime, id: u64, op: str, args: Vec<Value>, names: Vec<str>) fails { Error } {
+priv fn host_environment_edit(mut s: Runtime, id: u64, op: str, args: Vec<Value>, names: Vec<str>) needs { MatrixWork } fails { Error } {
     let visible = s.visible
     defer { s.visible = visible }
     let _ = environment_builtin(mut s,id,op,args,names) catch {
@@ -117,21 +117,25 @@ priv fn host_environment_edit(mut s: Runtime, id: u64, op: str, args: Vec<Value>
 }
 
 pub fn Session.set_enclos(mut s: Session, environment: Sexp, parent: Sexp) fails { Error } {
-    let id = host_environment(s.runtime,environment)?
-    let outer = host_environment(s.runtime,parent)?
-    host_environment_edit(mut s.runtime,id,"parent.env<-",
-        [Value { kind: .Environment,id },Value { kind: .Environment,id: outer }],["",""])?
+    provide { MatrixWork.Serial } {
+        let id = host_environment(s.runtime,environment)?
+        let outer = host_environment(s.runtime,parent)?
+        host_environment_edit(mut s.runtime,id,"parent.env<-",
+            [Value { kind: .Environment,id },Value { kind: .Environment,id: outer }],["",""])?
+    }
 }
 
 /// Delete a local variable without reading it. Return false for an absent
 /// name. Removing a binding also removes its individual lock.
 pub fn Session.remove_var(mut s: Session, symbol: Sexp, environment: Sexp) -> bool fails { Error } {
-    let id = host_environment(s.runtime,environment)?
-    let key = host_variable(s.runtime.heap,symbol)?
-    let found = s.runtime.frames[id].locals.contains(key)
-    host_environment_edit(mut s.runtime,id,"rm",[string(key)],["list"])?
-    if found && id == 0 && key == ".Random.seed" { s.runtime.seed_changed = true }
-    found
+    provide { MatrixWork.Serial } {
+        let id = host_environment(s.runtime,environment)?
+        let key = host_variable(s.runtime.heap,symbol)?
+        let found = s.runtime.frames[id].locals.contains(key)
+        host_environment_edit(mut s.runtime,id,"rm",[string(key)],["list"])?
+        if found && id == 0 && key == ".Random.seed" { s.runtime.seed_changed = true }
+        found
+    }
 }
 
 priv fn host_binding_edit(mut s: Runtime, op: str, args: Vec<Value>) fails { Error } {

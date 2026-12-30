@@ -145,7 +145,7 @@ priv fn normalize_signature(g: FormalGeneric, spec: Value) -> (Vec<str>,Vec<bool
 
 // Retain the original defaults and lexical environment. A fresh syntax
 // node replaces only the body with a call to the dispatch primitive.
-priv fn generic_wrapper(mut s: Runtime, env: u64, g: FormalGeneric, source: Value) -> Value fails { Error, Jump } {
+priv fn generic_wrapper(mut s: Runtime, env: u64, g: FormalGeneric, source: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let k = s.code.len()
     s.code.push(rblood.syntax.Node { kind:.Symbol,offset:0,text:"standardGeneric" })
     s.code.push(rblood.syntax.Node { kind:.String,offset:0,text:g.key.clone() })
@@ -182,7 +182,7 @@ priv fn has_dispatch_call(s: Runtime, function: u64, generic: str) -> bool {
     false
 }
 
-priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, names: Vec<str>) -> FormalGeneric fails { Error, Jump } {
+priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, names: Vec<str>) -> FormalGeneric needs { MatrixWork } fails { Error, Jump } {
     let found = if argument(names,"def",1) is .Some(i) { args[i].clone() }
         else if locate_binding(s,env,key).is_some() { lookup_symbol(mut s,env,key,true)? }
         else { Value {} }
@@ -316,7 +316,7 @@ priv fn conform_method(g: FormalGeneric, fields: Vec<str>, supplied: Vec<bool>, 
     }
 }
 
-priv fn register_method(mut s: Runtime, env: u64, key: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn register_method(mut s: Runtime, env: u64, key: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let g = if s.methods.generics.lookup(key) is .Some(value) { value.clone() } else { install_generic(mut s,env,key,[],[])? }
     let signature = argument(names,"signature",1)
     let definition_index = argument(names,"definition",2)

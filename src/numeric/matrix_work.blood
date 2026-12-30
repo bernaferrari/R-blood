@@ -1,0 +1,79 @@
+namespace rblood
+
+// Only the host chooses a scheduler. Workers never borrow the R runtime.
+// Each task owns whole output columns and retains the scalar reduction order.
+pub service MatrixWork {
+    fn product(x:Vec<f64>,y:Vec<f64>,rows:u64,inner:u64,cols:u64,tx:bool,ty:bool,blas:bool) -> Vec<f64>
+    fn trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool)
+}
+
+pub layer MatrixWork.Serial: MatrixWork {
+    fn product(x:Vec<f64>,y:Vec<f64>,rows:u64,inner:u64,cols:u64,tx:bool,ty:bool,blas:bool) -> Vec<f64> {
+        dense_product(x,y,rows,inner,cols,tx,ty,blas)
+    }
+    fn trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool) {
+        serial_trailing(mut a,n,base,end,chol)
+    }
+}
+
+pub layer MatrixWork.Pool: MatrixWork needs { std.tasks.Tasks } {
+    fn product(x:Vec<f64>,y:Vec<f64>,rows:u64,inner:u64,cols:u64,tx:bool,ty:bool,blas:bool) -> Vec<f64> {
+        if cols<16 || rows*inner*cols<2097152 || rows*inner>4194304 || std.tasks.Tasks.width()<2 {
+            return dense_product(x,y,rows,inner,cols,tx,ty,blas)
+        }
+        parallel_product(x,y,rows,inner,cols,tx,ty,blas)
+    }
+    fn trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool) {
+        if n-end<160 || std.tasks.Tasks.width()<2 {
+            serial_trailing(mut a,n,base,end,chol)
+            return
+        }
+        // Freeze just the completed panel. The next pivot cannot run
+        // until every worker has finished its own trailing columns.
+        let panel=a.slice(base*n,end*n)
+        let span=16u64
+        std.tasks.par_for_chunks_mut(mut a[(end*n)..],n*span) { chunk,mut columns =>
+            trailing_columns(mut columns,panel,n,base,end,end+chunk*span,chol)
+        }
+    }
+}
+
+// Pack the left matrix once. Use a separate pass to mirror the triangle
+// after every task has joined, so no task reads another task's output.
+priv fn parallel_product(x:Vec<f64>,y:Vec<f64>,rows:u64,inner:u64,cols:u64,
+                         tx:bool,ty:bool,blas:bool) -> Vec<f64> needs { std.tasks.Tasks } {
+    let symmetric=rows==cols && tx!=ty && x==y
+    let direct=blas || integral_maximum(x)*integral_maximum(y)*inner.to_f64()<4503599627370496.0
+    let tiles=(rows+7)/8
+    let packed=Vec.filled<f64>(tiles*inner*8,0.0)
+    std.tasks.par_for_chunks_mut(mut packed[..],inner*8) { tile,mut block =>
+        let offset=tile*8
+        let width=std.num.min(8u64,rows-offset)
+        for k in 0..inner {
+            for i in 0..width {
+                let index=if tx { (offset+i)*inner+k } else { offset+i+k*rows }
+                block[k*8+i]=x[index]
+            }
+        }
+    }
+    let out=Vec.filled<f64>(rows*cols,0.0)
+    let span=if cols>=128 { 8u64 } else { 4u64 }
+    std.tasks.par_for_chunks_mut(mut out[..],rows*span) { chunk,mut block =>
+        let start=chunk*span
+        let count=block.len()/rows
+        let begin=if ty { start } else { start*inner }
+        let limit=if symmetric { (start+count+7)/8 } else { tiles }
+        for tile in 0..limit {
+            let base=tile*8*inner
+            let width=std.num.min(8u64,rows-tile*8)
+            product_columns(packed[base..(base+8*inner)],y[begin..],mut block,rows,inner,count,
+                            tile*8,width,ty,false,direct,cols)
+        }
+    }
+    if symmetric {
+        for j in 0..cols {
+            for i in ((j/8+1)*8)..rows { out[j*rows+i]=out[i*rows+j] }
+        }
+    }
+    out
+}

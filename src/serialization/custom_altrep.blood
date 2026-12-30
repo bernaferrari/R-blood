@@ -22,7 +22,7 @@ priv fn restore_custom(heap: SexpHeap, info: Value, move state: Value) -> Value 
     custom_vector(cls,move state)?
 }
 
-priv fn stream_custom(mut s: Runtime, mut w: RWriter, x: Value, v: CustomVector, depth: u64) fails { Error, Jump } {
+priv fn stream_custom(mut s: Runtime, mut w: RWriter, x: Value, v: CustomVector, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     let state = if v.cls.encode is .Some(encode) {
         match encode(v.data[0]) {
             .Ok(data) => data.clone()

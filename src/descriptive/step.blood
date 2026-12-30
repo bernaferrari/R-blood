@@ -3,7 +3,7 @@ namespace rblood
 // Build an ordinary R closure in this session's syntax arena. The knots
 // and plateau values live in a private frame shared by calls to the
 // closure, so subsequent edits to the caller's vectors have no effect.
-priv fn step_closure(mut s: Runtime, move knots: Value, move levels: Value, right: bool, empirical: bool) -> Value fails { Error, Jump } {
+priv fn step_closure(mut s: Runtime, move knots: Value, move levels: Value, right: bool, empirical: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     let scope = s.frames.len()
     let frame = Frame { parent: .Some(2) }
     frame.locals.insert("x", stored_binding(mut s.heap,move knots)?)
@@ -31,7 +31,7 @@ priv fn step_closure(mut s: Runtime, move knots: Value, move levels: Value, righ
     out
 }
 
-priv fn step_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn step_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let x = args[0]
     if name == "ecdf" {
         if !x.is_numeric() { fail Error { message: "'x' must be numeric" } }

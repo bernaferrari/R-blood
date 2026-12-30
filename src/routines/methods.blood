@@ -12,7 +12,7 @@ priv fn methods_class_name_arg(v: Value) -> str fails { Error } {
 }
 
 // Pure Blood implementations of all 16 remaining methods native routines.
-priv fn methods_extra_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn methods_extra_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let key = spec.symbol
     match key {
         "new_object" => {

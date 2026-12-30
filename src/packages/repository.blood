@@ -65,7 +65,7 @@ priv fn repository_index(mut s: Runtime, update: bool, args: Vec<Value>, names: 
     integer(n)
 }
 
-priv fn available_packages(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn available_packages(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let paths = if argument(names,"contriburl",0) is .Some(i) { args[i].strings.clone() }
         else if argument(names,"repos",5) is .Some(j) { args[j].strings.clone() }
         else { fail Error { message:"a local repository URL is required" } }

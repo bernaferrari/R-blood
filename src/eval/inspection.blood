@@ -11,7 +11,7 @@ priv fn inspection_name(name: str) -> bool {
 }
 
 // Inspection must never invoke an active binding or force a promise.
-priv fn inspect_binding(mut s: Runtime, name: str, binding: Option<Binding>) -> Value fails { Error, Jump } {
+priv fn inspect_binding(mut s: Runtime, name: str, binding: Option<Binding>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let state = "unbound"
     if binding is .Some(b) {
         if binding_missing(s,b) { state = "missing" }
@@ -30,7 +30,7 @@ priv fn inspect_binding(mut s: Runtime, name: str, binding: Option<Binding>) -> 
     promise_expression(mut s,p)?
 }
 
-priv fn inspect_dots(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn inspect_dots(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let indexed = !(name is "dotsExist" | "dotsNames" | "dotsLength")
     let pos: u64 = if indexed { 1 } else { 0 }
     let scope = if args.len() > pos { lookup_environment(s,args[pos])? } else { env }
@@ -50,7 +50,7 @@ priv fn inspect_dots(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> V
     inspect_binding(mut s,name,.Some(.Lazy(id)))?
 }
 
-priv fn record_trace_frame(mut s: Runtime) {
+priv fn record_trace_frame(mut s: Runtime) needs { MatrixWork } {
     let call = stack_call(mut s,s.stack.len()) ?? Value {}
     if call.kind != .Null { s.pending_trace.push(dput_formatted_opts(call,60,false,false,true)) }
 }
@@ -67,7 +67,7 @@ priv fn publish_traceback(mut s: Runtime) {
     }
 }
 
-priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "builtins" {
         let internal = false
         if !args.is_empty() && args[0].len() > 0 {
@@ -138,7 +138,7 @@ priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
 // The saved activation trace is also used by the debugger. The R-facing
 // wrapper includes the actual call to stop and presents deparsed lines,
 // while a numeric x asks for the currently active stack instead.
-priv fn trace_snapshot(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn trace_snapshot(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots = match_evaluated(["x","max.lines"],args,names)?
     let limit = if slots[1] is .Some(j) { args[j].clone() } else {
         s.options.lookup("traceback.max.lines") ?? (s.options.lookup("deparse.max.lines") ?? integer(-1))

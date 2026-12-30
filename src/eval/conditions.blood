@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn with_context(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn with_context(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     match name {
         "withVisible" => {
             let index = handler_expr(call)?
@@ -109,7 +109,7 @@ priv fn assert_logical(mut s: Runtime,x: Value, label: str, source: str) fails {
     fail Error { message }
 }
 
-priv fn assertion_scope(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> u64 fails { Error, Jump } {
+priv fn assertion_scope(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> u64 needs { MatrixWork } fails { Error, Jump } {
     let .Some(i) = argument(call.names,"local",std.u64.MAX) else { return env }
     let scope = eval(mut s,env,call.args[i+1])?
     if scope.kind == .Environment && scope.id < s.frames.len() { return scope.id }
@@ -122,7 +122,7 @@ priv fn assertion_scope(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> u
 
 // stopifnot forces one expression at a time. A later expression may have
 // side effects or signal a different condition, so it must stay lazy.
-priv fn stop_if_not(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn stop_if_not(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let exprs = argument(call.names,"exprs",std.u64.MAX)
     let object = argument(call.names,"exprObject",std.u64.MAX)
     if exprs.is_some() || object.is_some() {
@@ -212,7 +212,7 @@ priv fn print_values(args: Vec<Value>, names: Vec<str>, separator: str) -> str f
     print_values_opts(args, names, separator, 7, 0)?
 }
 
-priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     s.visible = false
     match name {
         "cat" => {
@@ -503,7 +503,7 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
 
 // Match arguments without evaluating the expression being registered. An
 // on.exit evaluated by a promise attaches to its own closure activation.
-priv fn register_exit(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn register_exit(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots = syntax_slots(s,call,["expr","add","after"])?
     let add = if slots[1] is .Some(i) && s.code[call.args[i+1]].kind != .Missing {
         lookup_flag(eval(mut s,env,call.args[i+1])?,"add",false)?
@@ -535,7 +535,7 @@ priv fn register_exit(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Val
     Value {}
 }
 
-priv fn current_exits(mut s: Runtime, env: u64) -> Value fails { Error, Jump } {
+priv fn current_exits(mut s: Runtime, env: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     let pos = stack_position(s,env,s.stack.len())
     if pos == 0 { return Value {} }
     let frame = s.frames[s.stack[pos-1]]

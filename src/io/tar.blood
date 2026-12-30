@@ -216,7 +216,7 @@ priv fn tar_input(bytes: Vec<u8>) -> Vec<u8> fails { Error } {
     bytes.clone()
 }
 
-priv fn tar_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn tar_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let fs = s.heap.files.clone()
     let file = io_string(args,names,"tarfile",0,"")
     if file.is_empty() { fail Error { message: "missing tarfile" } }

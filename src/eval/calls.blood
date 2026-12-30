@@ -109,7 +109,7 @@ priv fn match_promises(s: Runtime, formals: Vec<str>, actuals: Vec<Actual>) -> A
     match_arguments(formals,actuals,empty)?
 }
 
-priv fn warn_partial_arguments(mut s: Runtime, env: u64, formals: Vec<str>, actuals: Vec<Actual>, matches: ArgumentMatches) fails { Error, Jump } {
+priv fn warn_partial_arguments(mut s: Runtime, env: u64, formals: Vec<str>, actuals: Vec<Actual>, matches: ArgumentMatches) needs { MatrixWork } fails { Error, Jump } {
     if matches.partial.is_empty() { return }
     let enabled = s.options.lookup("warnPartialMatchArgs") ?? logical(false)
     if enabled.kind != .Logical || enabled.len() != 1 || enabled.is_na(0) || enabled.nums[0] == 0.0 { return }
@@ -190,11 +190,11 @@ priv fn match_evaluated(formals: Vec<str>, args: Vec<Value>, names: Vec<str>) ->
     slots
 }
 
-priv fn invoke_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+priv fn invoke_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     enter_closure(mut s, caller, id, actuals, .None)?
 }
 
-priv fn prepare_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>, move method: Option<Dispatch>) -> u64 fails { Error, Jump } {
+priv fn prepare_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>, move method: Option<Dispatch>) -> u64 needs { MatrixWork } fails { Error, Jump } {
     let fun = s.code[s.closures[id].node].clone()
     let frame = Frame { caller, parent: .Some(s.closures[id].env), actuals: actuals.clone(),
         first: fun.names.get_cloned(0) ?? "", invocation: s.current_call, method }
@@ -237,7 +237,7 @@ priv fn prepare_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actua
     env
 }
 
-priv fn invoke_values(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn invoke_values(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if fun.kind is .Closure {
         let mark = checkpoint(s)
         defer release_call(mut s, mark)
@@ -252,7 +252,7 @@ priv fn invoke_values(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, na
     fail Error { message: "attempt to apply non-function" }
 }
 
-priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     let head = s.code[call.args[0]].clone()
     let symbol = head.kind is .Symbol | .Quoted | .String
     if symbol && is_special(head.text) && locate_binding(s,env,head.text).is_none() && reaches_frame(s,env,2) {
@@ -276,7 +276,7 @@ priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
     eval_primitive_call(mut s,env,call,fun.strings[0])?
 }
 
-priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     debug_primitive(mut s,env,name)?
     if name=="getOption" && call.args.len()==3 && call.names[0].is_empty() && (call.names[1] is "" | "default") {
         let key=eval(mut s,env,call.args[1])?

@@ -113,7 +113,7 @@ priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
 
 // Synchronize .Random.seed before calling handlers. A handler can
 // inspect, consume or replace the stream without a second writeback.
-priv fn random_with_conditions(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn random_with_conditions(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let out = random_builtin(mut s,name,args,names)?
     if name is "set.seed" | "RNGkind" {
         let seed = name == "set.seed"

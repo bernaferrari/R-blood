@@ -81,7 +81,7 @@ priv fn stream_symbol(mut w: RWriter, key: str) {
 
 // The first cell carries attributes. Its name, like every other name,
 // is a tag on the cell, never a second "names" attribute.
-priv fn stream_pairs(mut s: Runtime, mut w: RWriter, pairs: Value, call: bool, depth: u64) fails { Error, Jump } {
+priv fn stream_pairs(mut s: Runtime, mut w: RWriter, pairs: Value, call: bool, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     if depth > 100 { fail Error { message: "object is too deeply nested to serialize" } }
     let metadata = Value { kind: .List }
     if !pairs.attrs.is_empty() || !pairs.classes.is_empty() || !pairs.dim.is_empty() || !pairs.levels.is_empty() {
@@ -111,7 +111,7 @@ priv fn stream_pairs(mut s: Runtime, mut w: RWriter, pairs: Value, call: bool, d
     stream_int(mut w,254)
 }
 
-priv fn stream_closure(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+priv fn stream_closure(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     if x.id >= s.closures.len() { fail Error { message: "closure requires its owning session" } }
     let closure = s.closures[x.id]
     if closure.env >= s.frames.len() { fail stream_error() }
@@ -146,7 +146,7 @@ priv fn stream_closure(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fai
     stream_object(mut s,mut w,body,depth+1)?
 }
 
-priv fn stream_object(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+priv fn stream_object(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     if depth > 100 { fail Error { message: "object is too deeply nested to serialize" } }
     if x.classes.contains("connection") { fail Error { message: "cannot serialize a live connection" } }
     if x.kind != .Closure && x.bytecode.is_some() { stream_gnu_bytecode(mut s,mut w,x,depth)?; return }
@@ -246,7 +246,7 @@ priv fn stream_header(mut w: RWriter, version: i64, workspace: bool) fails { Err
     if version == 3 { stream_string(mut w,"UTF-8") }
 }
 
-priv fn encode_with_writer(mut s: Runtime, move w: RWriter, x: Value, version: i64, workspace: bool) -> Vec<u8> fails { Error, Jump } {
+priv fn encode_with_writer(mut s: Runtime, move w: RWriter, x: Value, version: i64, workspace: bool) -> Vec<u8> needs { MatrixWork } fails { Error, Jump } {
     stream_header(mut w,version,workspace)?
     if workspace { stream_pairs(mut s,mut w,x,false,0)? }
     else { stream_object(mut s,mut w,x,0)? }
@@ -254,15 +254,17 @@ priv fn encode_with_writer(mut s: Runtime, move w: RWriter, x: Value, version: i
 }
 
 
-priv fn encode_snapshot(mut s: Runtime, x: Value, version: i64, ascii: bool, big: bool, workspace: bool) -> Vec<u8> fails { Error, Jump } {
+priv fn encode_snapshot(mut s: Runtime, x: Value, version: i64, ascii: bool, big: bool, workspace: bool) -> Vec<u8> needs { MatrixWork } fails { Error, Jump } {
     encode_with_writer(mut s,RWriter { ascii,big },x,version,workspace)?
 }
 
 // Standalone data archives have no session owning closure identifiers.
 priv fn encode_r(x: Value, version: i64, ascii: bool, big: bool, workspace: bool) -> Vec<u8> fails { Error } {
-    let s = Runtime {}
-    encode_snapshot(mut s,x,version,ascii,big,workspace) catch {
-        Error { message,call } => fail Error { message,call }
-        _ => fail Error { message: "invalid control transfer during serialization" }
+    provide { MatrixWork.Serial } {
+        let s = Runtime {}
+        encode_snapshot(mut s,x,version,ascii,big,workspace) catch {
+            Error { message,call } => fail Error { message,call }
+            _ => fail Error { message: "invalid control transfer during serialization" }
+        }
     }
 }

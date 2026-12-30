@@ -26,7 +26,7 @@ priv fn principal_scores(fit: Value, x: Value) -> Value fails { Error } {
     scores
 }
 
-priv fn principal_components(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn principal_components(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let input = if argument(names,"formula",0) is .Some(i) { args[i].clone() }

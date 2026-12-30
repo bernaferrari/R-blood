@@ -7,7 +7,7 @@ priv fn internal_natural(v: Value) -> u64 fails { Error } {
     n.to_u64()
 }
 
-priv fn internal_stream(mut s: Runtime, env: u64, name: str, a: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn internal_stream(mut s: Runtime, env: u64, name: str, a: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name is "save" | "saveToConn" {
         let args = a.clone()
         args.push(logical(false))
@@ -66,7 +66,7 @@ priv fn internal_list_factor(x: Value, recursive: bool) -> bool {
     true
 }
 
-priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value fails { Error, Jump } {
+priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "dput" {
         if !input[1].classes.contains("connection") { fail Error { message: "invalid connection" } }
         return language_builtin(mut s,env,name,input,["x","file","control"])?

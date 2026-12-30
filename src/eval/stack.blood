@@ -59,7 +59,7 @@ priv fn stack_offset(depth: u64, which: i64, zero_is_global: bool) -> u64 fails 
     pos.to_u64()
 }
 
-priv fn stack_call(mut s: Runtime, pos: u64) -> Value fails { Error, Jump } {
+priv fn stack_call(mut s: Runtime, pos: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if pos == 0 { return Value {} }
     let frame = s.stack[pos-1]
     let invocation = s.frames[frame].invocation
@@ -67,7 +67,7 @@ priv fn stack_call(mut s: Runtime, pos: u64) -> Value fails { Error, Jump } {
     condition_origin(mut s,caller,invocation)?
 }
 
-priv fn stack_snapshot(mut s: Runtime, depth: u64, name: str) -> Value fails { Error, Jump } {
+priv fn stack_snapshot(mut s: Runtime, depth: u64, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "sys.status" {
         let calls = stack_snapshot(mut s,depth,"sys.calls")?
         let parents = stack_snapshot(mut s,depth,"sys.parents")?
@@ -89,7 +89,7 @@ priv fn stack_snapshot(mut s: Runtime, depth: u64, name: str) -> Value fails { E
     result
 }
 
-priv fn stack_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn stack_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let depth = stack_position(s,env,s.stack.len())
     let group = name is "sys.status" | "sys.calls" | "sys.parents" | "sys.frames"
     if (group || name is "nargs" | "sys.nframe") && !args.is_empty() {
@@ -165,7 +165,7 @@ priv fn evaluation_scope(mut s: Runtime, env: u64, target: Value, enclosure: Val
     }
 }
 
-priv fn eval_expression_value(mut s: Runtime, scope: u64, x: Value) -> Value fails { Error, Jump } {
+priv fn eval_expression_value(mut s: Runtime, scope: u64, x: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     if x.kind == .Expression {
         if x.plan is .Some(id) { return execute_plan(mut s,scope,id)? }
         let result = Value {}
@@ -176,7 +176,7 @@ priv fn eval_expression_value(mut s: Runtime, scope: u64, x: Value) -> Value fai
     x.clone()
 }
 
-priv fn eval_in_scope(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn eval_in_scope(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots = match_evaluated(["expr","envir","enclos"],args,names)?
     let .Some(i) = slots[0] else { fail Error { message: "argument \"expr\" is missing, with no default" } }
     let target = if slots[1] is .Some(k) { args[k].clone() } else { Value { kind: .Missing } }
@@ -190,7 +190,7 @@ priv fn eval_in_scope(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
     eval_context(mut s,env,scope,.Expression(x.clone()))?
 }
 
-priv fn eval_context(mut s: Runtime, caller: u64, scope: u64, move body: ActivationBody) -> Value fails { Error, Jump } {
+priv fn eval_context(mut s: Runtime, caller: u64, scope: u64, move body: ActivationBody) -> Value needs { MatrixWork } fails { Error, Jump } {
     let context = s.frames.len()
     s.frames.push(Frame { parent: .Some(scope),caller,invocation: s.current_call })
     run_activation(mut s,context,scope,body)?

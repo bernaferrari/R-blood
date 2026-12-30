@@ -1,6 +1,10 @@
 namespace rblood
 
 priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    provide { MatrixWork.Serial } { linear_algebra_work(name,args,names)? }
+}
+
+priv fn linear_algebra_work(name:str,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error } {
     let triangular = name == "backsolve" || name == "forwardsolve"
     let key = if triangular { if name == "backsolve" { "r" } else { "l" } }
         else if name == "solve" { "a" } else { "x" }
@@ -18,7 +22,7 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     matrix_algebra(name,a,args,names,triangular)?
 }
 
-priv fn matrix_algebra(name:str,a:Value,args:Vec<Value>,names:Vec<str>,triangular:bool) -> Value fails { Error } {
+priv fn matrix_algebra(name:str,a:Value,args:Vec<Value>,names:Vec<str>,triangular:bool) -> Value needs { MatrixWork } fails { Error } {
     let (rows, cols) = matrix_shape(a)?
     if name == "solve" && (a.kind == .Complex || (argument(names,"b",1) is .Some(j) && args[j].kind == .Complex)) {
         if argument(names,"b",1) is .Some(k) { return complex_solve(a,args[k])? }
@@ -137,16 +141,16 @@ priv fn right_hand_side(b: Value, n: u64, truncate: bool) -> Value fails { Error
 }
 
 // Compute the upper triangle U with t(U) %*% U == a.
-priv fn cholesky(a: Value, n: u64) -> Value fails { Error } {
+priv fn cholesky(a: Value, n: u64) -> Value needs { MatrixWork } fails { Error } {
     let u=dense_chol(a.nums,n)?
     Value { kind: .Double, nums: move u, dim: a.dim.clone(), attrs: a.attrs.clone() }
 }
 
 priv fn pivoted_solve(a: Value, move rhs: Value, n: u64, determinant: bool) -> Value fails { Error } {
-    solve_with_tolerance(a,move rhs,n,determinant,0.0)?
+    provide { MatrixWork.Serial } { solve_with_tolerance(a,move rhs,n,determinant,0.0)? }
 }
 
-priv fn solve_with_tolerance(a:Value,move rhs:Value,n:u64,determinant:bool,tol:f64) -> Value fails { Error } {
+priv fn solve_with_tolerance(a:Value,move rhs:Value,n:u64,determinant:bool,tol:f64) -> Value needs { MatrixWork } fails { Error } {
     let lu=a.nums.clone()
     let pivots=dense_lu(mut lu,n)
     if tol>0.0 {

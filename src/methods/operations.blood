@@ -122,7 +122,7 @@ priv fn enumerate_methods(mut s: Runtime, name: str, args: Vec<Value>, names: Ve
     Value {}
 }
 
-priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name=="chooseOpsMethod" { return logical(false) }
     if name is "methods" | ".S3methods" {
         if argument(names,"class",1) is .Some(k) && args[k].kind==.Character && args[k].len()>1 {
@@ -326,7 +326,7 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
 
 // Debug a copy of one selected method. The original closure stays untouched
 // for other signatures, and untrace restores it via the ordinary registry.
-priv fn debug_method(mut s: Runtime, env: u64, mode: str, fun: Value, signature: Value) -> Value fails { Error, Jump } {
+priv fn debug_method(mut s: Runtime, env: u64, mode: str, fun: Value, signature: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let key = method_name(s,env,fun)?
     let method = formal_operation(mut s,env,"selectMethod",[string(key),signature.clone()],["f","signature"])?
     if method.kind!=.Closure || method.id>=s.closures.len() { fail Error { message:"cannot debug a non-closure method" } }

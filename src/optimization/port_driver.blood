@@ -397,7 +397,7 @@ priv fn port_new_state(n: u64, bounded: bool, has_grad: bool, has_hess: bool, st
     }
 }
 
-priv fn port_nlminb(mut s: Runtime, env: u64, call: OptArgs, start: Value, f: Objective, gradient: Value, hessian: Value, lower: Vec<f64>, upper: Vec<f64>, control: Value) -> Value fails { Error, Jump } {
+priv fn port_nlminb(mut s: Runtime, env: u64, call: OptArgs, start: Value, f: Objective, gradient: Value, hessian: Value, lower: Vec<f64>, upper: Vec<f64>, control: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let n = start.len()
     let has_grad = gradient.kind != .Null
     let has_hess = has_grad && hessian.kind != .Null

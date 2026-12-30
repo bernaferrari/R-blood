@@ -47,27 +47,29 @@ pub fn Session.make_bytecode(mut s: Session, words: Sexp, constants: Sexp) -> Se
 /// Compiling a closure preserves its environment and leaves the original
 /// function unchanged. Compiling an expression returns an unforced BCODESXP.
 pub fn Session.compile_sexp(mut s: Session, x: Sexp) -> Sexp fails { Error } {
-    let kind = s.type_of(x)?
-    if kind == .Bytecode { let _ = host_bytecode(s.runtime,x)?; return x }
-    if kind is .Special | .Builtin { return x }
-    let expr = s.value(x)?
-    let mark = graph_mark(s.runtime)
-    let committed = false
-    let visible = s.runtime.visible
-    let steps = s.runtime.steps
-    s.runtime.steps = 0
-    defer {
-        s.runtime.steps = steps
-        s.runtime.visible = visible
-        if !committed { discard_graph(mut s.runtime,mark) }
+    provide { MatrixWork.Serial } {
+        let kind = s.type_of(x)?
+        if kind == .Bytecode { let _ = host_bytecode(s.runtime,x)?; return x }
+        if kind is .Special | .Builtin { return x }
+        let expr = s.value(x)?
+        let mark = graph_mark(s.runtime)
+        let committed = false
+        let visible = s.runtime.visible
+        let steps = s.runtime.steps
+        s.runtime.steps = 0
+        defer {
+            s.runtime.steps = steps
+            s.runtime.visible = visible
+            if !committed { discard_graph(mut s.runtime,mark) }
+        }
+        let op = if kind == .Closure { "cmpfun" } else { "compile" }
+        let value = compiler_builtin(mut s.runtime,op,[move expr]) catch {
+            Error { message,call } => fail Error { message,call }
+            Jump.Reported(error) => fail error
+            _ => fail Error { message: "invalid control transfer during compilation" }
+        }
+        let result = s.sexp(move value)?
+        committed = true
+        result
     }
-    let op = if kind == .Closure { "cmpfun" } else { "compile" }
-    let value = compiler_builtin(mut s.runtime,op,[move expr]) catch {
-        Error { message,call } => fail Error { message,call }
-        Jump.Reported(error) => fail error
-        _ => fail Error { message: "invalid control transfer during compilation" }
-    }
-    let result = s.sexp(move value)?
-    committed = true
-    result
 }

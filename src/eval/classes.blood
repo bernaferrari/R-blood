@@ -90,7 +90,7 @@ priv fn validate_slots(s: Runtime, obj: Value, def: ClassDef) fails { Error } {
     }
 }
 
-priv fn validate_class(mut s: Runtime, env: u64, obj: Value, def: ClassDef) fails { Error, Jump } {
+priv fn validate_class(mut s: Runtime, env: u64, obj: Value, def: ClassDef) needs { MatrixWork } fails { Error, Jump } {
     validate_slots(s,obj,def)?
     let key = obj.classes.get_cloned(0) ?? ""
     let path = class_path(s,key)
@@ -128,7 +128,7 @@ priv fn build_prototype(s: Runtime, key: str, def: ClassDef, depth: u64, mut rem
     obj
 }
 
-priv fn initialize_instance(mut s: Runtime, env: u64, move obj: Value, def: ClassDef, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn initialize_instance(mut s: Runtime, env: u64, move obj: Value, def: ClassDef, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let key = obj.classes.get_cloned(0) ?? ""
     if def.data_class == "matrix" && args.len()>1 {
         let supplied: Option<u64> = .None
@@ -190,7 +190,7 @@ priv fn initialize_instance(mut s: Runtime, env: u64, move obj: Value, def: Clas
     obj
 }
 
-priv fn validate_instance_tree(mut s: Runtime, env: u64, obj: Value, def: ClassDef, complete: bool, depth: u64) fails { Error, Jump } {
+priv fn validate_instance_tree(mut s: Runtime, env: u64, obj: Value, def: ClassDef, complete: bool, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     if depth>64 { fail Error { message:"class validation is nested too deeply" } }
     if complete {
         for key in def.slots {
@@ -202,7 +202,7 @@ priv fn validate_instance_tree(mut s: Runtime, env: u64, obj: Value, def: ClassD
     validate_class(mut s,env,obj,def)?
 }
 
-priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name==".OBJSXP" {
         if !args.is_empty() { fail Error { message:"unused argument" } }
         return Value {kind:.List,formal:true}

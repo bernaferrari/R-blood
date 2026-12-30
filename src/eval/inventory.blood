@@ -2,7 +2,7 @@ namespace rblood
 
 // Keep the names and environment together so printing observes current
 // bindings. Listing a missing argument must not attempt to force it.
-priv fn structure_inventory(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn structure_inventory(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let target=env
     if argument(names,"envir",std.u64.MAX) is .Some(i) { target=lookup_environment(s,args[i])? }
     else if argument(names,"name",std.u64.MAX) is .Some(i) { target=lookup_position(mut s,env,args[i])? }
@@ -27,7 +27,7 @@ priv fn structure_inventory(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names
     listed
 }
 
-priv fn display_inventory(mut s:Runtime,x:Value,level:u64) fails { Error, Jump } {
+priv fn display_inventory(mut s:Runtime,x:Value,level:u64) needs { MatrixWork } fails { Error, Jump } {
     let target=lookup_environment(s,attribute(x,"envir"))?
     for key in x.strings {
         if s.frames[target].locals.lookup(key) is .Some(binding) && binding_missing(s,binding) {

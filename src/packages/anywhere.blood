@@ -2,7 +2,7 @@ namespace rblood
 
 // Some standard methods are implemented inside the generic's Blood
 // dispatcher. Dynamic registrations take precedence over these defaults.
-priv fn registered_s3_method(mut s: Runtime, key: str) -> Option<Value> fails { Error, Jump } {
+priv fn registered_s3_method(mut s: Runtime, key: str) -> Option<Value> needs { MatrixWork } fails { Error, Jump } {
     if package_method(s,key) is .Some(method) { return .Some(method.clone()) }
     if key == "as.dendrogram.hclust" {
         return .Some(Value { kind:.Builtin,strings:["as.dendrogram"] })
@@ -15,7 +15,7 @@ priv fn registered_s3_method(mut s: Runtime, key: str) -> Option<Value> fails { 
     .None
 }
 
-priv fn get_anywhere(mut s: Runtime, env: u64, node: u64) -> Value fails { Error, Jump } {
+priv fn get_anywhere(mut s: Runtime, env: u64, node: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     let arg = s.code[node].clone()
     let key = arg.text.clone()
     if !(arg.kind is .Symbol | .Quoted) || locate_binding(s,env,key).is_some() {

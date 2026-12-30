@@ -67,7 +67,7 @@ priv fn projection_object(data: ProjectionData, fit: ProjectionFit, x: Value, y:
             number(fit.scale),drop_axes(fitted),drop_axes(residual),move packed] }
 }
 
-priv fn fit_projection(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn fit_projection(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let first = if names.contains("formula") { learn_arg(args,names,"formula",0) } else { learn_arg(args,names,"x",0) }
@@ -145,7 +145,7 @@ priv fn fit_projection(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<st
     out
 }
 
-priv fn predict_projection(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn predict_projection(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let fit = args[0]
     let data = learn_arg(args,names,"newdata",1)
     if data.kind == .Null { return restore_excluded(fit,model_field(fit,"fitted.values")?)? }

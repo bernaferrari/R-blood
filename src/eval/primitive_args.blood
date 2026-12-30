@@ -172,7 +172,7 @@ priv fn primitive_formals(name: str) -> Option<Value> {
     }
 }
 
-priv fn primitive_environment(mut s: Runtime, label: str) -> Value fails { Error, Jump } {
+priv fn primitive_environment(mut s: Runtime, label: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let generic = label == ".GenericArgsEnv"
     let keys = if generic { primitive_generics() } else { plain_primitives() }
     let scope = s.frames.len()

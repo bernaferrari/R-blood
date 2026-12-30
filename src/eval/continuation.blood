@@ -4,7 +4,7 @@ namespace rblood
 // writes its argument into this invocation, then forces a promise whose
 // return target is the original callCC frame. Normal unwinding runs all
 // intervening cleanup, and invoking an escape after that frame left fails.
-priv fn install_call_cc(mut s: Runtime) -> Value fails { Error, Jump } {
+priv fn install_call_cc(mut s: Runtime) -> Value needs { MatrixWork } fails { Error, Jump } {
     let params = Value { kind: .List,pairlist: true,names: ["fun"],items: [Value { kind: .Missing }] }
     let arg = Value { kind: .List,pairlist: true,names: ["v"],items: [Value { kind: .Missing }] }
     let initialize = as_call([symbol("<-"),symbol("value"),Value {}],[])?
@@ -20,14 +20,14 @@ priv fn install_call_cc(mut s: Runtime) -> Value fails { Error, Jump } {
     fun
 }
 
-priv fn install_difftime(mut s: Runtime) -> Value fails { Error, Jump } {
+priv fn install_difftime(mut s: Runtime) -> Value needs { MatrixWork } fails { Error, Jump } {
     let src = "function(time1, time2, tz, units = c(\"auto\", \"secs\", \"mins\", \"hours\", \"days\", \"weeks\")) { if (missing(tz)) { time1 <- as.POSIXct(time1); time2 <- as.POSIXct(time2) } else { time1 <- as.POSIXct(time1, tz = tz); time2 <- as.POSIXct(time2, tz = tz) }; z <- unclass(time1) - unclass(time2); attr(z, \"tzone\") <- NULL; if (length(z) == 0L && (!is.null(names(time1)) || !is.null(names(time2)))) names(z) <- character(); units <- match.arg(units); if (units == \"auto\") { units <- if (all(is.na(z))) \"secs\" else { zz <- min(abs(z), na.rm = TRUE); if (!is.finite(zz) || zz < 60) \"secs\" else if (zz < 3600) \"mins\" else if (zz < 86400) \"hours\" else \"days\" } }; if (units == \"secs\") structure(z, class = \"difftime\", units = \"secs\") else if (units == \"mins\") structure(z / 60, class = \"difftime\", units = \"mins\") else if (units == \"hours\") structure(z / 3600, class = \"difftime\", units = \"hours\") else if (units == \"days\") structure(z / 86400, class = \"difftime\", units = \"days\") else structure(z / (7 * 86400), class = \"difftime\", units = \"weeks\") }"
     let fun = eval_text(mut s, 2, src)?
     store_local(mut s, 2, "difftime", fun.clone())?
     fun
 }
 
-priv fn install_mean(mut s: Runtime) -> Value fails { Error, Jump } {
+priv fn install_mean(mut s: Runtime) -> Value needs { MatrixWork } fails { Error, Jump } {
     let fun = eval_text(mut s, 2, "function(x, ...) UseMethod(\"mean\")")?
     store_local(mut s, 2, "mean", fun.clone())?
     store_local(mut s, 2, "mean.default", Value { kind: .Builtin, strings: ["mean.default"] })?
@@ -37,7 +37,7 @@ priv fn install_mean(mut s: Runtime) -> Value fails { Error, Jump } {
 // Ordinary base closures expose defaults to formals() and preserve lazy
 // argument matching. The head of each forwarding call is the Blood builtin
 // value itself, so resolving the wrapper's own name cannot recurse.
-priv fn install_base_wrapper(mut s: Runtime, name: str) -> Value fails { Error, Jump } {
+priv fn install_base_wrapper(mut s: Runtime, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let fun = if name == "%||%" {
         let params = Value { kind: .List,pairlist: true,names: ["x","y"],items: Vec.filled(2,Value { kind: .Missing }) }
         let condition = as_call([symbol("is.null"),symbol("x")],[])?
@@ -109,7 +109,7 @@ test "base wrapper defaults, field names and lazy syntax remain observable" {
 
 // These helpers are callable from baseenv(), including through get(). The
 // closure frame is observable when a calling error handler signals again.
-priv fn install_condition_helper(mut s: Runtime, name: str) -> Value fails { Error, Jump } {
+priv fn install_condition_helper(mut s: Runtime, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let source = match name {
         ".handleSimpleError" => "function(h, msg, call) h(simpleError(msg, call))"
         "suppressWarnings" => "function(expr, classes='warning') withCallingHandlers(expr, warning=function(w) if(inherits(w,classes)) tryInvokeRestart('muffleWarning'))"

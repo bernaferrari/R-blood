@@ -62,7 +62,7 @@ priv fn lookup_environment(s: Runtime, x: Value) -> u64 fails { Error } {
     fail Error { message: "invalid 'envir' argument" }
 }
 
-priv fn lookup_position(mut s: Runtime, caller: u64, x: Value) -> u64 fails { Error, Jump } {
+priv fn lookup_position(mut s: Runtime, caller: u64, x: Value) -> u64 needs { MatrixWork } fails { Error, Jump } {
     if x.is_numeric() {
         if x.len() != 1 { fail Error { message: "invalid 'pos' argument" } }
         let pos = stack_index(x,"pos")?
@@ -83,7 +83,7 @@ priv fn lookup_frame(s: Runtime, caller: u64, x: Value) -> u64 fails { Error } {
     stack_environment(s,pos)
 }
 
-priv fn lookup_dots(mut s: Runtime, scope: u64) -> Value fails { Error, Jump } {
+priv fn lookup_dots(mut s: Runtime, scope: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     let dots = s.frames[scope].dots.clone()
     if dots.is_empty() { return Value { kind: .Missing } }
     let values = Value { kind: .List,pairlist: true,dots:true }
@@ -101,7 +101,7 @@ priv fn lookup_dots(mut s: Runtime, scope: u64) -> Value fails { Error, Jump } {
 // exists() needs only the binding cell, so it never calls an active getter
 // or forces a promise. A mode mismatch can continue in the parent frame.
 priv fn lookup_object(mut s: Runtime, caller: u64, start: u64, key: str,
-        mode: str, inherits: bool, presence_only: bool) -> Option<Value> fails { Error, Jump } {
+        mode: str, inherits: bool, presence_only: bool) -> Option<Value> needs { MatrixWork } fails { Error, Jump } {
     let scope = start
     let left = s.frames.len()
     let present = presence_only && mode == "any"
@@ -142,7 +142,7 @@ priv fn lookup_key(x: Value) -> str fails { Error } {
 }
 
 priv fn lookup_one(mut s: Runtime, caller: u64, name: str, x: Value, scope: u64,
-        requested: Value, inherit: Value, fallback: Value) -> Value fails { Error, Jump } {
+        requested: Value, inherit: Value, fallback: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let key = lookup_key(x)?
     let mode = lookup_mode(requested,0)?
     let inherits = lookup_flag(inherit,"inherits",false)?
@@ -155,7 +155,7 @@ priv fn lookup_one(mut s: Runtime, caller: u64, name: str, x: Value, scope: u64,
 }
 
 priv fn lookup_many(mut s: Runtime, caller: u64, x: Value, scope: u64, modes: Value,
-        fallback: Option<Value>, inherit: Value) -> Value fails { Error, Jump } {
+        fallback: Option<Value>, inherit: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     if x.kind != .Character { fail Error { message: "invalid first argument" } }
     for i in 0..x.len() {
         if x.is_na(i) || x.text(i).is_empty() { fail Error { message: "invalid name in position ${i+1}" } }
@@ -192,7 +192,7 @@ priv fn lookup_option(args: Vec<Value>, slot: Option<u64>, move fallback: Value)
     fallback
 }
 
-priv fn lookup_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn lookup_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if lookup_syntax_name(name) {
         let mark = checkpoint(s)
         defer release_call(mut s,mark)
@@ -245,7 +245,7 @@ priv fn lookup_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     answer
 }
 
-priv fn lookup_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn lookup_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let count: u64 = match name {
         "get" | "exists" => 4
         "get0" | "mget" => 5
@@ -307,7 +307,7 @@ priv fn environment_keys(s: Runtime, id: u64, all: bool) -> Vec<str> {
 }
 
 priv fn environment_list(mut s: Runtime, caller: u64, env: Value, all: Value,
-        sorted: Value) -> Value fails { Error, Jump } {
+        sorted: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let scope = lookup_environment(s,env)?
     let hidden = lookup_flag(all,"all.names",true)?
     let sort_names = lookup_flag(sorted,"sorted",true)?
@@ -341,7 +341,7 @@ priv fn environment_list(mut s: Runtime, caller: u64, env: Value, all: Value,
 
 // Validate the complete name vector before mutating an existing frame.
 // bind_value handles active setters, duplicate keys and lock checks.
-priv fn list_environment(mut s: Runtime, x: Value, target: u64) -> Value fails { Error, Jump } {
+priv fn list_environment(mut s: Runtime, x: Value, target: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if x.kind != .List || x.pairlist { fail Error { message: "first argument must be a named list" } }
     if x.items.len() != x.names.len() {
         fail Error { message: "names(x) must be a character vector of the same length as x" }
@@ -355,7 +355,7 @@ priv fn list_environment(mut s: Runtime, x: Value, target: u64) -> Value fails {
     Value { kind: .Environment,id: target }
 }
 
-priv fn lookup_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn lookup_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let actuals = collect_actuals(mut s,env,call)?
@@ -363,7 +363,7 @@ priv fn lookup_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: st
 }
 
 priv fn lookup_argument(mut s: Runtime, env: u64, actuals: Vec<Actual>, slot: Option<u64>,
-        name: str, move fallback: Value) -> Value fails { Error, Jump } {
+        name: str, move fallback: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     if slot is .Some(i) && !s.promises[actuals[i].promise].absent {
         return force_promise(mut s,actuals[i].promise,name,env)?
     }
@@ -371,7 +371,7 @@ priv fn lookup_argument(mut s: Runtime, env: u64, actuals: Vec<Actual>, slot: Op
     fallback
 }
 
-priv fn lookup_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+priv fn lookup_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let answer = match name {
         "dynGet" => dynamic_get(mut s,env,actuals)?
         "eapply" => environment_apply(mut s,env,actuals)?
@@ -401,7 +401,7 @@ priv fn lookup_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>
     answer
 }
 
-priv fn dynamic_get(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+priv fn dynamic_get(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots = match_formals(s,["x","ifnotfound","minframe","inherits"],actuals)?
     let minframe = lookup_argument(mut s,env,actuals,slots[2],"minframe",integer(1))?
     let first = stack_index(minframe,"minframe")?
@@ -425,7 +425,7 @@ priv fn dynamic_get(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value fai
     fail Error { message: "'$key' not found" }
 }
 
-priv fn environment_apply(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+priv fn environment_apply(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let matches = checked_arguments(s,["env","FUN","...","all.names","USE.NAMES"],actuals)?
     let slots = matches.slots
     let target = lookup_argument(mut s,env,actuals,slots[1],"FUN",Value { kind: .Missing })?
@@ -444,7 +444,7 @@ priv fn environment_apply(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Val
 // eapply converts the whole frame before invoking FUN. Each row receives
 // its own forced first argument and shares the caller's lazy extra promises.
 priv fn environment_map(mut s: Runtime, env: u64, source: Value, move fun: Value,
-        all: Value, labels: Value, move extras: Vec<Actual>) -> Value fails { Error, Jump } {
+        all: Value, labels: Value, move extras: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let use_names = lookup_flag(labels,"USE.NAMES",true)?
     let entries = environment_list(mut s,env,source,all,logical(false))?
     if !use_names { entries.names.clear() }
@@ -455,7 +455,7 @@ priv fn environment_map(mut s: Runtime, env: u64, source: Value, move fun: Value
     result
 }
 
-priv fn internal_eapply(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+priv fn internal_eapply(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value needs { MatrixWork } fails { Error, Jump } {
     if call.args.len() != 5 { fail Error { message: "invalid number of arguments to 'eapply'" } }
     let source = eval(mut s,env,call.args[1])?
     let head = s.code[call.args[2]].clone()

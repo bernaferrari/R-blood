@@ -178,7 +178,7 @@ priv fn guest_package_command(mut fs: Files, argv: Vec<str>) -> CommandResult fa
 
 // tools:::run_Rcmd shares the guest shell, environment, timeout and
 // combined standard output/error destination with system2.
-priv fn run_rcmd(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn run_rcmd(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots = match_evaluated(["args","out","env","timeout"],args,names)?
     let words = lookup_option(args,slots[0],Value {})
     let out = lookup_option(args,slots[1],string(""))
@@ -190,7 +190,7 @@ priv fn run_rcmd(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fai
         ["command","args","stdout","stderr","env","timeout"])?
 }
 
-priv fn installation_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn installation_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name is ".check_package_depends" | "codoc" | "undoc" { return package_audit(s,name,args,names)? }
     if name==".install_packages" {
         if args.is_empty() { fail Error { message:"missing installation arguments" } }

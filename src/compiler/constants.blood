@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn constant_buffer(mut s: Runtime, env: u64, name: str, a: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn constant_buffer(mut s: Runtime, env: u64, name: str, a: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let buffer = a[0]
     if buffer.kind != .List || buffer.custom.is_some() { fail Error { message: "constant buffer must be a generic vector" } }
     if name == "growconst" {

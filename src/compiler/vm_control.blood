@@ -28,7 +28,7 @@ priv fn vm_unwind_loop(mut s: Runtime, mut vm: GnuVm, stop: bool) fails { Error 
     vm.pc = if stop { context.end } else { context.start }
 }
 
-priv fn vm_loop_op(mut s: Runtime, mut vm: GnuVm, inst: Instruction) fails { Error, Jump } {
+priv fn vm_loop_op(mut s: Runtime, mut vm: GnuVm, inst: Instruction) needs { MatrixWork } fails { Error, Jump } {
     match inst.op {
         7 => {
             if inst.a == 1 && vm.iterators.is_empty() { fail bc_invalid() }
@@ -92,7 +92,7 @@ priv fn vm_logic(s: Runtime, mut vm: GnuVm, op: u64, target: u64) fails { Error 
 
 // Switch tables contain absolute word offsets. The last element of each
 // table is the default. Character alternatives can share a fallthrough.
-priv fn vm_switch(mut s: Runtime, mut vm: GnuVm, inst: Instruction) fails { Error, Jump } {
+priv fn vm_switch(mut s: Runtime, mut vm: GnuVm, inst: Instruction) needs { MatrixWork } fails { Error, Jump } {
     let key = take_operand(s.heap,mut vm.stack)?
     check_switch_key(mut s,key)?
     let by_name = key.kind == .Character && s.gnu_code[vm.code].constants[inst.b].kind != .Null

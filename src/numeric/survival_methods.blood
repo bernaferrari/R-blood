@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn survival_methods(mut s:Runtime,mut ns:PackageNamespace) fails { Error, Jump } {
+priv fn survival_methods(mut s:Runtime,mut ns:PackageNamespace) needs { MatrixWork } fails { Error, Jump } {
     for (key,source) in [
         ("summary.survfit","function(object,...) .survival.summary(object,...)"),
         ("predict.coxph","function(object,...) .survival.predict(object,...)")
@@ -11,7 +11,7 @@ priv fn survival_methods(mut s:Runtime,mut ns:PackageNamespace) fails { Error, J
     }
 }
 
-priv fn survival_predict(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn survival_predict(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots=match_evaluated(["object","newdata","type","reference"],args,names)?
     let .Some(k)=slots[0] else { fail Error {message:"missing Cox fit"} }
     let fit=args[k]

@@ -2,13 +2,13 @@ namespace rblood
 
 // File operations have no evaluator dependency. The adapter emits R
 // conditions here, where an active handler can muffle or escalate them.
-priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let value = file_operation(mut s,name,args,names)?
     flush_pipe_streams(mut s)?
     value
 }
 
-priv fn file_operation(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn file_operation(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     initialize_files(mut s.heap.files)
     if socket_name(name) || name == "sockSelect" { return socket_operation(mut s.heap.files,name,args,names)? }
     if name=="open" && !args.is_empty() && args[0].classes.contains("url") {

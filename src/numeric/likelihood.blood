@@ -224,7 +224,7 @@ priv fn model_anova(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
 
 // AIC and BIC compare each fit at its own observed sample size. The
 // penalty is a named argument after ..., so k must never count as a fit.
-priv fn information_criteria(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn information_criteria(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let penalty = if name == "AIC" { numeric_arg(args,names,"k",std.u64.MAX,2.0) } else { 0.0 }
     let df = Value { kind:.Double }
     let values = Value { kind:.Double }

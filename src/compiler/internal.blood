@@ -4,7 +4,7 @@ priv fn compiler_internal_name(name: str) -> bool {
     name is "bodyCode" | "mkCode" | "bcVersion" | "bcClose" | "disassemble" | "enableJIT" | "compilePKGS"
 }
 
-priv fn compiler_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn compiler_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let expected: u64 = match name {
         "bcVersion" => 0
         "mkCode" => 2

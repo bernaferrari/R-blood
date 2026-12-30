@@ -35,7 +35,7 @@ priv fn standard_extra_name(name: str) -> bool {
         "curve" | "startDynamicHelp" | "help.start" | "toTitleCase" | "Sys.setLanguage" | "replace" | "append" | ".formula2varlist" | ".rangeNum" | ".checkMFClasses" || stats_helper_name(name) || stats_extended_name(name)
 }
 
-priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name is "help.search" | "toHTML" | "toLatex" | "RShowDoc" { return documentation_builtin(mut s,name,args,names)? }
     if name == "summaryRprof" { return profile_summary(mut s.heap.files,args,names)? }
     if name == "demo" { return run_demo(mut s,env,args,names)? }

@@ -81,7 +81,7 @@ priv fn fitted_basis(basis: Value, x: Value) -> Value fails { Error } {
     spline_basis(name,x,degree,condition_true(attribute(basis,"intercept"))?,attribute(basis,"knots"),attribute(basis,"Boundary.knots"))?
 }
 
-priv fn new_spline_basis(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn new_spline_basis(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let natural = name == "ns"
     let x = learn_arg(args,names,"x",0)
     if !x.is_numeric() || x.len() > MAX_LENGTH { fail Error { message:"invalid spline input" } }

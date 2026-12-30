@@ -9,7 +9,7 @@ priv struct TailRequest {
     fun: Value
 }
 
-priv fn tail_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn tail_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let scope = env
     let node = s.code.len()
     if name == "Exec" {
@@ -61,7 +61,7 @@ priv fn tail_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str)
 
 // A tail transfer unwinds the evaluator and VM before entering another
 // closure. Only the promise environments survive, never the dynamic stack.
-priv fn enter_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>, move method: Option<Dispatch>) -> Value fails { Error, Jump } {
+priv fn enter_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>, move method: Option<Dispatch>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let saved = s.current_call
     defer { s.current_call = saved }
     let function_id = id

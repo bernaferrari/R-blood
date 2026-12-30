@@ -188,7 +188,7 @@ priv fn psi_vector(name: str, args: Vec<Value>, names: Vec<str>) -> (Value,bool,
     (out,domain,excess)
 }
 
-priv fn psi_with_conditions(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn psi_with_conditions(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let (out,domain,excess) = psi_vector(name,args,names)?
     if excess is .Some(n) { signal(mut s,"warning","deriv = $n > 100 (= n_max)")? }
     if domain { signal(mut s,"warning","NaNs produced")? }

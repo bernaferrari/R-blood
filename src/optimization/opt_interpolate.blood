@@ -239,7 +239,7 @@ priv fn opt_interp_values(data: Value, query: Value, deriv: u64) -> Value fails 
     out
 }
 
-priv fn opt_knots_ties(mut s: Runtime, env: u64, a: Value, b: Value, ordered: bool, ties_fn: Option<Value>) -> (Value,Value,Vec<u64>) fails { Error, Jump } {
+priv fn opt_knots_ties(mut s: Runtime, env: u64, a: Value, b: Value, ordered: bool, ties_fn: Option<Value>) -> (Value,Value,Vec<u64>) needs { MatrixWork } fails { Error, Jump } {
     if !a.is_numeric() || !b.is_numeric() || a.len() != b.len() { fail Error { message: "'x' and 'y' lengths differ" } }
     let order: Vec<u64> = []
     for i in 0..a.len() {
@@ -299,7 +299,7 @@ priv fn opt_knots(a: Value, b: Value) -> (Value,Value,Vec<u64>) fails { Error } 
     (x,y,order)
 }
 
-priv fn opt_interpolate(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn opt_interpolate(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == ".interpolate" {
         if args.len() < 2 { fail Error { message: "missing interpolation arguments" } }
         return opt_interp_values(args[0],args[1],opt_count(numeric_arg(args,names,"deriv",2,0.0),"deriv")?)?

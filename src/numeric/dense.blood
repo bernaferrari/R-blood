@@ -28,10 +28,9 @@ priv fn subtract_panel(mut a:[f64], n:u64, src:u64, dst:u64, count:u64,
 
 // A panel contains at most four pivots. Swap whole rows, including earlier
 // multipliers, so the same LU can serve the condition estimator and all RHS.
-priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> {
+priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> needs { MatrixWork } {
     let pivots:Vec<u64> = Vec.with_capacity(n)
     let panel=if n>=96 { 32u64 } else { n }
-    let packed=Vec.filled<f64>(panel*8,0.0)
     let start=0u64
     while start<n {
         let end=std.num.min(start+4,n)
@@ -70,7 +69,7 @@ priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> {
             subtract_panel(mut a[..],n,start*n+end,base+end,n-end,w,x,y,z)
         }
         if end==limit && limit<n {
-            update_trailing(mut a[..],n,block,limit,false,mut packed[..])
+            MatrixWork.trailing(mut a,n,block,limit,false)
         }
         start=end
     }
@@ -79,13 +78,12 @@ priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> {
 
 // Operate on the transpose of R's upper triangle. Columns of L are then
 // contiguous, and the lower triangle of the input remains irrelevant.
-priv fn dense_chol(a:Vec<f64>,n:u64) -> Vec<f64> fails { Error } {
+priv fn dense_chol(a:Vec<f64>,n:u64) -> Vec<f64> needs { MatrixWork } fails { Error } {
     let l=Vec.filled<f64>(n*n,0.0)
     for j in 0..n {
         for i in j..n { l[i+j*n]=a[j+i*n] }
     }
     let panel=if n>=96 { 32u64 } else { n }
-    let packed=Vec.filled<f64>(panel*8,0.0)
     let start=0u64
     while start<n {
         let end=std.num.min(start+4,n)
@@ -112,7 +110,7 @@ priv fn dense_chol(a:Vec<f64>,n:u64) -> Vec<f64> fails { Error } {
             subtract_panel(mut l[..],n,src,j*n+j,n-j,w,x,y,z)
         }
         if end==limit && limit<n {
-            update_trailing(mut l[..],n,block,limit,true,mut packed[..])
+            MatrixWork.trailing(mut l,n,block,limit,true)
         }
         start=end
     }
@@ -166,29 +164,36 @@ priv fn solve_column(lu:[f64],pivots:[u64],mut rhs:[f64]) {
 
 // Solve for the top of the trailing LU columns, then subtract the panel
 // product. For Cholesky the right factor is already in the transposed panel.
-priv fn update_trailing(mut a:[f64],n:u64,base:u64,end:u64,chol:bool,mut packed:[f64]) {
+priv fn serial_trailing(mut a:Vec<f64>,n:u64,base:u64,end:u64,chol:bool) {
+    let panel=a.slice(base*n,end*n)
+    trailing_columns(mut a[(end*n)..],panel,n,base,end,end,chol)
+}
+
+priv fn trailing_columns(mut a:[f64],panel:[f64],n:u64,base:u64,end:u64,first:u64,chol:bool) {
+    let count=a.len()/n
     let depth=end-base
+    let packed=Vec.filled<f64>(depth*8,0.0)
     if !chol {
-        for j in end..n {
+        for j in 0..count {
             let col=j*n
             for k in base..end {
                 let scale=a[col+k]
-                for r in (k+1)..end { a[col+r]-=a[k*n+r]*scale }
+                for r in (k+1)..end { a[col+r]-=panel[(k-base)*n+r]*scale }
             }
         }
     }
-    let row=end
+    let row=if chol { first } else { end }
     while row<n {
         let height=std.num.min(8u64,n-row)
         for k in 0..depth {
-            for r in 0..height { packed[k*8+r]=a[(base+k)*n+row+r] }
+            for r in 0..height { packed[k*8+r]=panel[k*n+row+r] }
         }
         // Values above the diagonal are scratch until the final transpose.
-        let stop=if chol { row+height } else { n }
-        let j=end
+        let stop=if chol { std.num.min(count,row+height-first) } else { count }
+        let j=0u64
         if height==8 {
             while j+4<=stop {
-                let src=if chol { base*n+j } else { j*n+base }
+                let src=if chol { first+j } else { j*n+base }
                 let step=if chol { n } else { 1u64 }
                 let stride=if chol { 1u64 } else { n }
                 let d0=j*n+row
@@ -207,16 +212,16 @@ priv fn update_trailing(mut a:[f64],n:u64,base:u64,end:u64,chol:bool,mut packed:
                     let x=std.simd.f64x4.load_slice(packed,k*8)
                     let y=std.simd.f64x4.load_slice(packed,k*8+4)
                     let b=src+k*step
-                    let w0=std.simd.f64x4.splat(a[b])
+                    let w0=std.simd.f64x4.splat(if chol { panel[b] } else { a[b] })
                     v00=v00-x*w0
                     v04=v04-y*w0
-                    let w1=std.simd.f64x4.splat(a[b+stride])
+                    let w1=std.simd.f64x4.splat(if chol { panel[b+stride] } else { a[b+stride] })
                     v10=v10-x*w1
                     v14=v14-y*w1
-                    let w2=std.simd.f64x4.splat(a[b+2*stride])
+                    let w2=std.simd.f64x4.splat(if chol { panel[b+2*stride] } else { a[b+2*stride] })
                     v20=v20-x*w2
                     v24=v24-y*w2
-                    let w3=std.simd.f64x4.splat(a[b+3*stride])
+                    let w3=std.simd.f64x4.splat(if chol { panel[b+3*stride] } else { a[b+3*stride] })
                     v30=v30-x*w3
                     v34=v34-y*w3
                 }
@@ -236,8 +241,8 @@ priv fn update_trailing(mut a:[f64],n:u64,base:u64,end:u64,chol:bool,mut packed:
             for r in 0..height {
                 let value=a[dst+r]
                 for k in 0..depth {
-                    let index=if chol { (base+k)*n+col } else { col*n+base+k }
-                    value-=packed[k*8+r]*a[index]
+                    let weight=if chol { panel[k*n+first+col] } else { a[col*n+base+k] }
+                    value-=packed[k*8+r]*weight
                 }
                 a[dst+r]=value
             }

@@ -59,7 +59,7 @@ priv fn formal_relatives(s: Runtime, key: str, parents: bool, recursive: bool) -
     queue
 }
 
-priv fn group_operation(mut s: Runtime, env: u64, name: str, key: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn group_operation(mut s: Runtime, env: u64, name: str, key: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name=="setGroupGeneric" {
         let members = if argument(names,"members",3) is .Some(i) { args[i].strings.clone() } else { standard_members(key) }
         if members.contains(key) { fail Error { message:"group '$key' cannot be its own member" } }

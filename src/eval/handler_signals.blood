@@ -34,7 +34,7 @@ priv fn diagnostic_limit(s: Runtime) -> u64 {
 // A signalled error that has already visited calling handlers travels as
 // Reported. Ordinary errors may still acquire a call from the enclosing
 // syntax node if no matching handler has seen them yet.
-priv fn raise_eval_error(mut s: Runtime, env: u64, error: Error) -> Value fails { Error, Jump } {
+priv fn raise_eval_error(mut s: Runtime, env: u64, error: Error) -> Value needs { MatrixWork } fails { Error, Jump } {
     let translated=translate_message(mut s,"R",error.message,"",1.0,false)
     let end = std.num.min(diagnostic_limit(s),translated.len())
     while end > 0 && !translated.is_char_boundary(end) { end -= 1 }
@@ -57,7 +57,7 @@ priv fn raise_eval_error(mut s: Runtime, env: u64, error: Error) -> Value fails 
     report_error(mut s,move message,move location,move e)?
 }
 
-priv fn report_error(mut s: Runtime, move message: Value, move location: Value, move error: Error) -> Value fails { Error, Jump } {
+priv fn report_error(mut s: Runtime, move message: Value, move location: Value, move error: Error) -> Value needs { MatrixWork } fails { Error, Jump } {
     let cond = simple_condition("error",move message,move location)
     let reported=dispatch_condition_at(mut s,cond,condition_field(cond,"call"),true)?
     if !s.restarts.is_empty() { abort_default_error(mut s,error)? }
@@ -67,7 +67,7 @@ priv fn report_error(mut s: Runtime, move message: Value, move location: Value, 
 
 // R conditions can contain invalid multibyte input. Preserve the original
 // bytes in the condition, with printable text for the CLI and traceback.
-priv fn invalid_case_input(mut s: Runtime, env: u64, raw: Vec<u8>) -> Value fails { Error, Jump } {
+priv fn invalid_case_input(mut s: Runtime, env: u64, raw: Vec<u8>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let bytes = std.bytes.of_str("invalid input '")
     bytes.append_copy(raw)
     bytes.append_copy(std.bytes.of_str("' in 'utf8towcs'"))
@@ -88,7 +88,7 @@ priv fn invalid_case_input(mut s: Runtime, env: u64, raw: Vec<u8>) -> Value fail
 
 // Invoking a primitive directly bypasses eval's syntax wrapper. Route
 // failures while the selected calling handler is still suspended.
-priv fn invoke_handler(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn invoke_handler(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     invoke_values(mut s,env,fun,args,names) catch {
         Error { message,call } => {
             let error = Error { message,call }
@@ -101,7 +101,7 @@ priv fn invoke_handler(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, n
     }
 }
 
-priv fn condition_origin(mut s: Runtime, env: u64, node: Option<u64>) -> Value fails { Error, Jump } {
+priv fn condition_origin(mut s: Runtime, env: u64, node: Option<u64>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if node is .Some(id) && id < s.code.len() { return quoted(mut s,env,id,"quote",0)? }
     Value {}
 }
@@ -112,7 +112,7 @@ priv fn signal_option(kind: str, key: str) -> bool {
     key == "call." || (kind == "warning" && (key is "immediate." | "noBreaks."))
 }
 
-priv fn signal_output(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn signal_output(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let parts: Vec<u64> = []
     for i in 0..args.len() {
         if !signal_option(name,names.get_cloned(i) ?? "") { parts.push(i) }
@@ -178,7 +178,7 @@ priv fn signal_output(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
 // Shared by primitive diagnostics, warning(), message(), and startup
 // messages. The muffle restart is visible to findRestart() throughout the
 // signal, including when no specific warning handler was installed.
-priv fn signal_resumable(mut s: Runtime, cond: Value, warning: bool, text: str, location: Value, immediate: bool) fails { Error, Jump } {
+priv fn signal_resumable(mut s: Runtime, cond: Value, warning: bool, text: str, location: Value, immediate: bool) needs { MatrixWork } fails { Error, Jump } {
     let base = s.restarts.len()
     let id = next_target(mut s)?
     let name = if warning { "muffleWarning" } else { "muffleMessage" }
@@ -193,7 +193,7 @@ priv fn signal_resumable(mut s: Runtime, cond: Value, warning: bool, text: str, 
     else { emit_diagnostic(mut s,text)? }
 }
 
-priv fn signal(mut s: Runtime, kind: str, text: str) fails { Error, Jump } {
+priv fn signal(mut s: Runtime, kind: str, text: str) needs { MatrixWork } fails { Error, Jump } {
     let visible = s.visible
     defer { s.visible = visible }
     let env = stack_environment(s,s.stack.len())

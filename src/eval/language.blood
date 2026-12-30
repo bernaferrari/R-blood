@@ -322,7 +322,7 @@ priv fn symbol(text: str) -> Value { Value { kind: .Symbol, strings: [text.clone
 
 /// Quote walks syntax without forcing promises. Substitution reads a promise's
 /// original code even if an earlier expression has already forced its value.
-priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Value fails { Error, Jump } {
+priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if depth > 160 { fail Error { message: "expression nested too deeply" } }
     if id >= s.code.len() { fail stale_sexp() }
     let node = s.code[id].clone()
@@ -393,7 +393,7 @@ priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Valu
     literal_value(node)?
 }
 
-priv fn language_special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn language_special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "expression" {
         // A literal expression(...) keeps the symbol. It is substitute()
         // around such a call that splices a function's tagged promises.
@@ -419,14 +419,14 @@ priv fn language_special(mut s: Runtime, env: u64, call: rblood.syntax.Node, nam
     x
 }
 
-priv fn eval_text(mut s: Runtime, env: u64, text: str) -> Value fails { Error, Jump } {
+priv fn eval_text(mut s: Runtime, env: u64, text: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let roots = install_source(mut s, text)?
     let result = Value {}
     for root in roots { result = eval(mut s, env, root)? }
     result
 }
 
-priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name is "body" | "formals" {
         let target: Value = if args.is_empty() || args[0].kind == .Missing {
             let fid: Option<u64> = if s.frames[env].function_id is .Some(f) {

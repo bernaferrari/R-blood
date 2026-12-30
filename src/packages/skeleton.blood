@@ -80,7 +80,7 @@ priv fn write_skeleton(mut fs: Files, root: str, plan: Skeleton) fails { Error }
     }
 }
 
-priv fn package_skeleton(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn package_skeleton(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots = match_evaluated(["name","list","environment","path","force","code_files","encoding"],args,names)?
     let pkg = lookup_option(args,slots[0],string("anRpackage"))
     if pkg.kind != .Character || pkg.len() != 1 || pkg.is_na(0) || !package_identifier(pkg.text(0)) {

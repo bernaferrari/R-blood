@@ -94,7 +94,7 @@ priv fn s3_excluded(pkg: str, key: str) -> bool {
     }
 }
 
-priv fn s3_lookup(mut s: Runtime, scope: u64, key: str) -> Option<Value> fails { Error, Jump } {
+priv fn s3_lookup(mut s: Runtime, scope: u64, key: str) -> Option<Value> needs { MatrixWork } fails { Error, Jump } {
     let start = scope
     while locate_binding(s,start,key) is .Some(frame) {
         let method = lookup_symbol(mut s,frame,key,false)?
@@ -118,7 +118,7 @@ priv fn s3_lookup(mut s: Runtime, scope: u64, key: str) -> Option<Value> fails {
     .None
 }
 
-priv fn s3_select(mut s: Runtime, scope: u64, generic: str, group: str, classes: Vec<str>, start: u64, fallback: bool) -> Option<S3Method> fails { Error, Jump } {
+priv fn s3_select(mut s: Runtime, scope: u64, generic: str, group: str, classes: Vec<str>, start: u64, fallback: bool) -> Option<S3Method> needs { MatrixWork } fails { Error, Jump } {
     if start > classes.len() { return .None }
     for i in start..classes.len() {
         let key = "${generic}.${classes[i]}"
@@ -168,7 +168,7 @@ priv fn s3_method_call(mut s: Runtime, state: Dispatch, key: str) -> Option<u64>
     .Some(result)
 }
 
-priv fn s3_invoke(mut s: Runtime, move state: Dispatch, selected: S3Method) -> Value fails { Error, Jump } {
+priv fn s3_invoke(mut s: Runtime, move state: Dispatch, selected: S3Method) -> Value needs { MatrixWork } fails { Error, Jump } {
     let method = selected.function
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
@@ -207,7 +207,7 @@ priv fn s3_invoke(mut s: Runtime, move state: Dispatch, selected: S3Method) -> V
 
 // Skip only the immediate redispatch into the default primitive. The
 // primitive may make a fresh generic call while evaluating its body.
-priv fn default_primitive(mut s: Runtime, env: u64, key: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn default_primitive(mut s: Runtime, env: u64, key: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let formal = s.methods.bypass.clone()
     let ordinary = s.methods.s3_bypass.clone()
     s.methods.bypass = key.clone()
@@ -216,7 +216,7 @@ priv fn default_primitive(mut s: Runtime, env: u64, key: str, args: Vec<Value>, 
     builtin(mut s,env,key,args,names)?
 }
 
-priv fn dispatch_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn dispatch_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "NextMethod" { return next_s3_method(mut s,env,call)? }
     if env == 0 || s.frames[env].function_id.is_none() || call.args.len() < 2 {
         fail Error { message: "'UseMethod' used in an inappropriate fashion" }

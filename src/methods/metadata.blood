@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let key = class_key(args[0])
     if key == ".NULL" && name is "getClass" | "isClass" | "getClassDef" | "extends" { key = "NULL" }
     if name=="getClass" && !s.packages.order.is_empty() {
@@ -192,7 +192,7 @@ priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
     }
 }
 
-priv fn formal_coercion(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn formal_coercion(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.len()<2 { fail Error { message:"missing target class" } }
     let to = class_key(args[1])
     if name=="setAs" {
@@ -266,7 +266,7 @@ priv fn formal_coercion(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
 
 // Replacement coercions update the superclass view of an instance while
 // keeping slots introduced by its concrete class.
-priv fn replace_coercion(mut s: Runtime, env: u64, x: Value, key: str, to: str, value: Value) -> Value fails { Error, Jump } {
+priv fn replace_coercion(mut s: Runtime, env: u64, x: Value, key: str, to: str, value: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     for parent in class_path(s,key).keys {
         if s.methods.replacements.get_view(parent) is .Some(table) && table.lookup(to) is .Some(fun) {
             return invoke_values(mut s,env,fun,[x.clone(),value.clone()],["",""])?

@@ -112,7 +112,7 @@ priv fn ordinal_step(tab: OrdinalTable, cuts: Vec<f64>, shift: f64) -> OrdinalSt
     out
 }
 
-priv fn ordinal_fit(mut s: Runtime, env: u64, args:Vec<Value>, names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn ordinal_fit(mut s: Runtime, env: u64, args:Vec<Value>, names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.is_empty() || args[0].kind==.Null {
         fail Error {message:"no applicable method for 'free1way' applied to an object of class \"NULL\""}
     }

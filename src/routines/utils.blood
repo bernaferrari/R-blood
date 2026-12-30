@@ -2,7 +2,7 @@ namespace rblood
 
 // The socket routines use session-owned connections. No external DNS or
 // host network descriptors are exposed to the guest.
-priv fn utils_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn utils_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let key = spec.symbol
     let a = dense_arguments(args)?
     match key {

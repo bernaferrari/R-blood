@@ -197,7 +197,7 @@ priv fn cart_frame(x:Value,nodes:Vec<CartNode>) -> Value fails { Error } {
     frame
 }
 
-priv fn cart_predict(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn cart_predict(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots=match_evaluated(["object","newdata","type","na.action"],args,names)?
     let .Some(obj)=slots[0] else { fail Error {message:"missing rpart object"} }
     let fit=args[obj]
@@ -236,7 +236,7 @@ priv fn cart_predict(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Va
     out
 }
 
-priv fn rpart_builtin(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn rpart_builtin(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name==".rpart.predict" { return cart_predict(mut s,env,args,names)? }
     let slots=match_evaluated(["formula","data","weights","subset","na.action","method","model","x","y","parms","control","cost","minsplit","minbucket","cp","maxdepth","xval"],args,names)?
     let .Some(j)=slots[0] else { fail Error {message:"missing model formula"} }
@@ -301,7 +301,7 @@ priv fn rpart_builtin(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<s
     fit
 }
 
-priv fn rpart_register(mut s:Runtime,mut ns:PackageNamespace) fails { Error, Jump } {
+priv fn rpart_register(mut s:Runtime,mut ns:PackageNamespace) needs { MatrixWork } fails { Error, Jump } {
     store_local(mut s,ns.scope,"rpart",Value {kind:.Builtin,strings:[".rpart.fit"]})?
     ns.symbols.push("rpart")
     let control=eval_text(mut s,ns.scope,"function(minsplit=20L,minbucket=max(1L,round(minsplit/3)),cp=0.01,maxdepth=30L,xval=0L) list(minsplit=minsplit,minbucket=minbucket,cp=cp,maxdepth=maxdepth,xval=xval)")?

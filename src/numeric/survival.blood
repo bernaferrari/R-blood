@@ -7,7 +7,7 @@ priv struct SurvivalRows {
     label: str
 }
 
-priv fn survival_fit(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn survival_fit(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name==".survival.summary" { return survival_summary(args,names)? }
     if name==".survival.predict" { return survival_predict(mut s,env,args,names)? }
     let cox=name==".survival.coxph"

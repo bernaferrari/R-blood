@@ -2,7 +2,7 @@ namespace rblood
 
 // Invoke FUN only for observed groups. The result keeps the full Cartesian
 // extent, including levels that had no observations.
-priv fn grouped_apply(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>, by_row: bool) -> Value fails { Error, Jump } {
+priv fn grouped_apply(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>, by_row: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.len() < 2 { fail Error { message: "missing 'INDEX'" } }
     let x = args[0]
     let groups = args[1]

@@ -86,7 +86,7 @@ priv fn browser_query(mut s: Runtime, name: str, args: Vec<Value>) -> Value fail
     context.condition.clone()
 }
 
-priv fn browser_where(mut s: Runtime) fails { Error, Jump } {
+priv fn browser_where(mut s: Runtime) needs { MatrixWork } fails { Error, Jump } {
     for offset in 0..s.stack.len() {
         let call = stack_call(mut s,s.stack.len()-offset)?
         emit_output(mut s,"where ${offset+1}: ${deparse_value(call)}\n")?
@@ -95,7 +95,7 @@ priv fn browser_where(mut s: Runtime) fails { Error, Jump } {
 
 // Evaluate in the live frame. Bindings and side effects persist, but the
 // paused expression keeps its visibility, call site and error history.
-priv fn browser_eval(mut s: Runtime, env: u64, line: str) fails { Error, Jump } {
+priv fn browser_eval(mut s: Runtime, env: u64, line: str) needs { MatrixWork } fails { Error, Jump } {
     let command = s.debugger.command
     let call = s.current_call
     let visible = s.visible
@@ -137,7 +137,7 @@ priv fn terminal_debug_line(mut s: Runtime, prompt: str) -> str fails { Jump } {
     fail Jump.AbortBrowser
 }
 
-priv fn browser_stop(mut s: Runtime, env: u64, move text: Value, move condition: Value) fails { Error, Jump } {
+priv fn browser_stop(mut s: Runtime, env: u64, move text: Value, move condition: Value) needs { MatrixWork } fails { Error, Jump } {
     let level = s.debugger.contexts.len()
     if level >= 50 { fail Error { message: "browser nested too deeply" } }
     s.debugger.contexts.push(BrowserContext { env,depth: s.stack.len(),text,condition })
@@ -187,7 +187,7 @@ priv fn browser_stop(mut s: Runtime, env: u64, move text: Value, move condition:
     }
 }
 
-priv fn browser_call(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn browser_call(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots = match_evaluated(["text","condition","expr","skipCalls"],args,names)?
     s.visible = false
     if slots[2] is .Some(k) && !condition_true(args[k])? { return Value {} }
@@ -211,14 +211,14 @@ priv fn browser_call(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>
     Value {}
 }
 
-priv fn eval_statement(mut s: Runtime, env: u64, node: u64) -> Value fails { Error, Jump } {
+priv fn eval_statement(mut s: Runtime, env: u64, node: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if !s.frames[env].stepping || s.debugger.command { return eval(mut s,env,node)? }
     debug_statement(mut s,env,node)?
     defer { s.debugger.step_into = false }
     eval(mut s,env,node)?
 }
 
-priv fn debug_statement(mut s: Runtime, env: u64, node: u64) fails { Error, Jump } {
+priv fn debug_statement(mut s: Runtime, env: u64, node: u64) needs { MatrixWork } fails { Error, Jump } {
     if !s.frames[env].stepping || s.debugger.command || !s.debugger.enabled { return }
     if s.frames[env].finish_depth > 0 {
         if s.loop_scopes.len() >= s.frames[env].finish_depth { return }
@@ -231,7 +231,7 @@ priv fn debug_statement(mut s: Runtime, env: u64, node: u64) fails { Error, Jump
     browser_stop(mut s,env,string(""),Value {})?
 }
 
-priv fn debug_primitive(mut s: Runtime, env: u64, name: str) fails { Error, Jump } {
+priv fn debug_primitive(mut s: Runtime, env: u64, name: str) needs { MatrixWork } fails { Error, Jump } {
     if s.debugger.command || (s.debugger.traced.is_empty() && s.debugger.primitives.is_empty() && s.debugger.once.is_empty()) { return }
     let trace = s.debugger.tracing && s.debugger.traced.contains(name)
     let pause = s.debugger.enabled && (s.debugger.primitives.contains(name) || s.debugger.once.contains(name))
@@ -251,7 +251,7 @@ priv fn debugging_source(s: Runtime) -> bool {
         (s.debugger.tracing && !s.debugger.traced.is_empty()))
 }
 
-priv fn debug_body(mut s: Runtime, env: u64, id: u64, node: u64) -> Value fails { Error, Jump } {
+priv fn debug_body(mut s: Runtime, env: u64, id: u64, node: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     let f = s.closures[id]
     let trace = s.debugger.tracing && f.traced && !s.debugger.command
     let pause = s.debugger.enabled && !s.debugger.command && (f.debug || f.once || s.debugger.step_into)
@@ -315,7 +315,7 @@ priv fn browser_expression(mut s: Runtime, input: str) -> str fails { Error, Jum
 
 // Called after VM roots have been synchronized and before the instruction
 // changes the stack. Commands may allocate, collect and compile more code.
-priv fn debug_instruction(mut s: Runtime, env: u64, pc: u64, op: u64) fails { Error,Jump } {
+priv fn debug_instruction(mut s: Runtime, env: u64, pc: u64, op: u64) needs { MatrixWork } fails { Error,Jump } {
     if !s.debugger.enabled || s.debugger.command || !s.frames[env].stepping { return }
     if s.frames[env].finish_depth > 0 {
         if s.loop_scopes.len() >= s.frames[env].finish_depth { return }

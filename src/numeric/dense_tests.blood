@@ -37,3 +37,21 @@ test "matprod selects native fused tiles without changing compensated defaults" 
     let _=s.run("set.seed(81);x<-matrix(runif(17*23),17);y<-matrix(runif(23*11),23);a<-x%*%y;old<-options(matprod='blas');stopifnot(max(abs(a-x%*%y))<1e-13,max(abs(a-crossprod(t(x),y)))<1e-13,max(abs(a-tcrossprod(x,t(y))))<1e-13);x[4,1]<-NA_real_;stopifnot(all(is.na((x%*%y)[4,])));options(old);stopifnot(getOption('matprod')=='default')")?
     assert (try s.run("options(matprod='bad')")).is_err()
 }
+
+test "parallel matrix products and panel updates match serial evaluation" {
+    provide { std.tasks.PoolTasks } {
+        let serial=Session.new()
+        let pool=Session.new()
+        let setup="set.seed(83);x<-matrix(runif(197*193,-1,1),197);y<-matrix(runif(193*149,-1,1),193);m<-matrix(rnorm(197*197),197);a<-crossprod(m)+diag(197);b<-matrix(runif(197*3),197)"
+        let _=serial.run(setup)?
+        let _=pool.run_parallel(setup)?
+        for expr in ["x%*%y","tcrossprod(x,t(y))","crossprod(t(x),y)","crossprod(x)","tcrossprod(x)","solve(m,b)","chol(a)","options(matprod='blas');x%*%y","tcrossprod(x,t(y))","crossprod(x)"] {
+            let reference=serial.run(expr)?
+            let actual=pool.run_parallel(expr)?
+            assert reference.dim==actual.dim
+            assert reference.nums==actual.nums
+        }
+        assert (try pool.run_parallel("chol(diag(c(rep(1,196),-1)))")).is_err()
+        assert pool.run_parallel("sum(1:3)")?.nums==[6.0]
+    }
+}

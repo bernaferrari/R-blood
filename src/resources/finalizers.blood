@@ -33,7 +33,7 @@ priv fn take_finalizers(mut s: Runtime, marks: ResourceMarks, shutdown: bool) ->
     queue
 }
 
-priv fn run_resource_callback(mut s: Runtime, env: u64, key: Value, fun: Value) fails { Error, Jump } {
+priv fn run_resource_callback(mut s: Runtime, env: u64, key: Value, fun: Value) needs { MatrixWork } fails { Error, Jump } {
     if fun.kind == .Null { return }
     let running = s.resources.running
     let visible = s.visible
@@ -48,7 +48,7 @@ priv fn run_resource_callback(mut s: Runtime, env: u64, key: Value, fun: Value) 
     let _ = invoke_values(mut s,env,fun,[key.clone()],[""])?
 }
 
-priv fn drain_resource_callbacks(mut s: Runtime, queue: Vec<FinalizerCall>) {
+priv fn drain_resource_callbacks(mut s: Runtime, queue: Vec<FinalizerCall>) needs { MatrixWork } {
     // Errors from an automatic finalizer are diagnostics. An ordinary
     // non-local return must not escape into a different evaluation.
     let saved = s.last_error.clone()
@@ -64,7 +64,7 @@ priv fn drain_resource_callbacks(mut s: Runtime, queue: Vec<FinalizerCall>) {
     s.last_error = move saved
 }
 
-priv fn run_weak_now(mut s: Runtime, env: u64, reference: Value) fails { Error, Jump } {
+priv fn run_weak_now(mut s: Runtime, env: u64, reference: Value) needs { MatrixWork } fails { Error, Jump } {
     let id = weak_index(s,reference)?
     let ref = s.resources.weak[id].clone()
     s.resources.weak[id] = WeakResource {}
@@ -74,7 +74,7 @@ priv fn run_weak_now(mut s: Runtime, env: u64, reference: Value) fails { Error, 
 // The evaluator and the bytecode interpreter have unboxed temporaries
 // outside the arena. Reclamation therefore runs at statement boundaries,
 // after evaluation has unwound, with the result protected through printing.
-priv fn resource_safepoint(mut s: Runtime, result: Value) {
+priv fn resource_safepoint(mut s: Runtime, result: Value) needs { MatrixWork } {
     if !s.resources.pending || s.resources.running || s.depth != 0 || !s.stack.is_empty() { return }
     s.resources.pending = false
     let marks = trace_runtime(s,result)
@@ -95,9 +95,11 @@ priv fn resource_safepoint(mut s: Runtime, result: Value) {
 }
 
 pub fn Session.run_weak_finalizer(mut session: Session, reference: Value) fails { Error } {
-    run_weak_now(mut session.runtime,0,reference) catch {
-        Error { message,call } => fail Error { message,call }
-        _ => fail Error { message: "invalid control transfer from finalizer" }
+    provide { MatrixWork.Serial } {
+        run_weak_now(mut session.runtime,0,reference) catch {
+            Error { message,call } => fail Error { message,call }
+            _ => fail Error { message: "invalid control transfer from finalizer" }
+        }
     }
 }
 
@@ -105,23 +107,27 @@ pub fn Session.run_weak_finalizer(mut session: Session, reference: Value) fails 
 /// should read the output and diagnostics after this call. A second call
 /// is harmless. No host callback or native address is needed.
 pub fn Session.finish(mut session: Session) fails { Error } {
-    if session.runtime.resources.finished { return }
-    if session.runtime.resources.running || session.runtime.depth != 0 {
-        fail Error { message: "cannot finish a session during evaluation" }
+    provide { MatrixWork.Serial } {
+        if session.runtime.resources.finished { return }
+        if session.runtime.resources.running || session.runtime.depth != 0 {
+            fail Error { message: "cannot finish a session during evaluation" }
+        }
+        session.runtime.resources.finished = true
+        let queue = take_finalizers(mut session.runtime,ResourceMarks {},true)
+        let steps = session.runtime.steps
+        session.runtime.steps = 0
+        drain_resource_callbacks(mut session.runtime,queue)
+        session.runtime.steps = steps
     }
-    session.runtime.resources.finished = true
-    let queue = take_finalizers(mut session.runtime,ResourceMarks {},true)
-    let steps = session.runtime.steps
-    session.runtime.steps = 0
-    drain_resource_callbacks(mut session.runtime,queue)
-    session.runtime.steps = steps
 }
 
 /// Embedders can request a full pass between submissions. Preserve SEXP
 /// handles that will be used by the host again before calling this method.
 pub fn Session.collect_garbage(mut session: Session) {
-    let _ = session.runtime.frames[2].locals.remove(".Last.value")
-    session.runtime.resources.pending = true
-    reclaim_files(mut session.runtime.heap)
-    resource_safepoint(mut session.runtime,Value {})
+    provide { MatrixWork.Serial } {
+        let _ = session.runtime.frames[2].locals.remove(".Last.value")
+        session.runtime.resources.pending = true
+        reclaim_files(mut session.runtime.heap)
+        resource_safepoint(mut session.runtime,Value {})
+    }
 }

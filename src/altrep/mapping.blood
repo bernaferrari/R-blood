@@ -133,7 +133,7 @@ priv fn restore_mapping(mut s: Runtime, key: str, state: Value, remaining: u64) 
     Value { kind: if real { .Double } else { .Integer },mapping: .Some(mapped_snapshot(s.heap,m)?) }
 }
 
-priv fn stream_mapping(mut s: Runtime, mut w: RWriter, x: Value, m: FileMapping, depth: u64) fails { Error, Jump } {
+priv fn stream_mapping(mut s: Runtime, mut w: RWriter, x: Value, m: FileMapping, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     let code = x.sexptype().code()
     let flags: i64 = 238
     if !x.classes.is_empty() { flags += 256 }

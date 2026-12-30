@@ -110,7 +110,7 @@ priv fn package_vignettes(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> 
     result
 }
 
-priv fn installed_vignettes(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn installed_vignettes(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error } {
     package_library_setup(mut s)?
     let slots = match_evaluated(["package","lib.loc","all"],args,names)?
     let paths = package_paths(s,args,names,1)

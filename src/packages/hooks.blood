@@ -53,7 +53,7 @@ priv fn package_caller(s: Runtime, env: u64) -> Option<str> {
     .None
 }
 
-priv fn package_register_method(mut s: Runtime, env: u64, generic: str, class: str, value: Value, target: u64) fails { Error, Jump } {
+priv fn package_register_method(mut s: Runtime, env: u64, generic: str, class: str, value: Value, target: u64) needs { MatrixWork } fails { Error, Jump } {
     if generic.is_empty() || class.is_empty() { fail Error { message: "invalid S3 method name" } }
     let key = "$generic.$class"
     let fun = if value.kind == .Character { lookup_symbol(mut s,target,value.text(0),true)? } else { value.clone() }
@@ -69,7 +69,7 @@ priv fn package_register_method(mut s: Runtime, env: u64, generic: str, class: s
     }
 }
 
-priv fn package_register_methods(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn package_register_methods(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let scope = env
     if argument(names,if name == "registerS3method" { "envir" } else { "env" },if name == "registerS3method" { 3 } else { 2 }) is .Some(k) {
         if args[k].kind != .Environment { fail Error { message: "invalid method registration environment" } }
@@ -98,7 +98,7 @@ priv fn package_register_methods(mut s: Runtime, env: u64, name: str, args: Vec<
     Value {}
 }
 
-priv fn package_hooks(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn package_hooks(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name is "registerS3method" | "registerS3methods" {
         return package_register_methods(mut s,env,name,args,names)?
     }
@@ -130,7 +130,7 @@ priv fn package_hooks(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     Value {}
 }
 
-priv fn package_hook(mut s: Runtime, ns: PackageNamespace, hook: str) fails { Error, Jump } {
+priv fn package_hook(mut s: Runtime, ns: PackageNamespace, hook: str) needs { MatrixWork } fails { Error, Jump } {
     let event = match hook {
         ".onLoad" => "onLoad"
         ".onAttach" => "attach"
@@ -153,7 +153,7 @@ priv fn package_hook(mut s: Runtime, ns: PackageNamespace, hook: str) fails { Er
     }
 }
 
-priv fn package_detach(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn package_detach(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let target = if argument(names,"name",0) is .Some(j) && args[j].kind != .Missing { args[j].clone() }
         else if argument(names,"pos",1) is .Some(j) { args[j].clone() }
         else { integer(2) }

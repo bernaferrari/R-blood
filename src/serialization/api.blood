@@ -30,14 +30,14 @@ priv fn snapshot_hook(args: Vec<Value>, names: Vec<str>, index: u64) -> Option<V
 
 // Package data loaders receive the same workspace payload and deferred
 // bindings without providing an R-level persistent reference callback.
-priv fn read_snapshot(mut s: Runtime, x: Value, workspace: bool, header_only: bool) -> RestoredSnapshot fails { Error, Jump } {
+priv fn read_snapshot(mut s: Runtime, x: Value, workspace: bool, header_only: bool) -> RestoredSnapshot needs { MatrixWork } fails { Error, Jump } {
     let saved: Vec<Runtime> = []
     read_snapshot_context(mut s,0,x,workspace,header_only,.None,mut saved)?
 }
 
 // A connection may contain several independent serialization streams.
 // Advance it by precisely the number of bytes consumed, including the header.
-priv fn read_snapshot_context(mut s: Runtime, env: u64, x: Value, workspace: bool, header_only: bool, hook: Option<Value>, mut namespace_state: Vec<Runtime>) -> RestoredSnapshot fails { Error, Jump } {
+priv fn read_snapshot_context(mut s: Runtime, env: u64, x: Value, workspace: bool, header_only: bool, hook: Option<Value>, mut namespace_state: Vec<Runtime>) -> RestoredSnapshot needs { MatrixWork } fails { Error, Jump } {
     let bytes: Vec<u8> = []
     let handle_id: Option<u64> = .None
     let start: u64 = 0
@@ -68,7 +68,7 @@ priv fn read_snapshot_context(mut s: Runtime, env: u64, x: Value, workspace: boo
     RestoredSnapshot { value: result,promises: reader.workspace_promises }
 }
 
-priv fn load_workspace(mut s: Runtime, env: u64, snapshot: RestoredSnapshot, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn load_workspace(mut s: Runtime, env: u64, snapshot: RestoredSnapshot, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let value = snapshot.value
     let scope = env
     if argument(names,"envir",1) is .Some(k) {
@@ -96,7 +96,7 @@ priv fn load_workspace(mut s: Runtime, env: u64, snapshot: RestoredSnapshot, arg
     Value { kind: .Character,strings: value.names.clone() }
 }
 
-priv fn workspace_values(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>, mut promises: Map<str,u64>) -> Value fails { Error,Jump } {
+priv fn workspace_values(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>, mut promises: Map<str,u64>) -> Value needs { MatrixWork } fails { Error,Jump } {
     let force = io_flag(args,names,"eval.promises",std.u64.MAX,true)
     let value = Value { kind: .List, pairlist: true }
     let target = if argument(names,"envir",std.u64.MAX) is .Some(k) && args[k].kind == .Environment { args[k].id } else { env }
@@ -121,7 +121,7 @@ priv fn snapshot_option(args: Vec<Value>, names: Vec<str>, defaults: Value, key:
     fallback.clone()
 }
 
-priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "save.image" { return save_image(mut s,args,names)? }
     if name=="sys.load.image" {
         let path = io_string(args,names,"name",0,"")
@@ -221,7 +221,7 @@ priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
 // save.image takes its bindings from .GlobalEnv, even inside a function.
 // In safe mode the old entry remains live until the complete temporary
 // stream is ready for a single rename in the session's file table.
-priv fn save_image(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn save_image(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let file = if argument(names,"file",0) is .Some(i) { args[i].clone() } else { string(".RData") }
     if file.kind != .Character || file.len() != 1 || file.is_na(0) || file.strings[0].is_empty() {
         fail Error { message: "'file' must be a non-empty character string" }

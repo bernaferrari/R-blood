@@ -152,7 +152,7 @@ priv fn apply_result(move values: Value, slice: ApplyAxes, margins: ApplyAxes, s
     out
 }
 
-priv fn apply_array(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+priv fn apply_array(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let matches = checked_arguments(s,["X","MARGIN","FUN","...","simplify"],actuals)?
     let slots = matches.slots
     let .Some(f) = slots[2] else { fail Error { message: "argument \"FUN\" is missing, with no default" } }

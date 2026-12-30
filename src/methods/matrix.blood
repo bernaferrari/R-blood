@@ -340,7 +340,7 @@ priv fn register_matrix_classes(mut s:Runtime) {
     matrix_package_class(mut s,"dgCMatrix","gC",true,slots)
 }
 
-priv fn matrix_arithmetic(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Option<Value> fails { Error,Jump } {
+priv fn matrix_arithmetic(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Option<Value> needs { MatrixWork } fails { Error,Jump } {
     let first:Option<u64> = .None
     for i in 0..args.len() {
         if args[i].s4 && args[i].attrs.contains("Dim") && class_accepts(s,args[i],"Matrix") { first=.Some(i); break }

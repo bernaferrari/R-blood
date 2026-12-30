@@ -14,7 +14,7 @@ priv fn internal_extra_name(name: str) -> bool {
         "setTimeLimit" | "sorted_fpass" | "unz" | "vhash" | "zstdfile"
 }
 
-priv fn internal_extra(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value fails { Error, Jump } {
+priv fn internal_extra(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "sorted_fpass" {
         if input.len() != 3 { fail Error { message: "3 arguments passed to .Internal(sorted_fpass) which requires 3" } }
         let x = input[0]
@@ -307,7 +307,7 @@ priv fn internal_prmatrix(mut s: Runtime, a: Vec<Value>) -> Value fails { Error 
     a[0].clone()
 }
 
-priv fn internal_dump(mut s: Runtime, env: u64, a: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn internal_dump(mut s: Runtime, env: u64, a: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if a.len() < 2 || a[0].kind != .Character { fail Error { message: "invalid dump arguments" } }
     let target = if a.len() >= 3 && a[2].kind == .Environment { a[2].id } else { env }
     let append = a.len() >= 4 && condition_true(a[3])?

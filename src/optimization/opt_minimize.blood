@@ -11,7 +11,7 @@ priv fn opt_driver_args(name: str, args: Vec<Value>, names: Vec<str>) -> OptArgs
     opt_args(formals,args,names)?
 }
 
-priv fn opt_callback(mut s: Runtime, env: u64, call: OptArgs, key: str) -> Value fails { Error, Jump } {
+priv fn opt_callback(mut s: Runtime, env: u64, call: OptArgs, key: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     if call.params.get_view(key) is .Some(fun) && fun.kind != .Null {
         return function_value(mut s,env,fun)?
     }
@@ -24,7 +24,7 @@ priv fn opt_counts(calls: u64, gradients: u64, no_gradient: bool) -> Value {
     counts
 }
 
-priv fn opt_minimize(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn opt_minimize(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let call = opt_driver_args(name,args,names)?
     let port = name == "nlminb"
     if name == "nlm" { return nlm_minimize(mut s,env,call)? }

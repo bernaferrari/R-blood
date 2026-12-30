@@ -41,7 +41,7 @@ priv fn package_export_spec(manifest: PackageManifest) -> Value {
     }
 }
 
-priv fn package_import_env(mut s: Runtime, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn package_import_env(mut s: Runtime, args: Vec<Value>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.len() < 4 || args[0].kind != .Environment || args[2].kind != .Environment ||
         args[1].kind != .Character || args[3].kind != .Character || args[1].len() != args[3].len() {
         fail Error { message: "invalid import arguments" }
@@ -62,7 +62,7 @@ priv fn package_import_env(mut s: Runtime, args: Vec<Value>) -> Value fails { Er
     Value {}
 }
 
-priv fn package_namespace_edit(mut s: Runtime, ns: PackageNamespace, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn package_namespace_edit(mut s: Runtime, ns: PackageNamespace, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name=="fixInNamespace" {
         let key = io_string(args,names,"x",0,"")
         let .Some(i) = argument(names,"editor",std.u64.MAX) else { fail Error { message:"no editor available" } }
@@ -133,7 +133,7 @@ priv fn package_namespace_edit(mut s: Runtime, ns: PackageNamespace, name: str, 
     Value {}
 }
 
-priv fn package_extra(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn package_extra(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name==".enc2utf8_sub" {
         if args.is_empty() { fail Error {message:"missing text"} }
         return dcf_utf8(args[0])
@@ -200,7 +200,7 @@ priv fn package_extra(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     package_namespace_edit(mut s,ns,name,args,names)?
 }
 
-priv fn package_date(mut s: Runtime, pkg: str, root: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn package_date(mut s: Runtime, pkg: str, root: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let keys: Vec<str> = if argument(names,"date.fields",2) is .Some(i) { args[i].strings.clone() }
         else { ["Date","Packaged","Date/Publication","Built"] }
     let formats: Vec<str> = if argument(names,"tryFormats",3) is .Some(i) { args[i].strings.clone() }

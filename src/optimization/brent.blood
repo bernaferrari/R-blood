@@ -6,7 +6,7 @@ namespace rblood
 @derive(Copy)
 priv struct OptPoint { x: f64, y: f64 }
 
-priv fn opt_trial(mut s: Runtime, f: Objective, x: f64, scale: f64) -> OptPoint fails { Error, Jump } {
+priv fn opt_trial(mut s: Runtime, f: Objective, x: f64, scale: f64) -> OptPoint needs { MatrixWork } fails { Error, Jump } {
     let y = opt_scalar(mut s,f,number(x))? / scale
     if !y.is_finite() {
         let detail=if y.is_nan() { "NA/NaN replaced by maximum positive value" }
@@ -18,7 +18,7 @@ priv fn opt_trial(mut s: Runtime, f: Objective, x: f64, scale: f64) -> OptPoint 
     OptPoint { x, y }
 }
 
-priv fn opt_brent(mut s: Runtime, f: Objective, lower: f64, upper: f64, tol: f64, scale: f64) -> OptPoint fails { Error, Jump } {
+priv fn opt_brent(mut s: Runtime, f: Objective, lower: f64, upper: f64, tol: f64, scale: f64) -> OptPoint needs { MatrixWork } fails { Error, Jump } {
     let a = lower
     let b = upper
     let golden = 0.3819660112501051
@@ -100,7 +100,7 @@ priv fn brent_root_step(mut a: OptPoint, mut b: OptPoint, mut c: OptPoint, tol: 
     .Some(step)
 }
 
-priv fn opt_zero(mut s: Runtime, f: Objective, first: OptPoint, last: OptPoint, tol: f64, limit: u64, call: OptArgs) -> Value fails { Error, Jump } {
+priv fn opt_zero(mut s: Runtime, f: Objective, first: OptPoint, last: OptPoint, tol: f64, limit: u64, call: OptArgs) -> Value needs { MatrixWork } fails { Error, Jump } {
     let a = first
     let b = last
     let extension = opt_string(call,"extendInt","no")
@@ -142,7 +142,7 @@ priv fn opt_zero(mut s: Runtime, f: Objective, first: OptPoint, last: OptPoint, 
         items: [number(b.x),number(value),integer((count+initial).to_i64()),move init,number((c.x-b.x).abs())] }
 }
 
-priv fn opt_interval(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn opt_interval(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let call = opt_args(["f","interval","...","lower","upper","f.lower","f.upper","extendInt","check.conv","tol","maxiter","trace","maximum"],args,names)?
     let f = objective(mut s,env,call,"f")?
     let interval = call.params.lookup("interval") ?? Value {}

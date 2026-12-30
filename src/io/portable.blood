@@ -94,7 +94,7 @@ priv fn portable_name(name: str) -> bool {
         "getAllConnections" | "isatty" | "summary.connection" | "setFileTime" | "Sys.setFileTime"
 }
 
-priv fn portable_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error,Jump } {
+priv fn portable_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error,Jump } {
     if name is "download.file" | "curlGetHeaders" { return download_operation(mut s,name,args,names)? }
     if name == "nsl" {
         let slot = match_evaluated(["hostname"],args,names)?

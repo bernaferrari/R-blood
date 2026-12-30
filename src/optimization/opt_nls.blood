@@ -23,7 +23,7 @@ priv struct NlsModel {
 // the weighted conditional least squares problem at every nonlinear trial.
 // The Jacobian thus differentiates the fitted projection, including changes
 // to the optimal linear coefficients.
-priv fn nls_rhs(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> Value fails { Error, Jump } {
+priv fn nls_rhs(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let pos: u64 = 0
     for i in 0..model.names.len() {
         let end = pos+model.widths[i]
@@ -36,7 +36,7 @@ priv fn nls_rhs(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> Value fails {
     result
 }
 
-priv fn nls_project(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> (Value,Value) fails { Error, Jump } {
+priv fn nls_project(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> (Value,Value) needs { MatrixWork } fails { Error, Jump } {
     let result = nls_rhs(mut s,model,par)?
     let n = model.y.len()
     if !model.partial {
@@ -60,7 +60,7 @@ priv fn nls_project(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> (Value,Va
     (fitted,beta)
 }
 
-priv fn nls_predict(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> Value fails { Error, Jump } {
+priv fn nls_predict(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let (fit,_) = nls_project(mut s,model,par)?
     fit
 }
@@ -73,14 +73,14 @@ priv fn nls_residual(model: NlsModel, fitted: Value) -> Value {
 
 // A central-difference Jacobian and the shared rank-revealing QR solver
 // give the Gauss-Newton step. Halve the step until the residual norm falls.
-priv fn nls_partial_prediction(mut s: Runtime, model: NlsModel, par: Vec<f64>, beta: Value) -> Value fails { Error, Jump } {
+priv fn nls_partial_prediction(mut s: Runtime, model: NlsModel, par: Vec<f64>, beta: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     if beta.kind==.Null { return nls_predict(mut s,model,par)? }
     let design=nls_rhs(mut s,model,par)?
     if design.dim.is_empty() { design.dim=[design.len(),1] }
     matrix_product("%*%",design,beta)?
 }
 
-priv fn nls_gradient(mut s: Runtime, model: NlsModel, par: Vec<f64>, beta: Value) -> Decomposition fails { Error, Jump } {
+priv fn nls_gradient(mut s: Runtime, model: NlsModel, par: Vec<f64>, beta: Value) -> Decomposition needs { MatrixWork } fails { Error, Jump } {
     let n = model.y.len()
     let p = par.len()
     let _ = matrix_count([n,p+beta.len()])?
@@ -105,13 +105,13 @@ priv fn nls_gradient(mut s: Runtime, model: NlsModel, par: Vec<f64>, beta: Value
     decompose(jacobian,1e-10)?
 }
 
-priv fn nls_increment(mut s: Runtime, model: NlsModel, par: Vec<f64>, residual: Value) -> Value fails { Error, Jump } {
+priv fn nls_increment(mut s: Runtime, model: NlsModel, par: Vec<f64>, residual: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let qr=nls_gradient(mut s,model,par,Value {})?
     if qr.rank != par.len() { fail Error { message: "singular gradient matrix at initial parameter estimates" } }
     model_field(project_response(qr,residual,false)?,"coefficients")?
 }
 
-priv fn opt_nls(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn opt_nls(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "nls.control" { return opt_nls_control(args,names)? }
     let call = opt_args(["formula","data","start","control","algorithm","trace","subset","weights","na.action","model","lower","upper","..."],args,names)?
     let formula = opt_require(call,"formula")?

@@ -367,7 +367,7 @@ priv fn subset_frame_rows(df: Value, keep: Vec<u64>, new_rn: Vec<str>) -> Value 
     out
 }
 
-priv fn apply_call_subset(mut s: Runtime, parent: u64, d_val: Value, call_v: Value) -> Value fails { Error, Jump } {
+priv fn apply_call_subset(mut s: Runtime, parent: u64, d_val: Value, call_v: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let sub_idx = name_index(call_v.names, "subset", false)
     if sub_idx == NA_INDEX || sub_idx >= call_v.items.len() { return d_val.clone() }
     let s_scope = data_mask(mut s, parent, d_val)?
@@ -408,7 +408,7 @@ priv fn align_frame_rows(step1: Value, frame_rn: Vec<str>) -> Value fails { Erro
     subset_frame_rows(step1, matched, frame_rn)?
 }
 
-priv fn expand_aligned_data(mut s: Runtime, parent: u64, call_v: Value, frame_rn: Vec<str>) -> Option<Value> fails { Error, Jump } {
+priv fn expand_aligned_data(mut s: Runtime, parent: u64, call_v: Value, frame_rn: Vec<str>) -> Option<Value> needs { MatrixWork } fails { Error, Jump } {
     if call_v.kind != .Language || call_v.items.len() < 2 { return .None }
     let data_idx = name_index(call_v.names, "data", false)
     if data_idx == NA_INDEX || data_idx >= call_v.items.len() { return .None }
@@ -420,7 +420,7 @@ priv fn expand_aligned_data(mut s: Runtime, parent: u64, call_v: Value, frame_rn
     .Some(aligned)
 }
 
-priv fn expand_frame(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn expand_frame(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.len() < 2 { fail Error { message: "missing variables" } }
     let frame = model_field(args[0],"model")?
     let frame_rn_all = frame_row_names(frame)

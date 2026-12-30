@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn multinom_register(mut s:Runtime,mut ns:PackageNamespace) fails { Error, Jump } {
+priv fn multinom_register(mut s:Runtime,mut ns:PackageNamespace) needs { MatrixWork } fails { Error, Jump } {
     store_local(mut s,ns.scope,"multinom",Value {kind:.Builtin,strings:[".nnet.multinom"]})?
     ns.symbols.push("multinom")
     for (key,source) in [
@@ -60,7 +60,7 @@ priv fn multinom_probs(x:Value,beta:Vec<f64>,labels:Vec<str>,binary:bool) -> Val
     out
 }
 
-priv fn multinom_predict(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn multinom_predict(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let slots=match_evaluated(["object","newdata","type"],args,names)?
     let .Some(j)=slots[0] else { fail Error {message:"missing multinom object"} }
     let fit=args[j]
@@ -125,7 +125,7 @@ priv fn multinom_optimize(x:Value,y:Value,w:Value,decay:f64,control:BfgsControl)
     b
 }
 
-priv fn multinom_builtin(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn multinom_builtin(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if args.is_empty() { fail Error {message:"missing multinom argument"} }
     if name is ".nnet.summary.multinom" | ".nnet.vcov.multinom" { return multinom_covariance(args[0],name==".nnet.summary.multinom")? }
     if name==".nnet.predict.multinom" { return multinom_predict(mut s,env,args,names)? }

@@ -31,7 +31,7 @@ priv fn is_package_builtin(name: str) -> bool {
         "package_dependencies" | "data" | ".Call" | ".External" | ".External2" | ".C" | ".Fortran" | ".Call.graphics" | ".External.graphics"
 }
 
-priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if is_package_version_dispatch(name,args) {
         if name is "as.character" | "format" { return package_version_text(args[0])? }
         let lhs = if args[0].classes.contains("numeric_version") { args[0].clone() } else { package_versions(args[0], "numeric_version")? }

@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn execute_body(mut s: Runtime, env: u64, id: u64, body: u64) -> Value fails { Error, Jump } {
+priv fn execute_body(mut s: Runtime, env: u64, id: u64, body: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if s.closures[id].plan is .Some(plan) { return execute_plan(mut s,env,plan)? }
     if s.jit_level > 0 {
         s.closures[id].calls += 1
@@ -52,7 +52,7 @@ priv fn vm_node(mut s: Runtime, vm: GnuVm, index: u64) -> u64 fails { Error } {
     id
 }
 
-priv fn vm_guard(mut s: Runtime, mut vm: GnuVm, inst: Instruction) fails { Error, Jump } {
+priv fn vm_guard(mut s: Runtime, mut vm: GnuVm, inst: Instruction) needs { MatrixWork } fails { Error, Jump } {
     if inst.a >= s.gnu_code[vm.code].constants.len() { fail bc_invalid() }
     let call = s.gnu_code[vm.code].constants[inst.a]
     if call.kind != .Language || call.items.is_empty() || call.items[0].kind != .Symbol { fail bc_invalid() }
@@ -67,7 +67,7 @@ priv fn vm_guard(mut s: Runtime, mut vm: GnuVm, inst: Instruction) fails { Error
     }
 }
 
-priv fn vm_step(mut s: Runtime, mut vm: GnuVm, inst: Instruction) -> Option<Value> fails { Error, Jump } {
+priv fn vm_step(mut s: Runtime, mut vm: GnuVm, inst: Instruction) -> Option<Value> needs { MatrixWork } fails { Error, Jump } {
     let op = inst.op
     if s.profile.active {
         if op >= s.profile.counts.len() { fail bc_invalid() }
@@ -151,7 +151,7 @@ priv fn vm_step(mut s: Runtime, mut vm: GnuVm, inst: Instruction) -> Option<Valu
     .None
 }
 
-priv fn vm_run_instruction(mut s: Runtime, mut vm: GnuVm, inst: Instruction) -> Option<Value> fails { Error, Jump } {
+priv fn vm_run_instruction(mut s: Runtime, mut vm: GnuVm, inst: Instruction) -> Option<Value> needs { MatrixWork } fails { Error, Jump } {
     vm_step(mut s,mut vm,inst) catch {
         Error { message,call } => {
             let location = call.clone()
@@ -166,7 +166,7 @@ priv fn vm_run_instruction(mut s: Runtime, mut vm: GnuVm, inst: Instruction) -> 
     }
 }
 
-priv fn execute_plan(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
+priv fn execute_plan(mut s: Runtime, env: u64, id: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if id >= s.plans.len() || s.plans[id].code.is_empty() { fail Error { message: "expired compiled expression" } }
     if s.depth >= 160 { fail Error { message: "evaluation nested too deeply" } }
     let mark = checkpoint(s)
@@ -207,7 +207,7 @@ priv fn execute_plan(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, 
 
 // Level three also compiles loops entered directly from the top level.
 // Nested loops are part of the surrounding plan, including their targets.
-priv fn eval_submission(mut s: Runtime, node: u64) -> Value fails { Error, Jump } {
+priv fn eval_submission(mut s: Runtime, node: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if s.frames[0].stepping || debugging_source(s) { return eval_statement(mut s,0,node)? }
     if s.jit_level == 3 && s.code[node].kind == .Call && !s.code[node].args.is_empty() {
         let head = s.code[s.code[node].args[0]]

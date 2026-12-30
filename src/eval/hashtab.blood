@@ -206,7 +206,7 @@ priv fn hashtab_type(s: Runtime, h: Value) -> str fails { Error } {
     s.hashtabs[id].variant.clone()
 }
 
-priv fn hashtab_map(mut s: Runtime, env: u64, h: Value, fun: Value) -> Value fails { Error, Jump } {
+priv fn hashtab_map(mut s: Runtime, env: u64, h: Value, fun: Value) -> Value needs { MatrixWork } fails { Error, Jump } {
     let id = hashtab_id(s, h)?
     if !(fun.kind is .Closure | .Builtin) { fail Error { message: "FUN must be a function" } }
     let snapshot = s.hashtabs[id].entries.clone()

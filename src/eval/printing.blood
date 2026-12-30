@@ -23,7 +23,7 @@ priv fn session_render(s: Runtime, x: Value) -> str {
 
 // Flush labels before dispatch. A callback can write to a sink, signal an
 // error, collect garbage, or mutate the environment whose attributes we visit.
-priv fn display_value(mut s: Runtime, env: u64, x: Value, path: str, options: PrintOptions, depth: u64) fails { Error, Jump } {
+priv fn display_value(mut s: Runtime, env: u64, x: Value, path: str, options: PrintOptions, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     display_value_args(mut s, env, x, path, options, depth, [], [])?
 }
 
@@ -36,7 +36,7 @@ priv fn factor_has_dup_levels(v: Value) -> bool {
     false
 }
 
-priv fn display_value_args(mut s: Runtime, env: u64, x: Value, path: str, options: PrintOptions, depth: u64, extra_args: Vec<Value>, extra_names: Vec<str>) fails { Error, Jump } {
+priv fn display_value_args(mut s: Runtime, env: u64, x: Value, path: str, options: PrintOptions, depth: u64, extra_args: Vec<Value>, extra_names: Vec<str>) needs { MatrixWork } fails { Error, Jump } {
     if depth > 160 { fail Error { message: "evaluation nested too deeply" } }
     let visible = s.visible
     defer { s.visible = visible }
@@ -113,7 +113,7 @@ priv fn display_value_args(mut s: Runtime, env: u64, x: Value, path: str, option
     }
 }
 
-priv fn install_print_method(mut s: Runtime, name: str) -> Value fails { Error, Jump } {
+priv fn install_print_method(mut s: Runtime, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let source = match name {
         "print.function" => "function(x,useSource=TRUE,...) print.default(x,useSource=useSource,...)"
         "print.noquote" => "function(x, quote = FALSE, right = FALSE, ...) { if (copy <- !is.null(cl <- attr(x, 'class'))) { isNQ <- cl == 'noquote'; if (missing(right)) right <- any('right' == names(cl[isNQ])); if (copy <- any(isNQ)) { ox <- x; cl <- cl[!isNQ]; attr(x, 'class') <- if (length(cl)) cl } }; print(x, quote = quote, right = right, ...); invisible(if (copy) ox else x) }"

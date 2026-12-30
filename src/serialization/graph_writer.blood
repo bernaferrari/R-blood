@@ -7,20 +7,20 @@ priv const STREAM_BINDING_ACTIVE: i64 = 134217728
 priv const STREAM_DEFAULT: i64 = 8192
 priv const STREAM_ABSENT: i64 = 4096
 
-priv fn stream_cell_header(mut s: Runtime, mut w: RWriter, flags: i64, metadata: Option<Value>, depth: u64) fails { Error, Jump } {
+priv fn stream_cell_header(mut s: Runtime, mut w: RWriter, flags: i64, metadata: Option<Value>, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     if metadata is .Some(attrs) {
         stream_int(mut w,flags+512)
         stream_pairs(mut s,mut w,attrs,false,depth+1)?
     } else { stream_int(mut w,flags) }
 }
 
-priv fn stream_promise(mut s: Runtime, mut w: RWriter, id: u64, depth: u64) fails { Error, Jump } {
+priv fn stream_promise(mut s: Runtime, mut w: RWriter, id: u64, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     if id >= s.promises.len() { fail stream_error() }
     let metadata = s.promises[id].wire_attrs.clone()
     stream_promise_attrs(mut s,mut w,id,depth,metadata)?
 }
 
-priv fn stream_promise_attrs(mut s: Runtime, mut w: RWriter, id: u64, depth: u64, metadata: Option<Value>) fails { Error, Jump } {
+priv fn stream_promise_attrs(mut s: Runtime, mut w: RWriter, id: u64, depth: u64, metadata: Option<Value>) needs { MatrixWork } fails { Error, Jump } {
     if depth > 100 || id >= s.promises.len() { fail stream_error() }
     // Inspect the promise directly. Calling lookup_symbol would force an
     // argument or invoke an active binding while saving its environment.
@@ -63,7 +63,7 @@ priv fn omitted_argument(s: Runtime, id: u64) -> i64 fails { Error } {
     STREAM_DEFAULT
 }
 
-priv fn stream_dots(mut s: Runtime, mut w: RWriter, dots: Vec<Actual>, depth: u64) fails { Error,Jump } {
+priv fn stream_dots(mut s: Runtime, mut w: RWriter, dots: Vec<Actual>, depth: u64) needs { MatrixWork } fails { Error,Jump } {
     if depth > 100 { fail stream_error() }
     if dots.is_empty() { stream_int(mut w,251); return }
     for arg in dots {
@@ -78,7 +78,7 @@ priv fn stream_dots(mut s: Runtime, mut w: RWriter, dots: Vec<Actual>, depth: u6
     stream_int(mut w,254)
 }
 
-priv fn stream_frame(mut s: Runtime, mut w: RWriter, frame: Frame, depth: u64) fails { Error,Jump } {
+priv fn stream_frame(mut s: Runtime, mut w: RWriter, frame: Frame, depth: u64) needs { MatrixWork } fails { Error,Jump } {
     if depth > 100 { fail stream_error() }
     for key in frame.locals.keys_view() {
         let .Some(binding) = frame.locals.get_view(key) else { fail stream_error() }
@@ -109,7 +109,7 @@ priv fn stream_frame(mut s: Runtime, mut w: RWriter, frame: Frame, depth: u64) f
     stream_int(mut w,254)
 }
 
-priv fn stream_environment(mut s: Runtime, mut w: RWriter, value: Value, depth: u64) fails { Error, Jump } {
+priv fn stream_environment(mut s: Runtime, mut w: RWriter, value: Value, depth: u64) needs { MatrixWork } fails { Error, Jump } {
     if depth > 100 { fail Error { message: "environment graph is too deeply nested" } }
     let id = value.id
     if id >= s.frames.len() { fail Error { message: "invalid environment reference" } }

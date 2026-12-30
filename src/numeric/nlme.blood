@@ -10,7 +10,7 @@ priv struct NlmeGroups {
     field: Value = Value {}
 }
 
-priv fn nlme_groups(mut s: Runtime,scope:u64,random:Value,n:u64) -> NlmeGroups fails { Error, Jump } {
+priv fn nlme_groups(mut s: Runtime,scope:u64,random:Value,n:u64) -> NlmeGroups needs { MatrixWork } fails { Error, Jump } {
     if random.kind!=.Language || random.items.len()!=2 || random.items[0].text(0)!="~" {
         fail Error {message:"expected random = ~ 1 | group"}
     }
@@ -155,7 +155,7 @@ priv fn nlme_table(x:Value,groups:NlmeGroups,beta:Value,cov:Value,adjust:f64) ->
     table
 }
 
-priv fn nlme_fit(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+priv fn nlme_fit(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mixed=name==".nlme.lme"
     let formals:Vec<str> = if mixed {
         ["fixed","data","random","correlation","weights","subset","method","na.action","control","contrasts","keep.data"]
@@ -268,7 +268,7 @@ priv fn nlme_fit(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) 
 }
 
 
-priv fn nlme_register(mut s: Runtime,mut ns: PackageNamespace) fails { Error, Jump } {
+priv fn nlme_register(mut s: Runtime,mut ns: PackageNamespace) needs { MatrixWork } fails { Error, Jump } {
     for key in ["gls","lme"] {
         store_local(mut s,ns.scope,key,Value {kind:.Builtin,strings:[".nlme.$key"]})?
         ns.symbols.push(key.clone())

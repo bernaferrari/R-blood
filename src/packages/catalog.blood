@@ -40,7 +40,7 @@ priv fn package_catalog(s: Runtime, paths: Vec<str>) -> Value fails { Error } {
     package_table([pkgs,libs,titles],["Package","LibPath","Title"],"libraryIQR")?
 }
 
-priv fn package_data(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn package_data(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let pkg = io_string(args,names,"package",std.u64.MAX,"datasets")
     let target = if argument(names,"envir",std.u64.MAX) is .Some(i) { args[i].clone() } else { Value { kind: .Environment } }
     if target.kind != .Environment { fail Error { message: "invalid 'envir' argument" } }

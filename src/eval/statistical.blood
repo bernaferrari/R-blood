@@ -11,7 +11,7 @@ priv fn statistical_input(s: Runtime,env: u64,name: str,x: Value) -> str {
     dput_text(x).replace("\n"," ")
 }
 
-priv fn statistical_test(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn statistical_test(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     if name == "chisq.test" {
         let matched = match_evaluated(["x","y","correct","p","rescale.p","simulate.p.value","B"],args,names)?
         if matched[5] is .Some(sim) && condition_true(args[sim])? {

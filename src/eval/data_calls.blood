@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn masked_actual(mut s: Runtime, scope: u64, a: Actual) -> Value fails { Error, Jump } {
+priv fn masked_actual(mut s: Runtime, scope: u64, a: Actual) -> Value needs { MatrixWork } fails { Error, Jump } {
     let p = s.promises[a.promise].clone()
     if direct_promise_value(p) is .Some(handle) { return heap_value(s.heap,handle)? }
     if p.node >= s.code.len() { fail stale_sexp() }
@@ -8,7 +8,7 @@ priv fn masked_actual(mut s: Runtime, scope: u64, a: Actual) -> Value fails { Er
     eval(mut s,scope,p.node)?
 }
 
-priv fn data_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+priv fn data_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value needs { MatrixWork } fails { Error, Jump } {
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let actuals = collect_actuals(mut s,env,call)?
@@ -69,7 +69,7 @@ priv fn data_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str)
     subset("[",[x,rows,cols,drop],["","","","drop"])?
 }
 
-priv fn warn_ignored_dots(mut s: Runtime, env: u64, keys: Vec<str>) fails { Error, Jump } {
+priv fn warn_ignored_dots(mut s: Runtime, env: u64, keys: Vec<str>) needs { MatrixWork } fails { Error, Jump } {
     if keys.is_empty() { return }
     let labels:Vec<str> = []
     for key in keys { if !key.is_empty() { labels.push("‘$key’") } }

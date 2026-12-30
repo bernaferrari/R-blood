@@ -263,6 +263,34 @@ observations. Bindings, files and the random stream persist. Use `write_file`
 and `read_file` to exchange bytes. A parse failure runs no expressions. An
 evaluation error leaves changes from earlier expressions in the session.
 
+## Multicore matrices
+
+The CLI automatically uses Blood's task pool for large dense real matrix
+products and trailing updates in ordinary LU solves and unpivoted Cholesky
+factorizations. The pool works on independent output columns. Pivot
+selection and the R evaluator stay on the calling thread. Every task joins
+before the next pivot or R expression. This preserves the reduction order
+within each result, including the choice of `matprod` mode.
+
+Set `RBLOOD_THREADS=1` to force serial execution. Leave it unset to use
+the pool's automatic width. This switch only selects serial or automatic
+execution. It does not configure a numeric pool size. Interactive debugger
+replays use the serial path.
+
+```sh
+./rblood -e 'set.seed(42); x <- matrix(runif(384^2),384); sum(crossprod(x))'
+RBLOOD_THREADS=1 ./rblood -e 'set.seed(42); x <- matrix(runif(384^2),384); sum(crossprod(x))'
+```
+
+The embedding API keeps `session.run(source)` serial. An application can
+opt in at its entry point with the same session and return type.
+
+```blood
+provide { std.tasks.PoolTasks } {
+    let result = session.run_parallel(source)?
+}
+```
+
 ## Working with SEXP handles
 
 Use `Session.run_sexp`, `parse_sexp` or `unserialize_sexp` when the host

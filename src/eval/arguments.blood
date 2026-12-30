@@ -75,7 +75,7 @@ priv fn is_missing_argument(s: Runtime, env: u64, key: str) -> bool fails { Erro
     binding_missing(s,binding)
 }
 
-priv fn eval_variable(mut s: Runtime, env: u64, key: str, miss_ok: bool, dots_only: bool) -> Value fails { Error, Jump } {
+priv fn eval_variable(mut s: Runtime, env: u64, key: str, miss_ok: bool, dots_only: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     if key == "..." { fail Error { message: "'...' used in an incorrect context" } }
     if dots_number(key) is .Some(k) {
         if dots_scope(s,env) is .Some(scope) {

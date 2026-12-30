@@ -16,7 +16,7 @@ priv fn package_attached(s: Runtime) -> Vec<str> {
     result
 }
 
-priv fn package_attach(mut s: Runtime, ns: PackageNamespace, position: u64) -> Value fails { Error, Jump } {
+priv fn package_attach(mut s: Runtime, ns: PackageNamespace, position: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     let label = "package:${ns.name}"
     for id in s.search {
         if s.frames[id].label == label { return Value { kind: .Environment,id } }
@@ -75,7 +75,7 @@ priv fn package_users(s: Runtime, pkg: str) -> Vec<str> {
     users
 }
 
-priv fn package_unload(mut s: Runtime, pkg: str) fails { Error, Jump } {
+priv fn package_unload(mut s: Runtime, pkg: str) needs { MatrixWork } fails { Error, Jump } {
     if pkg == "base" { fail Error { message: "the base namespace cannot be unloaded" } }
     let .Some(ns) = s.packages.loaded.lookup(pkg) else { return }
     if s.packages.loading.contains(pkg) || s.packages.attaching.contains(pkg) {
@@ -111,7 +111,7 @@ priv fn package_unload(mut s: Runtime, pkg: str) fails { Error, Jump } {
     withdraw_namespace(mut s,pkg)
 }
 
-priv fn package_attach_call(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn package_attach_call(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value needs { MatrixWork } fails { Error, Jump } {
     let paths = package_paths(s,args,names,if name == "requireNamespace" { std.u64.MAX } else { 2 })
     let .Some(j) = argument(names,"package",0) else {
         if name == "library" { return package_catalog(s,paths)? }

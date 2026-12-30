@@ -38,7 +38,7 @@ priv fn vm_call_symbol(s: Runtime, vm: GnuVm, index: u64) -> str fails { Error }
     entry.strings[0].clone()
 }
 
-priv fn vm_function(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) -> Value fails { Error, Jump } {
+priv fn vm_function(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if op == 28 { return take_operand(s.heap,mut vm.stack)? }
     let name = vm_call_symbol(s,vm,index)?
     if op == 27 { require_internal(name)? }
@@ -68,7 +68,7 @@ priv fn vm_function(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) -> Value
     lookup_symbol(mut s,env,name,true)?
 }
 
-priv fn vm_begin_call(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) fails { Error, Jump } {
+priv fn vm_begin_call(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) needs { MatrixWork } fails { Error, Jump } {
     let fun = vm_function(mut s,mut vm,op,index)?
     let policy: VmPolicy = if fun.kind == .Closure {
         if fun.id >= s.closures.len() { fail bc_invalid() }
@@ -91,7 +91,7 @@ priv fn vm_push_argument(mut s: Runtime, mut frame: VmCall, move value: Value) f
     }
 }
 
-priv fn vm_make_promise(mut s: Runtime, vm: GnuVm, mut frame: VmCall, index: u64) fails { Error, Jump } {
+priv fn vm_make_promise(mut s: Runtime, vm: GnuVm, mut frame: VmCall, index: u64) needs { MatrixWork } fails { Error, Jump } {
     let entry = vm_pool(s,vm,index)?
     let promise = Promise { env: vm.env,absent: entry.kind == .Missing }
     if entry.kind == .Expression && entry.bytecode is .Some(code) {
@@ -124,7 +124,7 @@ priv fn vm_missing_node(mut s: Runtime, vm: GnuVm) -> u64 {
     node
 }
 
-priv fn vm_forward_dots(mut s: Runtime, env: u64, mut frame: VmCall) fails { Error, Jump } {
+priv fn vm_forward_dots(mut s: Runtime, env: u64, mut frame: VmCall) needs { MatrixWork } fails { Error, Jump } {
     let owner = dots_frame(s,env)?
     let dots = s.frames[owner].dots.clone()
     for item in dots {
@@ -138,7 +138,7 @@ priv fn vm_forward_dots(mut s: Runtime, env: u64, mut frame: VmCall) fails { Err
     }
 }
 
-priv fn vm_argument(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) fails { Error, Jump } {
+priv fn vm_argument(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) needs { MatrixWork } fails { Error, Jump } {
     let .Ok(frame) = try vm.calls.pop() else { fail bc_invalid() }
     if op == 33 {
         if vm.stack.len() <= frame.base { fail bc_invalid() }
@@ -218,7 +218,7 @@ priv fn vm_accessor_arguments(mut s: Runtime, vm: GnuVm, mut frame: VmCall,
 
 // A special accessor can dispatch without forcing the subscripts. Only
 // the default path evaluates them. Never re-evaluate the receiver or RHS.
-priv fn vm_special_accessor(mut s: Runtime, vm: GnuVm, node: u64, key: str, setter: bool) -> Value fails { Error, Jump } {
+priv fn vm_special_accessor(mut s: Runtime, vm: GnuVm, node: u64, key: str, setter: bool) -> Value needs { MatrixWork } fails { Error, Jump } {
     let n = vm.stack.len()
     let lhs = vm.stack.read(s.heap,n-2)?
     let rhs: Option<Value> = if setter { .Some(vm.stack.read(s.heap,n-1)?) } else { .None }
@@ -246,7 +246,7 @@ priv fn vm_special_accessor(mut s: Runtime, vm: GnuVm, node: u64, key: str, sett
 }
 
 priv fn vm_finish_call(mut s: Runtime, vm: GnuVm, move frame: VmCall,
-        op: u64, index: u64, vexpr: u64) -> Value fails { Error, Jump } {
+        op: u64, index: u64, vexpr: u64) -> Value needs { MatrixWork } fails { Error, Jump } {
     if frame.dispatch != 0 || frame.base != vm.stack.len() { fail bc_invalid() }
     let mark = frame.mark ?? checkpoint(s)
     defer release_call(mut s,mark)
@@ -314,7 +314,7 @@ priv fn vm_make_closure(mut s: Runtime, vm: GnuVm, index: u64) -> Value fails { 
     fun
 }
 
-priv fn vm_call_op(mut s: Runtime, mut vm: GnuVm, op: u64, a: u64, b: u64) fails { Error, Jump } {
+priv fn vm_call_op(mut s: Runtime, mut vm: GnuVm, op: u64, a: u64, b: u64) needs { MatrixWork } fails { Error, Jump } {
     match op {
         23 | 24 | 25 | 26 | 27 | 28 => vm_begin_call(mut s,mut vm,op,a)?
         29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 => vm_argument(mut s,mut vm,op,a)?

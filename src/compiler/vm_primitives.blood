@@ -41,7 +41,7 @@ priv fn vm_primitive_name(op: u64, b: u64) -> str fails { Error } {
     }
 }
 
-priv fn vm_primitive(mut s: Runtime, mut vm: GnuVm, inst: Instruction) fails { Error, Jump } {
+priv fn vm_primitive(mut s: Runtime, mut vm: GnuVm, inst: Instruction) needs { MatrixWork } fails { Error, Jump } {
     let name = vm_primitive_name(inst.op,inst.b)?
     let argc: u64 = match inst.op {
         42 | 43 | 49 | 50 | 59 | 116 | 118 | 121 | 122 => 1

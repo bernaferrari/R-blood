@@ -36,7 +36,7 @@ priv fn step_rhs(terms:Terms,groups:Vec<Vec<u64>>) -> Value fails { Error } {
     rhs
 }
 
-priv fn step_linear(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error,Jump } {
+priv fn step_linear(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value needs { MatrixWork } fails { Error,Jump } {
     let slots=match_evaluated(["object","scope","scale","direction","trace","keep","steps","k"],args,names)?
     let .Some(idx)=slots[0] else { fail Error {message:"missing model"} }
     let fit=args[idx].clone()
