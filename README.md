@@ -1,4 +1,4 @@
-<h1 align="center"><img src="assets/brand/header.svg" alt="R in Blood — a wireframe of R’s volcano dataset" width="100%"></h1>
+<h1 align="center"><img src="assets/brand/header.svg" alt="R in Blood — ribbon rendering of human hemoglobin" width="100%"></h1>
 
 An independent R interpreter written in [Blood](https://github.com/anomalyco/blood).
 Run R scripts, fit models and draw plots with the `rblood` CLI. The parser,
@@ -109,3 +109,6 @@ This project began as the Blood port of [R-rust](https://github.com/bernaferrari
 It builds and runs independently. The [GNU R sources](https://github.com/wch/r-source)
 provide reference behavior, test inputs and datasets. See the [license](LICENSE)
 and [data sources](assets/recommended/SOURCES.md).
+
+The banner shows human deoxyhemoglobin, drawn from the coordinates of
+[Fermi et al., PDB 2HHB](https://www.rcsb.org/structure/2HHB).
