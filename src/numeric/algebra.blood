@@ -27,7 +27,9 @@ priv fn matrix_algebra(name:str,a:Value,args:Vec<Value>,names:Vec<str>,triangula
     if !a.is_numeric() || rows == 0 || cols == 0 { fail Error { message: "non-empty numeric matrix required" } }
     if !triangular && rows != cols { fail Error { message: "'a' must be a square matrix" } }
     let a_has_missing = false
-    for j in 0..a.len() {
+    // Retain the detailed diagnostics for exceptional inputs.
+    let checked=if a.len()>=256 && dense_product_input(a) { a.len() } else { 0u64 }
+    for j in checked..a.len() {
         if a.is_na(j) || a.nums[j].is_nan() {
             if name == "solve" || name == "det" { a_has_missing = true }
             else { fail Error { message: "infinite or missing values in matrix" } }

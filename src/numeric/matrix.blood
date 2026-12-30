@@ -83,14 +83,17 @@ priv fn math_matrix(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         "drop" => drop_axes(x)
         "t" => transpose_matrix(x)?
         "row" | "col" | "rowSums" | "rowMeans" | "colSums" | "colMeans" => matrix_axis(name, x, args, names)?
-        _ => {
-            if args.len() < 2 || args[1].kind == .Null {
-                if name == "%*%" { fail Error { message: "matrix multiplication requires two arguments" } }
-                return matrix_product(name, x, x)?
-            }
-            matrix_product(name, x, args[1])?
-        }
+        _ => product_arguments(name,args,false)?
     }
+}
+
+priv fn product_arguments(name:str,args:Vec<Value>,blas:bool) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message:"missing matrix argument" } }
+    if args.len()<2 || args[1].kind==.Null {
+        if name=="%*%" { fail Error { message:"matrix multiplication requires two arguments" } }
+        return matrix_product_mode(name,args[0],args[0],blas)?
+    }
+    matrix_product_mode(name,args[0],args[1],blas)?
 }
 
 priv fn construct_matrix(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
@@ -326,6 +329,10 @@ priv fn matrix_axis(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> V
 // The strides represent transpose views, so crossprod and tcrossprod don't
 // allocate intermediate matrices.
 priv fn matrix_product(name: str, x: Value, y: Value) -> Value fails { Error } {
+    matrix_product_mode(name,x,y,false)?
+}
+
+priv fn matrix_product_mode(name:str,x:Value,y:Value,blas:bool) -> Value fails { Error } {
     let is_cx = x.kind == .Complex || y.kind == .Complex
     if x.classes.contains("factor") || y.classes.contains("factor") ||
         (!x.is_numeric() && x.kind != .Complex) || (!y.is_numeric() && y.kind != .Complex) {
@@ -374,7 +381,7 @@ priv fn matrix_product(name: str, x: Value, y: Value) -> Value fails { Error } {
     }
     if rows>=8 && cols>=4 && inner>=8 && inner<=65536 &&
         dense_product_input(x) && dense_product_input(y) {
-        let nums=dense_product(x.nums,y.nums,rows,inner,cols,trans_x,trans_y)
+        let nums=dense_product(x.nums,y.nums,rows,inner,cols,trans_x,trans_y,blas)
         let out=Value { kind:.Double, dim:[rows,cols], nums:move nums }
         matrix_product_names(mut out,x,y,trans_x,trans_y)
         return out

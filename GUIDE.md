@@ -195,9 +195,15 @@ tab-separated alias and page pairs from `help/AnIndex`.
   construction live in `src/eval/`. Fitting and prediction share predictor
   transformations, interaction ordering and training factor levels.
   Dense real `solve()` reuses one pivoted LU factorization for the condition
-  estimate and every right-hand side. LU and Cholesky update columns in
-  four-pivot blocks. Real matrix products process eight output rows together
-  and retain compensated summation in the original order. Bounded integer
+  estimate and every right-hand side. LU and Cholesky group four-pivot updates
+  into panels of 32 for matrices of order 96 or larger. Each trailing
+  update handles eight rows and four columns together.
+  Real matrix products use compensated summation by default. For dense
+  finite products, `options(matprod="blas")` selects a pure Blood SIMD
+  kernel with fused multiply-add. This trades compensation for throughput
+  and can lose accuracy when large terms cancel. Use `options(matprod="default")`
+  to restore compensation. The `internal` and `default.simd` settings
+  also retain compensation. Bounded integer
   products can skip the correction when all partial sums are exact. Missing
   and non-finite inputs follow the scalar product path.
   For symmetric matrices of order 64 or more, `eigen(only.values=TRUE)`

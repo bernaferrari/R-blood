@@ -185,14 +185,14 @@ priv fn dtrsv_simple(upper: bool, trans: bool, unit: bool, n: u64, a: Vec<f64>, 
                 if x[j] == 0.0 { continue }
                 if !unit { x[j] /= a[j + j * n] }
                 let tmp = x[j]
-                for i in 0..j { x[i] -= tmp * a[i + j * n] }
+                update_rhs(mut x[..],a,j*n,0,j,tmp)
             }
         } else {
             for j in 0..n {
                 if x[j] == 0.0 { continue }
                 if !unit { x[j] /= a[j + j * n] }
                 let tmp = x[j]
-                for i in (j + 1)..n { x[i] -= tmp * a[i + j * n] }
+                update_rhs(mut x[..],a,j*n,j+1,n,tmp)
             }
         }
     } else if upper {

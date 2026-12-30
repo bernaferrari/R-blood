@@ -30,9 +30,13 @@ priv fn subtract_panel(mut a:[f64], n:u64, src:u64, dst:u64, count:u64,
 // multipliers, so the same LU can serve the condition estimator and all RHS.
 priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> {
     let pivots:Vec<u64> = Vec.with_capacity(n)
+    let panel=if n>=96 { 32u64 } else { n }
+    let packed=Vec.filled<f64>(panel*8,0.0)
     let start=0u64
     while start<n {
         let end=std.num.min(start+4,n)
+        let block=start-start%panel
+        let limit=std.num.min(block+panel,n)
         for k in start..end {
             let col=k*n
             let pivot=k
@@ -53,7 +57,7 @@ priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> {
         }
         // Solve the four unit-lower equations above each trailing column
         // before using those values to update the rest of the column.
-        for j in end..n {
+        for j in end..limit {
             let base=j*n
             for k in start..end {
                 let scale=a[base+k]
@@ -64,6 +68,9 @@ priv fn dense_lu(mut a:Vec<f64>, n:u64) -> Vec<u64> {
             let y=a[base+start+2]
             let z=a[base+start+3]
             subtract_panel(mut a[..],n,start*n+end,base+end,n-end,w,x,y,z)
+        }
+        if end==limit && limit<n {
+            update_trailing(mut a[..],n,block,limit,false,mut packed[..])
         }
         start=end
     }
@@ -77,9 +84,13 @@ priv fn dense_chol(a:Vec<f64>,n:u64) -> Vec<f64> fails { Error } {
     for j in 0..n {
         for i in j..n { l[i+j*n]=a[j+i*n] }
     }
+    let panel=if n>=96 { 32u64 } else { n }
+    let packed=Vec.filled<f64>(panel*8,0.0)
     let start=0u64
     while start<n {
         let end=std.num.min(start+4,n)
+        let block=start-start%panel
+        let limit=std.num.min(block+panel,n)
         for k in start..end {
             let col=k*n
             let d=l[col+k]
@@ -92,13 +103,16 @@ priv fn dense_chol(a:Vec<f64>,n:u64) -> Vec<f64> fails { Error } {
                 for i in j..n { l[i+j*n]-=l[col+i]*scale }
             }
         }
-        for j in end..n {
+        for j in end..limit {
             let src=start*n+j
             let w=l[src]
             let x=l[src+n]
             let y=l[src+2*n]
             let z=l[src+3*n]
             subtract_panel(mut l[..],n,src,j*n+j,n-j,w,x,y,z)
+        }
+        if end==limit && limit<n {
+            update_trailing(mut l[..],n,block,limit,true,mut packed[..])
         }
         start=end
     }
@@ -147,5 +161,87 @@ priv fn solve_column(lu:[f64],pivots:[u64],mut rhs:[f64]) {
         let v=rhs[k]/lu[col+k]
         rhs[k]=v
         update_rhs(mut rhs,lu,col,0,k,v)
+    }
+}
+
+// Solve for the top of the trailing LU columns, then subtract the panel
+// product. For Cholesky the right factor is already in the transposed panel.
+priv fn update_trailing(mut a:[f64],n:u64,base:u64,end:u64,chol:bool,mut packed:[f64]) {
+    let depth=end-base
+    if !chol {
+        for j in end..n {
+            let col=j*n
+            for k in base..end {
+                let scale=a[col+k]
+                for r in (k+1)..end { a[col+r]-=a[k*n+r]*scale }
+            }
+        }
+    }
+    let row=end
+    while row<n {
+        let height=std.num.min(8u64,n-row)
+        for k in 0..depth {
+            for r in 0..height { packed[k*8+r]=a[(base+k)*n+row+r] }
+        }
+        // Values above the diagonal are scratch until the final transpose.
+        let stop=if chol { row+height } else { n }
+        let j=end
+        if height==8 {
+            while j+4<=stop {
+                let src=if chol { base*n+j } else { j*n+base }
+                let step=if chol { n } else { 1u64 }
+                let stride=if chol { 1u64 } else { n }
+                let d0=j*n+row
+                let v00=std.simd.f64x4.load_slice(a,d0)
+                let v04=std.simd.f64x4.load_slice(a,d0+4)
+                let d1=(j+1)*n+row
+                let v10=std.simd.f64x4.load_slice(a,d1)
+                let v14=std.simd.f64x4.load_slice(a,d1+4)
+                let d2=(j+2)*n+row
+                let v20=std.simd.f64x4.load_slice(a,d2)
+                let v24=std.simd.f64x4.load_slice(a,d2+4)
+                let d3=(j+3)*n+row
+                let v30=std.simd.f64x4.load_slice(a,d3)
+                let v34=std.simd.f64x4.load_slice(a,d3+4)
+                for k in 0..depth {
+                    let x=std.simd.f64x4.load_slice(packed,k*8)
+                    let y=std.simd.f64x4.load_slice(packed,k*8+4)
+                    let b=src+k*step
+                    let w0=std.simd.f64x4.splat(a[b])
+                    v00=v00-x*w0
+                    v04=v04-y*w0
+                    let w1=std.simd.f64x4.splat(a[b+stride])
+                    v10=v10-x*w1
+                    v14=v14-y*w1
+                    let w2=std.simd.f64x4.splat(a[b+2*stride])
+                    v20=v20-x*w2
+                    v24=v24-y*w2
+                    let w3=std.simd.f64x4.splat(a[b+3*stride])
+                    v30=v30-x*w3
+                    v34=v34-y*w3
+                }
+                std.simd.f64x4.store_slice(v00,mut a,d0)
+                std.simd.f64x4.store_slice(v04,mut a,d0+4)
+                std.simd.f64x4.store_slice(v10,mut a,d1)
+                std.simd.f64x4.store_slice(v14,mut a,d1+4)
+                std.simd.f64x4.store_slice(v20,mut a,d2)
+                std.simd.f64x4.store_slice(v24,mut a,d2+4)
+                std.simd.f64x4.store_slice(v30,mut a,d3)
+                std.simd.f64x4.store_slice(v34,mut a,d3+4)
+                j+=4
+            }
+        }
+        for col in j..stop {
+            let dst=col*n+row
+            for r in 0..height {
+                let value=a[dst+r]
+                for k in 0..depth {
+                    let index=if chol { (base+k)*n+col } else { col*n+base+k }
+                    value-=packed[k*8+r]*a[index]
+                }
+                a[dst+r]=value
+            }
+        }
+        row+=height
     }
 }

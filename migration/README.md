@@ -3,7 +3,7 @@
 ## Current validation
 
 Blood 0.0.25 passed `blood check --all-errors` and built the CLI,
-upstream driver and verifier in release mode. All 802 tests ran and passed. Lint reported 123 warnings
+upstream driver and verifier in release mode. All 804 tests ran and passed. Lint reported 123 warnings
 and no errors. Of those warnings, 101 concern public APIs without CLI
 callers, 15 concern cloning in loops and seven concern error handling.
 The interactive debugger stopped, accepted a local assignment, stepped and

@@ -2050,6 +2050,10 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     }
                 }
             }
+            if name is "%*%" | "crossprod" | "tcrossprod" {
+                let blas=s.options.get_view("matprod") is .Some(mode) && mode.text(0)=="blas"
+                return product_arguments(name,args,blas)?
+            }
             let res = numeric(name, args, names)?
             if name is "gaussian" | "binomial" | "quasibinomial" | "poisson" | "quasipoisson" | "Gamma" &&
                 res is .Some(fam) && fam.classes.contains("family") {

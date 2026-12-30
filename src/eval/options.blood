@@ -4,6 +4,7 @@ priv fn option_defaults() -> Map<str, Value> {
     let options: Map<str, Value> = Map.new()
     options.insert("useFancyQuotes",logical(true))
     options.insert("verbose",logical(false))
+    options.insert("matprod",string("default"))
     options.insert("width", integer(80))
     options.insert("digits", integer(7))
     options.insert("scipen", integer(0))
@@ -51,6 +52,13 @@ priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         result.names.push(key.clone())
         result.items.push(s.options.lookup(key) ?? Value {})
         if write {
+            if key=="matprod" {
+                if args[i].kind==.Null { fail Error { message:"option 'matprod' cannot be deleted" } }
+                if args[i].kind!=.Character || args[i].len()==0 || args[i].is_na(0) ||
+                    !(args[i].text(0) is "default" | "internal" | "blas" | "default.simd") {
+                    fail Error { message:"invalid value for 'matprod'" }
+                }
+            }
             if key=="scipen" && args[i].kind==.Null { fail Error { message:"invalid 'scipen' parameter" } }
             if args[i].kind is .Null { let _ = s.options.remove(key); continue }
             let value = args[i].clone()

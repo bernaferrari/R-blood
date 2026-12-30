@@ -25,3 +25,15 @@ test "integer and symmetric products agree with independent scalar dot products"
     let s=Session.new()
     let _=s.run("x<-matrix(1:221,17,13);a<-crossprod(x);b<-tcrossprod(x);stopifnot(identical(a,t(a)),identical(b,t(b)),a[1,13]==sum(x[,1]*x[,13]),b[17,2]==sum(x[17,]*x[2,]))")?
 }
+
+test "blocked updates handle pivot exchanges, partial blocks and unused Cholesky entries" {
+    let s=Session.new()
+    let _=s.run("set.seed(71);for(n in c(95,96,97,103,128,133)) { x<-matrix(rnorm(n*n),n);b<-matrix(runif(n*3),n);v<-solve(x,b);stopifnot(max(abs(x%*%v-b))<1e-9);a<-crossprod(x)+diag(n);y<-a;y[n,1]<-9000;u<-chol(y);stopifnot(max(abs(crossprod(u)-a))<1e-10,u[n,1]==0) }")?
+    assert (try s.run("chol(diag(c(rep(1,98),-1)))")).is_err()
+}
+
+test "matprod selects native fused tiles without changing compensated defaults" {
+    let s=Session.new()
+    let _=s.run("set.seed(81);x<-matrix(runif(17*23),17);y<-matrix(runif(23*11),23);a<-x%*%y;old<-options(matprod='blas');stopifnot(max(abs(a-x%*%y))<1e-13,max(abs(a-crossprod(t(x),y)))<1e-13,max(abs(a-tcrossprod(x,t(y))))<1e-13);x[4,1]<-NA_real_;stopifnot(all(is.na((x%*%y)[4,])));options(old);stopifnot(getOption('matprod')=='default')")?
+    assert (try s.run("options(matprod='bad')")).is_err()
+}
