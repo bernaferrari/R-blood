@@ -1,0 +1,317 @@
+namespace rblood
+
+// Months are not durations. Anchor every calendar step at the original day
+// so March 31 remains March 31 even if February rolled into March.
+@derive(Copy)
+priv struct CalStep {
+    seconds: f64 = 0.0
+    months: i64 = 0
+    local: bool = false
+}
+
+priv fn cal_step_unit(unit: str, n: f64) -> CalStep fails { Error } {
+    if !n.is_finite() || n.abs() > 1.0e9 { fail Error { message: "invalid 'by' argument" } }
+    let months: i64 = match unit {
+        "month" | "months" => 1
+        "quarter" | "quarters" => 3
+        "year" | "years" => 12
+        _ => 0
+    }
+    if months != 0 { return CalStep { months: months * n.to_i64(), local: true } }
+    CalStep { seconds: n * cal_unit_seconds(unit)?, local: unit is "DSTday" | "DSTdays" }
+}
+
+priv fn cal_match_unit(raw: str, date: bool) -> str fails { Error } {
+    if raw.is_empty() { fail Error { message: "invalid string for 'by'" } }
+    let singulars: Vec<str> = if date {
+        ["day", "week", "month", "quarter", "year"]
+    } else {
+        ["sec", "min", "hour", "day", "week", "month", "year", "DSTday", "quarter"]
+    }
+    let plurals: Vec<str> = if date {
+        ["days", "weeks", "months", "quarters", "years"]
+    } else {
+        ["secs", "mins", "hours", "days", "weeks", "months", "years", "DSTdays", "quarters"]
+    }
+    for i in 0..plurals.len() {
+        if raw == plurals[i] || raw == singulars[i] { return plurals[i].clone() }
+    }
+    let matched = ""
+    let count: u64 = 0
+    for p in plurals {
+        if p.starts_with(raw) {
+            matched = p.clone()
+            count += 1
+        }
+    }
+    if count == 1 { return matched }
+    fail Error { message: "invalid string for 'by'" }
+}
+
+priv fn cal_step(by: Value, date: bool) -> CalStep fails { Error } {
+    if by.kind == .Character {
+        let text = by.text(0).trim()
+        let fields = text.split(" ")
+        if fields.is_empty() || fields.len() > 2 { fail Error { message: "invalid 'by' string" } }
+        let unit = cal_match_unit(fields[fields.len()-1], date)?
+        if fields.len() == 1 { return cal_step_unit(unit, 1.0)? }
+        return cal_step_unit(unit, std.num.parse_f64(fields[0]) ?? std.f64.NAN)?
+    }
+    if by.classes.contains("difftime") {
+        return CalStep { seconds: cal_duration_value(by,"secs")?.nums.get_cloned(0) ?? 0.0 }
+    }
+    CalStep { seconds: cal_component(by,0) * (if date { 86400.0 } else { 1.0 }) }
+}
+
+priv fn cal_advance(start: f64, step: CalStep, mult: i64, zone: str) -> f64 {
+    if !step.local { return start + step.seconds*mult.to_f64() }
+    let local = start + cal_zone(zone,start).offset.to_f64()
+    if step.months == 0 { return cal_local_to_utc(local + step.seconds*mult.to_f64(),zone) }
+    let day = (local / 86400.0).floor().to_i64()
+    let civil = civil_day(day)
+    let month = civil.month - 1 + mult*step.months
+    let new_day = days_from_ymd(civil.year + cal_div(month,12),cal_mod(month,12)+1,civil.day)
+    cal_local_to_utc(local + (new_day-day).to_f64()*86400.0,zone)
+}
+
+priv fn cal_seq(v: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let slots = match_evaluated(["from", "to", "by", "length.out", "along.with"], args, names)?
+    let from_idx = slots[0]
+    let to_idx = slots[1]
+    let by_idx = slots[2]
+    let count_idx = slots[3]
+    if count_idx.is_none() {
+        for i in 0..names.len() {
+            if names[i] == "length" && i < args.len() { count_idx = .Some(i); break }
+        }
+    }
+    let along_idx = slots[4]
+    if count_idx.is_none() && along_idx.is_some() { count_idx = along_idx }
+    let has_from = from_idx is .Some(i) && !(args[i].kind is .Null | .Missing)
+    let has_to = to_idx is .Some(i) && !(args[i].kind is .Null | .Missing)
+    let has_by = by_idx is .Some(i) && !(args[i].kind is .Null | .Missing)
+    let has_count = count_idx is .Some(i) && !(args[i].kind is .Null | .Missing)
+    let src_val = if from_idx is .Some(i) && has_from { args[i] }
+        else if to_idx is .Some(i) && has_to { args[i] }
+        else { v }
+    let x = cal_atomic(src_val)
+    let date = x.classes.contains("Date")
+    let zone = cal_attr(x, "tzone", "UTC")
+    let scale = if date { 86400.0 } else { 1.0 }
+    let out = cal_template(x)
+    let specified: u64 = (if has_from { 1 } else { 0 }) + (if has_to { 1 } else { 0 }) +
+        (if has_by { 1 } else { 0 }) + (if has_count { 1 } else { 0 })
+    if !date {
+        if specified != 3 {
+            fail Error { message: "exactly three of 'to', 'from', 'by' and 'length.out' / 'along.with' must be specified" }
+        }
+    } else {
+        if specified == 4 {
+            fail Error { message: "given 'by', exactly two of 'to', 'from' and 'length.out' / 'along.with' must be specified" }
+        }
+        if specified < 2 {
+            fail Error { message: "exactly two of 'to', 'by' and 'length.out' must be specified" }
+        }
+        if !has_count && !(has_from && has_to) {
+            fail Error { message: "exactly two of 'to', 'by' and 'length.out' must be specified" }
+        }
+    }
+    if has_from {
+        let fi = from_idx ?? 0
+        if !(args[fi].classes.contains("Date") || args[fi].classes.contains("POSIXt")) {
+            fail Error { message: "'from' must be a date-time object" }
+        }
+    }
+    if has_to {
+        let ti = to_idx ?? 0
+        if !(args[ti].classes.contains("Date") || args[ti].classes.contains("POSIXt")) {
+            fail Error { message: "'to' must be a date-time object" }
+        }
+    }
+    let n: u64 = if along_idx is .Some(j) && !(args[j].kind is .Null | .Missing) { args[j].len() }
+        else if count_idx is .Some(j) && !(args[j].kind is .Null | .Missing) {
+            checked_length(cal_component(args[j], 0).ceil())?
+        } else { MAX_LENGTH }
+    if n == 0 { return out }
+    if !has_from {
+        let end = cal_component(cal_atomic(args[to_idx ?? 0]), 0) * scale
+        if !cal_finite(end) { fail Error { message: "'to' must be a finite number" } }
+        let step = if by_idx is .Some(j) && has_by { cal_step(args[j], date)? }
+            else { CalStep { seconds: scale } }
+        let direction = if step.months == 0 { step.seconds } else { step.months.to_f64() }
+        if !direction.is_finite() || direction == 0.0 { fail Error { message: "invalid 'by' argument" } }
+        for i in 0..n {
+            let mult = -((n - 1 - i).to_i64())
+            let t = cal_advance(end, step, mult, zone)
+            if !cal_finite(t) { fail Error { message: "calendar sequence out of range" } }
+            out.nums.push(t / scale)
+        }
+        if !step.local && (has_count || (date && step.seconds.abs() == 86400.0) || src_val.kind == .Integer) {
+            let all_int = true
+            for val in out.nums {
+                if !val.is_finite() || val != val.trunc() || val < -2147483647.0 || val > 2147483647.0 {
+                    all_int = false; break
+                }
+            }
+            if all_int { out.kind = .Integer }
+        }
+        return out
+    }
+    let start = cal_component(x, 0) * scale
+    if x.len() != 1 || !cal_finite(start) { fail Error { message: "'from' must be of length 1 and finite" } }
+    let end = if to_idx is .Some(j) && has_to { cal_component(cal_atomic(args[j]), 0) * scale } else { start }
+    if !cal_finite(end) { fail Error { message: "'to' must be a finite number" } }
+    let step = if by_idx is .Some(j) && has_by { cal_step(args[j], date)? }
+        else if has_to && has_count && n > 1 { CalStep { seconds: (end - start) / (n - 1).to_f64() } }
+        else { CalStep { seconds: if end < start { -scale } else { scale } } }
+    let direction = if step.months == 0 { step.seconds } else { step.months.to_f64() }
+    if !direction.is_finite() || (direction == 0.0 && !has_count) { fail Error { message: "invalid '(to - from)/by'" } }
+    if has_to && (end - start) * direction < 0.0 { fail Error { message: "wrong sign in 'by' argument" } }
+    if !has_count && !step.local && (end - start) / direction >= MAX_LENGTH.to_f64() {
+        fail Error { message: "vector too large" }
+    }
+    for i in 0..n {
+        let t = cal_advance(start, step, i.to_i64(), zone)
+        if has_to && !has_count && ((direction > 0.0 && t > end) || (direction < 0.0 && t < end)) { break }
+        if !cal_finite(t) { fail Error { message: "calendar sequence out of range" } }
+        out.nums.push(t / scale)
+    }
+    if !step.local && (has_count || (date && step.seconds.abs() == 86400.0) || src_val.kind == .Integer) {
+        let all_int = true
+        for val in out.nums {
+            if !val.is_finite() || val != val.trunc() || val < -2147483647.0 || val > 2147483647.0 {
+                all_int = false; break
+            }
+        }
+        if all_int { out.kind = .Integer }
+    }
+    out
+}
+
+priv fn cal_boundary(t: f64, unit: str, zone: str, monday: bool) -> f64 fails { Error } {
+    let local = t + cal_zone(zone,t).offset.to_f64()
+    let day = (local/86400.0).floor().to_i64()
+    let date = civil_day(day)
+    let first = match unit {
+        "year" | "years" => days_from_ymd(date.year,1,1)
+        "quarter" | "quarters" => days_from_ymd(date.year,1+(date.month-1)/3*3,1)
+        "month" | "months" => days_from_ymd(date.year,date.month,1)
+        "week" | "weeks" => day-cal_mod(weekday_number(day)-(if monday { 1 } else { 0 }),7)
+        _ => {
+            let width = cal_unit_seconds(unit)?
+            return cal_local_to_utc((local/width).floor()*width,zone)
+        }
+    }
+    cal_local_to_utc(first.to_f64()*86400.0,zone)
+}
+
+priv fn cal_truncate(x: Value, units: str, round: bool) -> Value fails { Error } {
+    let out = cal_template(x)
+    let date = x.classes.contains("Date")
+    let scale = if date { 86400.0 } else { 1.0 }
+    let zone = cal_attr(x,"tzone","UTC")
+    let step = cal_step_unit(units,1.0)?
+    for i in 0..x.nums.len() {
+        let t = x.nums[i]*scale
+        if x.is_na(i) || !cal_finite(t) { append_na(mut out); continue }
+        let first = cal_boundary(t,units,zone,true)?
+        if round {
+            let next = cal_advance(first,step,1,zone)
+            if t-first >= next-t { first = next }
+        }
+        out.nums.push(first/scale)
+    }
+    if date { return out }
+    cal_to_lt(out,zone)
+}
+
+priv fn cal_hist_breaks(x: Value, spec: Value, monday: bool) -> Value fails { Error } {
+    let step = cal_step(spec, false)?
+    if step.months <= 0 && step.seconds <= 0.0 { fail Error { message: "invalid specification of 'breaks'" } }
+    let words = spec.text(0).split(" ")
+    let unit = words[words.len() - 1]
+    let zone = cal_attr(x, "tzone", "UTC")
+    let scale = if x.classes.contains("Date") { 86400.0 } else { 1.0 }
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    for i in 0..x.nums.len() {
+        let t = x.nums[i] * scale
+        if !x.is_na(i) && cal_finite(t) { low = low.min(t); high = high.max(t) }
+    }
+    if !low.is_finite() { fail Error { message: "no non-missing arguments to min" } }
+    let start = cal_boundary(low, unit, zone, monday)?
+    if step.months == 0 && (high - start) / step.seconds >= MAX_LENGTH.to_f64() {
+        fail Error { message: "too many intervals" }
+    }
+    let cuts = Value { kind: .Double }
+    let t = start
+    while t <= high {
+        if cuts.nums.len() >= MAX_LENGTH { fail Error { message: "too many intervals" } }
+        cuts.nums.push(t / scale)
+        let next = cal_advance(start, step, cuts.nums.len().to_i64(), zone)
+        if !(next > t) { fail Error { message: "invalid interval" } }
+        t = next
+    }
+    cuts.nums.push(t / scale)
+    cuts
+}
+
+priv fn cal_cut(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 { fail Error { message: "argument \"breaks\" is missing, with no default" } }
+    if args[1].kind != .Character {
+        let cut_args = args.clone()
+        cut_args[0] = x.clone()
+        if cut_args[1].classes.contains("POSIXlt") { cut_args[1] = cal_atomic(cut_args[1]) }
+        return cut_values(cut_args, names)?
+    }
+    let step = cal_step(args[1],false)?
+    if step.months <= 0 && step.seconds <= 0.0 { fail Error { message: "invalid specification of 'breaks'" } }
+    let words = args[1].text(0).split(" ")
+    let unit = words[words.len()-1]
+    let monday = numeric_arg(args,names,"start.on.monday",5,1.0) != 0.0
+    let zone = cal_attr(x,"tzone","UTC")
+    let scale = if x.classes.contains("Date") { 86400.0 } else { 1.0 }
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    for i in 0..x.nums.len() {
+        let t = x.nums[i]*scale
+        if !x.is_na(i) && cal_finite(t) { low = low.min(t); high = high.max(t) }
+    }
+    if !low.is_finite() { fail Error { message: "no non-missing arguments to min" } }
+    let start = cal_boundary(low,unit,zone,monday)?
+    if step.months == 0 && (high - start)/step.seconds >= MAX_LENGTH.to_f64() {
+        fail Error { message: "too many intervals" }
+    }
+    let cuts = cal_template(x)
+    let t = start
+    while t <= high {
+        if cuts.nums.len() >= MAX_LENGTH { fail Error { message: "too many intervals" } }
+        cuts.nums.push(t/scale)
+        let next = cal_advance(start,step,cuts.nums.len().to_i64(),zone)
+        if !(next > t) { fail Error { message: "invalid interval" } }
+        t = next
+    }
+    let out = Value { kind: .Integer, classes: ["factor"], levels: cal_strings(cuts,"",zone,false,.None).strings.clone() }
+    if argument(names,"labels",2) is .Some(j) {
+        if args[j].kind == .Logical && args[j].nums.get_cloned(0) == .Some(0.0) {
+            out.classes = []
+            out.levels = []
+        } else if args[j].kind == .Character {
+            if args[j].len() != cuts.len() { fail Error { message: "lengths of 'breaks' and 'labels' differ" } }
+            out.levels = args[j].strings.clone()
+        }
+    }
+    let right = numeric_arg(args,names,"right",4,0.0) != 0.0
+    for i in 0..x.nums.len() {
+        if x.is_na(i) || !cal_finite(x.nums[i]*scale) { append_na(mut out); continue }
+        let a: u64 = 0
+        let b = cuts.nums.len()
+        while a < b {
+            let mid = (a+b)/2
+            if x.nums[i] > cuts.nums[mid] || (!right && x.nums[i] == cuts.nums[mid]) { a = mid+1 }
+            else { b = mid }
+        }
+        if a == 0 { append_na(mut out) } else { out.nums.push(a.to_f64()) }
+    }
+    out
+}

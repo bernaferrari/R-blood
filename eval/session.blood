@@ -1,0 +1,711 @@
+namespace rblood
+
+/// Syntax outlives the call that parsed it. A closure can refer back to
+/// a body or a promise from any earlier submission in the same session.
+pub struct Session {
+    priv runtime: Runtime = Runtime {}
+}
+
+priv struct Runtime {
+    perl_cache: Vec<CompiledSearch> = []
+    input: HostInput = HostInput {}
+    libraries: Vec<BloodLibrary> = []
+    library_generation: u64 = 0
+    routines: Vec<RoutineSpec> = standard_routines()
+    debugger: Debugger = Debugger {}
+    tcl: GuestTcl = GuestTcl {}
+    heap: SexpHeap = SexpHeap {}
+    resources: ResourceHeap = ResourceHeap {}
+    program_roots: Vec<u64> = []
+    // A weak hint for run_sexp, never a collector root.
+    last_binding: Option<Sexp> = .None
+    code: Vec<rblood.syntax.Node> = []
+    source_units: Vec<SourceUnit> = []
+    literals: Vec<Value> = []
+    frames: Vec<Frame> = [
+        Frame { parent: .Some(2), label: ".GlobalEnv" },
+        Frame { label: "R_EmptyEnv", locked: true },
+        Frame { parent: .Some(1), label: "package:base", locked: true }
+    ]
+    search: Vec<u64> = [0,2]
+    stack: Vec<u64> = []
+    loop_scopes: Vec<u64> = []
+    closures: Vec<Closure> = []
+    plans: Vec<CompiledBody> = []
+    vm_roots: Vec<Sexp> = []
+    profile: BytecodeProfile = BytecodeProfile {}
+    gnu_code: Vec<GnuCode> = []
+    jit_level: u64 = 0
+    compile_packages: bool = false
+    compiler_options: Map<str,Value> = compiler_defaults()
+    packages: PackageRegistry = PackageRegistry {}
+    promises: Vec<Promise> = []
+    output: str = ""
+    diagnostics: str = ""
+    visible: bool = false
+    captures: u64 = 0
+    depth: u64 = 0
+    steps: u64 = 0
+    max_steps: u64 = 5_000_000
+    unix_time: f64 = 0.0
+    tasks: Vec<TaskCallback> = []
+    next_task: u64 = 0
+    tail_sites: Map<u64,u64> = Map.new()
+    current_call: Option<u64> = .None
+    options: Map<str, Value> = option_defaults()
+    memory: Memory = Memory {}
+    domains: Map<str, str> = Map.new()
+    catalogs: Map<str, MessageCatalog> = Map.new()
+    ctype_locale: str = "C.UTF-8"
+    messages_locale: str = ""
+    pending_trace: Vec<str> = []
+    pending_signal_call: str = ""
+    traceback_signal_call: str = ""
+    traceback: Vec<str> = []
+    last_error: Value = Value { kind: .Character,strings: [""] }
+    classes: Map<str, ClassDef> = Map.new()
+    methods: MethodRegistry = MethodRegistry {}
+    streams: Streams = Streams {}
+    lib_paths: Vec<str> = []
+    dataset_bytes: Vec<u8> = []
+    datasets: Value = Value {}
+    device: Device = Device {}
+    random: Random = Random {}
+    projection: ProjectionControl = ProjectionControl {}
+    seed_changed: bool = false
+    handlers: Vec<Handler> = []
+    global_handlers: Vec<Handler> = []
+    interrupts_suspended: bool = false
+    warning_log: Vec<Value> = []
+    top_warnings: Vec<Value> = []
+    transcript: str = ""
+    restarts: Vec<Restart> = []
+    restart_id: u64 = 0
+    hashtabs: Vec<HashTab> = []
+    starma_models: Vec<StarmaModel> = []
+    icu_locale: str = "C"
+    math_threads: u64 = 1
+    max_math_threads: u64 = 1
+    max_nsize: f64 = 0.0
+    max_vsize: f64 = 0.0
+    time_limit_cpu: f64 = std.f64.INFINITY
+    time_limit_elapsed: f64 = std.f64.INFINITY
+    session_time_limit_cpu: f64 = std.f64.INFINITY
+    session_time_limit_elapsed: f64 = std.f64.INFINITY
+    history: Vec<str> = []
+    rprof_file: str = ""
+    rprof_active: bool = false
+    rprofmem_file: str = ""
+    rprofmem_active: bool = false
+    graphics_event_env: Option<u64> = .None
+    graphics_ask_new_page: bool = false
+}
+
+priv struct StarmaModel {
+    p: u64 = 0
+    q: u64 = 0
+    r: u64 = 0
+    sp: u64 = 0
+    sq: u64 = 0
+    speriod: u64 = 1
+    n: u64 = 0
+    phi: Vec<f64> = []
+    theta: Vec<f64> = []
+    sphi: Vec<f64> = []
+    stheta: Vec<f64> = []
+    x: Vec<f64> = []
+    resid: Vec<f64> = []
+    s2: f64 = 0.0
+    trans: bool = true
+    method: i64 = 0
+    allocated: bool = true
+}
+
+@derive(Copy)
+priv struct Closure {
+    debug: bool = false
+    once: bool = false
+    traced: bool = false
+    bytecode: Option<u64> = .None
+    plan: Option<u64> = .None
+    calls: u64 = 0
+    node: u64
+    env: u64
+}
+
+priv struct Frame {
+    own_env: bool = false
+    binding_attrs: Map<str,Value> = Map.new()
+    env_attrs: Map<str,Value> = Map.new()
+    env_classes: Vec<str> = []
+    env_s4: bool = false
+    stepping: bool = false
+    finish_depth: u64 = 0
+    caller: u64 = 0
+    return_value: Option<Value> = .None
+    label: str = ""
+    parent: Option<u64> = .None
+    locals: Map<str, Binding> = Map.new()
+    dots: Vec<Actual> = []
+    locked: bool = false
+    locked_bindings: Set<str> = Set.new()
+    function_id: Option<u64> = .None
+    has_dots: bool = false
+    exits: Vec<u64> = []
+    exit_cursor: u64 = 0
+    suspended_exits: Vec<u64> = []
+    actuals: Vec<Actual> = []
+    first: str = ""
+    invocation: Option<u64> = .None
+    method: Option<Dispatch> = .None
+}
+
+priv enum Binding {
+    Active(Value)
+    Stored(Sexp)
+    Lazy(u64)
+}
+
+priv struct Actual {
+    wire_attrs: Option<Value> = .None
+    name: str
+    promise: u64
+}
+
+@derive(Copy, Eq)
+priv enum PromiseState {
+    Pending
+    Forcing
+    Interrupted
+}
+
+priv struct Promise {
+    wire_attrs: Option<Value> = .None
+    plan: Option<u64> = .None
+    bytecode: Option<u64> = .None
+    lazy_record: Option<u64> = .None
+    node: u64 = 0
+    env: u64 = 0
+    absent: bool = false
+    state: PromiseState = .Pending
+    result: Option<Sexp> = .None
+}
+
+priv enum Jump {
+    AbortBrowser
+    Quit(i64)
+    Tail(TailRequest)
+    Reported(Error)
+    Muffle
+    Resume { id: u64, args: Vec<Value>, names: Vec<str> }
+    Return { target: u64, value: Value }
+    Break(u64)
+    Next(u64)
+}
+
+pub fn Session.new() -> Session { Session {} }
+
+/// Hosts can supply a clock sample. Pure sessions default to the Unix epoch.
+pub fn Session.set_time(mut s: Session, seconds: f64) {
+    s.runtime.unix_time = seconds
+}
+
+/// Evaluate script-style, collecting visible expressions and explicit output.
+/// The last value is returned even when its automatic printing was suppressed.
+pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
+    run_submission(mut s,source,false)?
+}
+
+priv fn run_submission(mut s: Session, source: str, console: bool) -> Value fails { Error } {
+    s.runtime.last_binding = .None
+    s.runtime.output = ""
+    s.runtime.diagnostics = ""
+    s.runtime.transcript = ""
+    s.runtime.top_warnings.clear()
+    s.runtime.steps = 0
+    defer {
+        s.runtime.debugger.step_into = false
+        s.runtime.frames[0].stepping = false
+        s.runtime.frames[0].finish_depth = 0
+    }
+    initialize_files(mut s.runtime.heap.files)
+    s.runtime.visible = false
+    // A submission with no escaping promise or function can release its
+    // syntax immediately. Program indices held by older closures stay stable.
+    let base = s.runtime.code.len()
+    let literals = s.runtime.literals.len()
+    let promises = s.runtime.promises.len()
+    let closures = s.runtime.closures.len()
+    let captures = s.runtime.captures
+    let plans = s.runtime.plans.len()
+    defer {
+        if s.runtime.captures == captures && s.runtime.promises.len() == promises &&
+            s.runtime.closures.len() == closures && s.runtime.plans.len() == plans {
+            s.runtime.tail_sites.clear()
+            s.runtime.code.truncate(base)
+            s.runtime.literals.truncate(literals)
+        }
+    }
+    let roots: Vec<u64> = if console { [] } else { install_source(mut s.runtime, source)? }
+    s.runtime.program_roots = roots.clone()
+    defer { s.runtime.program_roots.clear() }
+    let value = Value {}
+    let index = 0u64
+    loop {
+        if index >= roots.len() {
+            if !console || s.runtime.input.next >= s.runtime.input.lines.len() { break }
+            roots = console_statement(mut s.runtime)?
+            s.runtime.program_roots = roots.clone()
+            index = 0
+            if roots.is_empty() { continue }
+        }
+        let root = roots[index]
+        index += 1
+        defer unwind_internal(mut s.runtime,0)
+        s.runtime.pending_trace.clear()
+        s.runtime.pending_signal_call = ""
+        s.runtime.interrupts_suspended = false
+        let caught_error = false
+        let caught_by_option = false
+        let err_msg = ""
+        value = eval_submission(mut s.runtime,root) catch {
+            Jump.Reported(e) => {
+                publish_traceback(mut s.runtime)
+                let catch_on = match s.runtime.options.lookup("catch.script.errors") {
+                    .Some(opt) => opt.kind == .Logical && opt.len() == 1 && !opt.is_na(0) && opt.nums[0] != 0.0
+                    .None => false
+                }
+                let has_handler = match s.runtime.options.lookup("error") {
+                    .Some(hv) => hv.kind != .Null
+                    .None => false
+                }
+                if catch_on || has_handler {
+                    err_msg = error_text(e)
+                    caught_error = true
+                    caught_by_option = !catch_on
+                    Value {}
+                } else { fail e }
+            }
+            Jump.AbortBrowser => fail Error { message: "browser quit" }
+            Jump.Quit(status) => {
+                if status != 0 { fail Error { message: "R exited with status $status" } }
+                return Value {}
+            }
+            Jump.Resume { .. } | Jump.Muffle => fail Error { message: "no restart available" }
+            Jump.Tail(_) | Jump.Return { .. } => fail Error { message: "no function to return from, jumping to top level" }
+            Jump.Break(_) | Jump.Next(_) => fail Error { message: "no loop for break/next, jumping to top level" }
+            Error { message, call } => {
+                publish_traceback(mut s.runtime)
+                let catch_on = match s.runtime.options.lookup("catch.script.errors") {
+                    .Some(opt) => opt.kind == .Logical && opt.len() == 1 && !opt.is_na(0) && opt.nums[0] != 0.0
+                    .None => false
+                }
+                let has_handler = match s.runtime.options.lookup("error") {
+                    .Some(hv) => hv.kind != .Null
+                    .None => false
+                }
+                if catch_on || has_handler {
+                    err_msg = error_text(Error { message, call })
+                    caught_error = true
+                    caught_by_option = !catch_on
+                    Value {}
+                } else { fail Error { message, call } }
+            }
+        }
+        if caught_error {
+            let line = "$err_msg\n"
+            s.runtime.diagnostics.push(line.clone())
+            s.runtime.transcript.push(line)
+            if caught_by_option {
+                if s.runtime.options.lookup("error") is .Some(handler) && handler.kind != .Null {
+                    if handler.kind is .Closure | .Builtin {
+                        let _: Option<Value> = try invoke_values(mut s.runtime, 0, handler, [], [])
+                    } else if handler.kind is .Expression | .Language | .Symbol {
+                        let _: Option<Value> = try eval_expression_value(mut s.runtime, 0, handler)
+                    }
+                }
+            }
+            continue
+        }
+        s.runtime.frames[2].locals.insert(".Last.value", stored_binding(mut s.runtime.heap, value.clone())?)
+        s.runtime.last_binding = result_binding(s.runtime,root)
+        defer finish_tasks(mut s.runtime,root,value)
+        if heap_due(s.runtime.heap) { s.runtime.resources.pending = true }
+        resource_safepoint(mut s.runtime,value)
+        if s.runtime.visible {
+            if value.classes.contains("condition") {
+                print_condition(mut s.runtime,0,value)?
+            } else if value.classes.contains("warnings") {
+                emit_output(mut s.runtime,format_warnings(value))?
+            } else if value.classes.contains("restart") {
+                emit_output(mut s.runtime,restart_text(value))?
+            } else if value.s4 && show_formal_result(mut s.runtime,value)? {
+                // already shown
+            } else if value.classes.contains("object_size") {
+                let _ = size_builtin(mut s.runtime,"print.object_size",[value.clone()],[""])?
+                s.runtime.visible = true
+            } else {
+                let text = session_render(s.runtime,value)
+                emit_output(mut s.runtime,text)?
+            }
+        }
+        flush_top_warnings(mut s.runtime)?
+    }
+    value
+}
+
+pub fn Session.output(s: Session) -> str { s.runtime.output.clone() }
+pub fn Session.diagnostics(s: Session) -> str { s.runtime.diagnostics.clone() }
+pub fn Session.transcript(s: Session) -> str { s.runtime.transcript.clone() }
+pub fn Session.visible(s: Session) -> bool { s.runtime.visible }
+
+priv fn locate_binding(s: Runtime, env: u64, name: str) -> Option<u64> {
+    let scope = env
+    loop {
+        if s.frames[scope].locals.contains(name) { return .Some(scope) }
+        let .Some(parent) = s.frames[scope].parent else { return .None }
+        scope = parent
+    }
+}
+
+priv fn bind_value(mut s: Runtime, env: u64, name: str, move value: Value) fails { Error, Jump } {
+    check_binding(s,env,name)?
+    if s.frames[env].locals.lookup(name) is .Some(.Active(fun)) {
+        let _ = invoke_values(mut s,env,fun,[value],[""])?
+        return
+    }
+    if env == 0 && name == ".Random.seed" { s.seed_changed = true }
+    store_local(mut s,env,name,move value)?
+}
+
+priv fn force_promise(mut s: Runtime, id: u64, name: str, caller: u64) -> Value fails { Error, Jump } {
+    if id >= s.promises.len() { fail stale_sexp() }
+    if s.promises[id].result is .Some(handle) { return heap_value(s.heap,handle)? }
+    let state = s.promises[id].state
+    if state == .Forcing {
+        fail Error { message: "promise already under evaluation: recursive default argument reference or earlier problems?" }
+    }
+    let node = s.promises[id].node
+    let env = s.promises[id].env
+    if s.promises[id].lazy_record.is_none() {
+        if node >= s.code.len() || env >= s.frames.len() { fail stale_sexp() }
+        if s.code[node].kind == .Missing { return lookup_failure(mut s,caller,name,.Missing)? }
+    }
+    // Guard the warning handler too. It may recursively force the same
+    // promise or transfer control before evaluation has even restarted.
+    s.promises[id].state = .Forcing
+    if state == .Interrupted { signal(mut s,"warning","restarting interrupted promise evaluation")? }
+    defer {
+        s.promises[id].state = if s.promises[id].result.is_some() { .Pending } else { .Interrupted }
+    }
+    if s.promises[id].lazy_record is .Some(record) {
+        let result = force_package_record(mut s,record)?
+        let handle = heap_store(mut s.heap,result.clone(),0)?
+        s.promises[id].result = .Some(handle)
+        return result
+    }
+    let compiled = s.promises[id].plan
+    let result = if compiled is .Some(plan) { execute_plan(mut s,env,plan)? }
+        else { eval(mut s, env, node)? }
+    let handle = if compiled.is_none() && stored_symbol(s,env,node) is .Some(x) { x }
+        else { heap_store(mut s.heap,result.clone(),0)? }
+    s.promises[id].result = .Some(handle)
+    result
+}
+
+// Some base symbols have binding state of their own. Install on first
+// access, including reflection, without forcing the delayed expression.
+priv fn ensure_base_binding(mut s: Runtime, key: str) fails { Error } {
+    if s.frames[2].locals.contains(key) { return }
+    if key==".TAOCP1997init" {
+        let roots = install_source(mut s,"function(seed) .Primitive('.TAOCP1997init')(seed)")?
+        let id = s.promises.len()
+        s.promises.push(Promise { node: roots[0], env: 2 })
+        s.frames[2].locals.insert(key.clone(),.Lazy(id))
+        s.captures += 1
+    } else if key==".Library.site" {
+        s.frames[2].locals.insert(key.clone(),.Active(Value {kind:.Builtin,strings:[".Library.site"]}))
+    } else { return }
+    let _ = s.frames[2].locked_bindings.insert(key.clone())
+}
+
+priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Value fails { Error, Jump } {
+    if name is ".TAOCP1997init" | ".Library.site" { ensure_base_binding(mut s,name)? }
+    let scope = env
+    while locate_binding(s, scope, name) is .Some(frame) {
+        let .Some(binding) = s.frames[frame].locals.lookup(name) else { break }
+        if callable && binding_missing(s,binding) {
+            return lookup_failure(mut s,env,name,.GetMissing)?
+        }
+        let value = match binding {
+            .Active(fun) => invoke_values(mut s,env,fun,[],[])?
+            .Stored(handle) => heap_value(s.heap,handle)?
+            .Lazy(p) => force_promise(mut s, p, name, env)?
+        }
+        if value.kind is .Missing { return lookup_failure(mut s,env,name,.Missing)? }
+        if !callable || value.kind is .Closure | .Builtin { return value }
+        let .Some(parent) = s.frames[frame].parent else { break }
+        scope = parent
+    }
+    if !reaches_frame(s,env,2) {
+        if callable { return lookup_failure(mut s,env,name,.Function)? }
+        return lookup_failure(mut s,env,name,.Variable)?
+    }
+    if name is ".handleSimpleError" | "suppressWarnings" | "suppressMessages" { return install_condition_helper(mut s,name)? }
+    if name is "prmatrix" | "print.table" | "print.data.frame" | "print.function" | "print.noquote" { return install_print_method(mut s,name)? }
+    if name is "provideDimnames" | ".difftime" | "%||%" | "alist" | "simplify2array" | "sQuote" | "dQuote" | "dput" | "try" | "close" | "close.connection" | "close.txtProgressBar" | "quantile" | "quantile.default" | "trace" | "untrace" { return install_base_wrapper(mut s,name)? }
+    if name == "callCC" { return install_call_cc(mut s)? }
+    if name == "close.winProgressBar" { return install_base_wrapper(mut s,name)? }
+    if name == "difftime" { return install_difftime(mut s)? }
+    if name == "mean" { return install_mean(mut s)? }
+    if name == "data" {
+        package_library_setup(mut s)?
+        let paths = s.lib_paths.clone()
+        let utils_ns = package_load(mut s, "utils", paths)?
+        return lookup_symbol(mut s, utils_ns.scope, "data", false)?
+    }
+    if name is "getSrcLocation" | "getSrcDirectory" | "citation" | "bibentry" | "person" | "strcapture" | "relist" | "as.relistable" | "is.relistable" | "example" | "prompt" {
+        package_library_setup(mut s)?
+        let paths = s.lib_paths.clone()
+        let utils_ns = package_load(mut s, "utils", paths)?
+        return lookup_symbol(mut s, utils_ns.scope, name, false)?
+    }
+    if name is "persp" | "pairs" | "pairs.default" | "contour" | "contour.default" | "filled.contour" |
+        "stripchart" | "dotchart" | "stars" | "sunflowerplot" | "mosaicplot" |
+        "spineplot" | "cdplot" | "assocplot" | "fourfoldplot" | "coplot" | "polypath" | "xspline" |
+        "axis.Date" | "axis.POSIXct" {
+        package_library_setup(mut s)?
+        let paths = s.lib_paths.clone()
+        let gfx_ns = package_load(mut s, "graphics", paths)?
+        return lookup_symbol(mut s, gfx_ns.scope, name, false)?
+    }
+    if name is "colorRamp" | "colorRampPalette" | "as.graphicsAnnot" | "dev.interactive" | "extendrange" | "n2mfrow" {
+        package_library_setup(mut s)?
+        let paths = s.lib_paths.clone()
+        let grd_ns = package_load(mut s, "grDevices", paths)?
+        return lookup_symbol(mut s, grd_ns.scope, name, false)?
+    }
+    if name == "setNames" {
+        package_library_setup(mut s)?
+        let paths = s.lib_paths.clone()
+        let stats_ns = package_load(mut s, "stats", paths)?
+        return lookup_symbol(mut s, stats_ns.scope, "setNames", false)?
+    }
+    if name == "coerce" {
+        package_library_setup(mut s)?
+        let paths = s.lib_paths.clone()
+        let m_ns = package_load(mut s, "methods", paths)?
+        return lookup_symbol(mut s, m_ns.scope, "coerce", false)?
+    }
+    if name == "mean.default" { return Value { kind: .Builtin, strings: ["mean.default"] } }
+    if base_s3_methods().contains(name) { return Value { kind: .Builtin, strings: [name.clone()] } }
+    if is_builtin(name) || is_special(name) { return Value { kind: .Builtin, strings: [name.clone()] } }
+    if callable { return lookup_failure(mut s,env,name,.Function)? }
+    match name {
+        "pi" => number(std.f64.PI)
+        "p.adjust.methods" => Value { kind: .Character, strings: ["holm","hochberg","hommel","bonferroni","BH","BY","fdr","none"] }
+        ".Machine" => machine_properties()
+        ".Device" => string("null device")
+        ".Devices" => Value { kind: .List, items: [string("null device")] }
+        ".BaseNamespaceEnv" => Value { kind: .Environment, id: 2 }
+        ".AutoloadEnv" => autoload_env(mut s)
+        "osVersion" => string("Blood (unix)")
+        ".popath" => if directory_exists(s.heap.files,LOCALE_ROOT) { string(LOCALE_ROOT) } else { missing(.Character) }
+        ".Library" => string(PACKAGE_LIBRARY)
+        ".Platform" => Value {
+            kind: .List,
+            names: ["OS.type","file.sep","dynlib.ext","GUI","endian","pkgType","path.sep","r_arch"],
+            items: [string("unix"),string("/"),string(".so"),string("unknown"),string("little"),string("source"),string(":"),string("")]
+        }
+        ".Options" => option_builtin(mut s, "options", [], [])?
+        ".GenericArgsEnv" | ".ArgsEnv" => primitive_environment(mut s,name)?
+        ".S3PrimitiveGenerics" => Value { kind: .Character, strings: s3_primitive_generics() }
+        "T" => logical(true)
+        "F" => logical(false)
+        ".GlobalEnv" => Value { kind: .Environment }
+        "letters" | "LETTERS" => {
+            let letters = if name == "letters" { "abcdefghijklmnopqrstuvwxyz" } else { "ABCDEFGHIJKLMNOPQRSTUVWXYZ" }
+            let out = Value { kind: .Character }
+            for i in 0..26 { out.strings.push(letters[i..i+1].clone()) }
+            out
+        }
+        "month.abb" => Value { kind: .Character, strings: ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"] }
+        "month.name" => Value { kind: .Character, strings: ["January","February","March","April","May","June","July","August","September","October","November","December"] }
+        ".leap.seconds" => {
+            let dates = [
+                (1972i64,6i64,30i64),(1972,12,31),(1973,12,31),(1974,12,31),
+                (1975,12,31),(1976,12,31),(1977,12,31),(1978,12,31),
+                (1979,12,31),(1981,6,30),(1982,6,30),(1983,6,30),
+                (1985,6,30),(1987,12,31),(1989,12,31),(1990,12,31),
+                (1992,6,30),(1993,6,30),(1994,6,30),(1995,12,31),
+                (1997,6,30),(1998,12,31),(2005,12,31),(2008,12,31),
+                (2012,6,30),(2015,6,30),(2016,12,31),
+            ]
+            let nums: Vec<f64> = []
+            for (y, m, d) in dates {
+                nums.push(((days_from_ymd(y, m, d) + 1) * 86400).to_f64())
+            }
+            Value { kind: .Double, classes: ["POSIXct", "POSIXt"], nums }
+        }
+        "R.version" | "version" => {
+            let version = internal_extra(mut s,env,"Version",[],[])?
+            version.classes = ["simple.list"]
+            version
+        }
+        "R.version.string" => {
+            let v = internal_extra(mut s,env,"Version",[],[])?
+            v.items[12].clone()
+        }
+        _ => {
+            // The namespace chain continues from the base namespace
+            // into the global search path. The base package itself still
+            // has emptyenv() as its parent.
+            if env>2 && !reaches_frame(s,env,0) && !lexical_domain(s,env).is_empty() &&
+                s.frames[0].locals.contains(name) {
+                return lookup_symbol(mut s,0,name,false)?
+            }
+            if dataset(mut s,name)? is .Some(x) { return x.clone() }
+            return lookup_failure(mut s,env,name,.Variable)?
+        }
+    }
+}
+
+priv fn literal_value(node: rblood.syntax.Node) -> Value fails { Error } {
+    let text = node.text
+    match node.kind {
+        .Number | .Integer | .Imaginary => {
+            let x = std.num.parse_f64(text) catch {
+                std.Malformed { .. } => fail Error { message: "invalid numeric constant '$text'" }
+            }
+            if node.kind is .Imaginary { return Value { kind: .Complex, nums: [0.0], imag: [x] } }
+            if node.kind is .Integer && x >= -2147483647.0 && x <= 2147483647.0 && x == x.trunc() {
+                return integer(x.to_i64())
+            }
+            number(x)
+        }
+        .String => {
+            if !node.raw_bytes.is_empty() {
+                Value { kind: .Character, strings: [invalid_utf8_preview(node.raw_bytes)], raw_strings: [node.raw_bytes.clone()] }
+            } else {
+                string(text)
+            }
+        }
+        .Missing => Value { kind: .Missing }
+        _ => fail Error { message: "invalid literal" }
+    }
+}
+
+priv fn named_constant(node: rblood.syntax.Node) -> Option<Value> {
+    let text = node.text
+    if node.kind is .Symbol {
+        match text {
+            "NULL" => return .Some(Value {})
+            "NA" => return .Some(missing(.Logical))
+            "NA_integer_" => return .Some(missing(.Integer))
+            "NA_real_" => return .Some(missing(.Double))
+            "NA_character_" => return .Some(missing(.Character))
+            "NA_complex_" => return .Some(missing(.Complex))
+            "NaN" => return .Some(number(std.f64.NAN))
+            "Inf" => return .Some(number(std.f64.INFINITY))
+            "TRUE" => return .Some(logical(true))
+            "FALSE" => return .Some(logical(false))
+            _ => {}
+        }
+    }
+    .None
+}
+
+priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
+    eval_inner(mut s,env,id) catch {
+        Error { message,call } => raise_eval_error(mut s,env,Error { message,call })?
+        _ => ?
+    }
+}
+
+priv fn evaluation_step(mut s: Runtime) fails { Error } {
+    if s.steps >= s.max_steps { fail Error { message: "evaluation step limit exceeded" } }
+    if s.memory.interval > 0 {
+        if s.memory.until <= 1 {
+            reclaim_files(mut s.heap)
+            s.resources.pending = true
+            s.memory.until = s.memory.interval
+        } else { s.memory.until -= 1 }
+    }
+    s.steps += 1
+}
+
+priv fn eval_inner(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
+    if s.depth >= 120 || s.stack.len() >= 38 { fail Error { message: "evaluation nested too deeply" } }
+    evaluation_step(mut s)?
+    s.depth += 1
+    defer { s.depth -= 1 }
+    s.visible = true
+    if id >= s.code.len() || env >= s.frames.len() { fail stale_sexp() }
+    let node = s.code[id].clone()
+    let text = node.text
+    match node.kind {
+        .Constant => s.literals[node.literal].clone()
+        .Number | .Integer | .Imaginary | .String | .Missing => {
+            let v = literal_value(node)?
+            if node.l_suffix || (node.kind == .Integer && v.kind == .Double) {
+                let msg = "non-integer value ${node.text}L qualified with L; using numeric value"
+                let cond = simple_condition("warning", string(msg), Value {})
+                signal_resumable(mut s, cond, true, msg, Value {}, false)?
+            }
+            v
+        }
+        .Function => {
+            s.captures += 1
+            let id_closure = s.closures.len()
+            s.closures.push(Closure { node: id, env })
+            let fun = Value { kind: .Closure, id: id_closure, strings: [syntax_text(s, id, 0)] }
+            if closure_source(mut s,id)? is .Some(reference) { fun.attrs.insert("srcref",move reference) }
+            fun
+        }
+        .Call => {
+            let saved = s.current_call
+            s.current_call = .Some(id)
+            defer { s.current_call = saved }
+            eval_call(mut s, env, node) catch {
+                Error { message, call } => {
+                    let head = s.code[node.args[0]].text
+                    if head == ".Internal" && node.args.len() > 1 {
+                        let inner = s.code[node.args[1]]
+                        if inner.kind == .Call && s.code[inner.args[0]].text is "stop" | ".dfltStop" { fail Error { message,call } }
+                    }
+                    if !call.is_empty() || head is "stop" | "stopifnot" | "tryCatch" | "{" | "(" | "<-" | "=" ||
+                        message.ends_with("is missing, with no default") {
+                        fail Error { message, call }
+                    }
+                    fail Error { message, call: syntax_text(s, id, 0) }
+                }
+                _ => ?
+            }
+        }
+        .Symbol | .Quoted => {
+            if named_constant(node) is .Some(value) { return value.clone() }
+            eval_variable(mut s,env,text,false,false)?
+        }
+    }
+}
+
+/// Exchange bytes with the guest filesystem without granting an R script
+/// permission to access host paths. Each session starts with a fresh store.
+pub fn Session.write_file(mut s: Session, path: str, move bytes: Vec<u8>) fails { Error } {
+    initialize_files(mut s.runtime.heap.files)
+    // A host import may populate a nested package tree in one pass.
+    // Ordinary guest file writes still require existing parent directories.
+    let key = canonical(s.runtime.heap.files,path)
+    let parent = std.path.parent(key) ?? "/"
+    if !directory_exists(s.runtime.heap.files,parent) && !create_dir(mut s.runtime.heap.files,parent,true,493) {
+        fail Error { message: "cannot create guest directory '$parent'" }
+    }
+    let id = write_target(mut s.runtime.heap.files, key, false)?
+    s.runtime.heap.files.entries[id].bytes = move bytes
+}
+
+pub fn Session.read_file(s: Session, path: str) -> Vec<u8> fails { Error } {
+    let .Some(id) = entry_id(s.runtime.heap.files, path) else { fail Error { message: "file '$path' not found" } }
+    if s.runtime.heap.files.entries[id].directory { fail Error { message: "'$path' is a directory" } }
+    s.runtime.heap.files.entries[id].bytes.clone()
+}

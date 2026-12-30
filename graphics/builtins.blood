@@ -1,0 +1,166 @@
+namespace rblood
+
+priv fn device_operation(name: str) -> bool {
+    name is "windows" | "win.graph" | "X11" | "x11" | "quartz" | "svg" | "pdf" | "postscript" | "png" | "bmp" | "dev.new" | "dev.off" | "dev.cur" | "dev.list" | "dev.size" |
+        "dev.next" | "dev.prev" | "dev.set" | "graphics.off"
+}
+
+priv fn is_graphics_builtin(name: str) -> bool {
+    (name is ".plotHierarchy" | "grSoftVersion" | "quartzFonts" | "quartzFont" | "dev.displaylist" | "recordPlot" | "replayPlot" | "dev.control" | "ps.options" | "pdf.options") || grid_operation(name) || color_operation(name) || device_operation(name) || name is "densCols" | "smoothScatter" | ".scatterPairs" | ".labRamp" | "par" | "layout" | "plot.new" | "frame" | "plot.window" |
+        ".drawContours" | "plot" | "plot.default" | "plot.lm" | "lines" | "points" | "segments" | "rect" | "text" | "title" |
+        "abline" | "arrows" | "polygon" | "rug" | "box" | "axis" | "axTicks" | "mtext" | "grid" |
+        "hist" | "hist.default" | "barplot" | "barplot.default" | "pie" | "bxp" | "boxplot" | "boxplot.default" | "image" | "image.default" |
+        "axisTicks" | ".axisPars" | "grid.pretty" | ".pretty" | "pretty" | "pretty.default" | "strwidth" | "strheight" | "grconvertX" | "grconvertY" | "plot.ts" | "ts.plot" | "legend" |
+        "matplot" | "matlines" | "matpoints" | "symbols"
+}
+
+priv fn graphics_visible(name: str, args: Vec<Value>, names: Vec<str>) -> bool {
+    if name is "grSoftVersion" | "quartzFont" { return true }
+    if name=="quartzFonts" {
+        for label in names { if !label.is_empty() { return false } }
+        return true
+    }
+    if name is "dev.control" | "replayPlot" { return false }
+    if name is "axisTicks" | ".axisPars" | "grid.pretty" | ".pretty" { return true }
+    if name is "recordPlot" | "dev.displaylist" { return true }
+    if color_operation(name) { return name != "palette" || args.is_empty() }
+    if name is "ps.options" | "pdf.options" {
+        if args.is_empty() { return true }
+        for tag in names { if !tag.is_empty() { return false } }
+        return true
+    }
+    if name is "arrow" | "viewport" | "unit" | "is.unit" | "gpar" | "vpPath" | "grid.layout" | "current.viewport" | "current.rotation" | "current.transform" | "deviceLoc" | "deviceDim" | "convertUnit" | "convertX" | "convertY" | "convertWidth" | "convertHeight" { return true }
+    if name == "par" {
+        if args.len() == 1 && args[0].kind == .List { return false }
+        for tag in names { if !tag.is_empty() && tag != "no.readonly" { return false } }
+        return true
+    }
+    if name is "hist" | "hist.default" | "boxplot" | "boxplot.default" {
+        return !io_flag(args,names,"plot",std.u64.MAX,true)
+    }
+    name is "dev.cur" | "dev.list" | "dev.size" | "dev.off" | "dev.next" | "dev.prev" | "dev.set" |
+        "axTicks" | "strwidth" | "strheight" | "grconvertX" | "grconvertY" | "pretty" | "pretty.default"
+}
+
+priv fn draw_operation(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if grid_operation(name) { return grid_builtin(mut device,mut files,name,args,names)? }
+    if color_operation(name) { return color_builtin(mut device,name,args,names)? }
+    if device_operation(name) { return device_builtin(mut device,mut files,name,args,names)? }
+    if name is "pretty" | "pretty.default" | ".pretty" { return graph_pretty(args,names,name==".pretty")? }
+    if name is "axisTicks" | ".axisPars" | "grid.pretty" { return axis_parameters(name,args,names)? }
+    if name is "ps.options" | "pdf.options" {
+        let is_ps = name == "ps.options"
+        let opts = Value { kind: .List }
+        model_add(mut opts, "onefile", logical(true))
+        model_add(mut opts, "family", string("Helvetica"))
+        model_add(mut opts, "title", string("R Graphics Output"))
+        model_add(mut opts, "fonts", Value {})
+        model_add(mut opts, "encoding", string("default"))
+        model_add(mut opts, "bg", string("transparent"))
+        model_add(mut opts, "fg", string("black"))
+        model_add(mut opts, "width", number(0.0))
+        model_add(mut opts, "height", number(0.0))
+        if is_ps { model_add(mut opts, "horizontal", logical(true)) }
+        model_add(mut opts, "pointsize", number(12.0))
+        model_add(mut opts, "paper", string("default"))
+        model_add(mut opts, "pagecentre", logical(true))
+        if is_ps {
+            model_add(mut opts, "print.it", logical(false))
+            model_add(mut opts, "command", string("default"))
+        }
+        model_add(mut opts, "colormodel", string("srgb"))
+        model_add(mut opts, "useKerning", logical(true))
+        model_add(mut opts, "fillOddEven", logical(false))
+        if args.is_empty() { return opts }
+        let query = Value { kind: .List }
+        for i in 0..args.len() {
+            let tag = names.get_cloned(i) ?? ""
+            if tag.is_empty() && args[i].kind == .Character {
+                for key in args[i].strings {
+                    let idx = name_index(opts.names, key, false)
+                    model_add(mut query, key.clone(), if idx < opts.items.len() { opts.items[idx].clone() } else { Value {} })
+                }
+            } else if !tag.is_empty() {
+                let idx = name_index(opts.names, tag, false)
+                model_add(mut query, tag.clone(), if idx < opts.items.len() { opts.items[idx].clone() } else { Value {} })
+            }
+        }
+        return query
+    }
+    let chart = name is "bxp" | "hist" | "hist.default" | "boxplot" | "boxplot.default" | "barplot" | "barplot.default"
+    let draw = !chart || io_flag(args,names,"plot",std.u64.MAX,true)
+    if draw && !device.active { device.active = true }
+    if name == "par" { return graphics_par(mut device.current,args,names)? }
+    if name == "layout" { return arrange_panels(mut device.current,args,names)? }
+    if name is "plot.new" | "frame" {
+        let unit = AxisRange { low:0.0,high:1.0 }
+        begin_page(mut device.current,mut files,unit,unit)?
+        return Value {}
+    }
+    // Explicit arguments override persistent par() settings. Defaults
+    // remain local to each primitive, especially fill and border colors.
+    let params = args.clone()
+    let tags = names.clone()
+    for key in ["col","lty","lwd","pch","cex","ann","bty","las","xaxs","yaxs","xaxt","yaxt"] {
+        if !tags.contains(key) && device.current.parameters.lookup(key) is .Some(value) {
+            params.push(move value)
+            tags.push(key.clone())
+        }
+    }
+    for i in 0..tags.len() {
+        if !(tags[i] is "col" | "bg" | "border" | "fg") || !params[i].is_numeric() { continue }
+        let mapped = Value { kind: .Character }
+        for j in 0..params[i].len() {
+            let k = params[i].numeric_at(j)
+            if params[i].is_na(j) || k == 0.0 { mapped.strings.push("transparent") }
+            else if k.is_finite() && k >= 1.0 && k <= 2147483647.0 { mapped.strings.push(device.palette[(k.to_u64()-1)%device.palette.len()].clone()) }
+            else { fail Error { message: "invalid palette index" } }
+        }
+        params[i] = move mapped
+    }
+    surface_operation(mut device.current,mut files,name,params,tags)?
+}
+
+priv fn surface_operation(mut d: PlotSurface, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    match name {
+        "hist" | "hist.default" => return histogram(mut d,mut files,args,names)?
+        "barplot" | "barplot.default" => return bar_plot(mut d,mut files,args,names)?
+        "bxp" => return box_summary(mut d,mut files,args,names)?
+        "boxplot" | "boxplot.default" => return box_chart(mut d,mut files,args,names)?
+        "pie" => return pie_chart(mut d,mut files,args,names)?
+        ".drawContours" => return draw_contours(mut d,mut files,args,names)?
+        "image" | "image.default" => return image_chart(mut d,mut files,args,names)?
+        ".plotHierarchy" => return draw_hierarchy(mut d,mut files,args,names)?
+        "plot" | "plot.default" => {
+            if !args.is_empty() && args[0].classes.contains("hclust") {return draw_hierarchy(mut d,mut files,args,names)?}
+            plot_series(mut d,mut files,"plot",args,names)?
+            return Value {}
+        }
+        "matplot" | "matlines" | "matpoints" | "plot.ts" | "ts.plot" => return matrix_chart(mut d,mut files,name,args,names)?
+        "symbols" => return draw_symbols(mut d,mut files,args,names)?
+        _ => {}
+    }
+    if name is "strwidth" | "strheight" { return label_metric(d,name=="strwidth",args,names)? }
+    if d.page == 0 { fail Error { message: "plot.new has not been called yet" } }
+    match name {
+        "lines" | "points" | "text" => plot_series(mut d,mut files,name,args,names)?
+        "plot.window" => {
+            let .Some(ix) = argument(names,"xlim",0) else { fail Error { message: "'xlim' is required" } }
+            let .Some(iy) = argument(names,"ylim",1) else { fail Error { message: "'ylim' is required" } }
+            let tags = names.clone()
+            tags[ix] = "xlim"
+            tags[iy] = "ylim"
+            let (x,y) = plot_limits(AxisRange {},AxisRange {},args,tags)?
+            plot_window(mut d,x,y,args,tags)?
+        }
+        "title" => plot_titles(mut d,args,names,true,"","")
+        "segments" | "abline" | "rect" | "arrows" => plot_marks(mut d,name,args,names)?
+        "polygon" => plot_polygon(mut d,args,names)?
+        "axis" | "axTicks" => return custom_axis(mut d,name,args,names)?
+        "grconvertX" | "grconvertY" => return plot_convert(d,name=="grconvertX",args,names)?
+        "legend" => return draw_legend(mut d,args,names)?
+        "rug" | "grid" | "mtext" | "box" => plot_extras(mut d,name,args,names)?
+        _ => fail Error { message: "unknown graphics operation '$name'" }
+    }
+    Value {}
+}

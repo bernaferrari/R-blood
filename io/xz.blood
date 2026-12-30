@@ -1,0 +1,81 @@
+namespace rblood
+
+priv fn xz_checksum(mut out: Vec<u8>, start: u64) {
+    let value = xz.crc32(out[start..out.len()])
+    put_word(mut out,value.to_u64(),4,false)
+}
+
+priv fn xz_size(mut out: Vec<u8>, size: u64) {
+    let n = size
+    while n >= 128 {
+        out.push(((n & 127) | 128).to_u8())
+        n >>= 7
+    }
+    out.push(n.to_u8())
+}
+
+priv fn xz_pad(mut out: Vec<u8>) {
+    while out.len()%4 != 0 { out.push(0) }
+}
+
+priv fn xz_store(bytes: Vec<u8>) -> Vec<u8> { xz.compress_with(bytes.view_of(),xz.EncodeOptions { check: .Crc32 }) }
+
+priv fn xz_unpack(bytes: Vec<u8>) -> Vec<u8> fails { Error } {
+    xz.decompress(bytes.view_of(),MAX_LENGTH) catch {
+        err => fail Error { message: "invalid XZ stream: $err" }
+    }
+}
+
+// R_compress3 stores a raw LZMA2 stream after the length and method byte.
+// Supply the missing XZ container. The payload uses preset 6 (8 MiB) and
+// has no integrity field. The decoder checks the block against the index.
+priv fn decompress_lzma(bytes: Vec<u8>, size: u64) -> Vec<u8> fails { Error } {
+    if size > MAX_LENGTH { fail Error { message: "lazy-load record too large" } }
+    let out: Vec<u8> = [253,55,122,88,90,0,0,0]
+    xz_checksum(mut out,6)
+    let block = out.len()
+    put_word(mut out,0x01210002,4,false)
+    put_word(mut out,22,4,false)
+    xz_checksum(mut out,block)
+    for b in bytes { out.push(b) }
+    let unpadded = out.len()-block
+    xz_pad(mut out)
+    let index = out.len()
+    out.push(0)
+    out.push(1)
+    xz_size(mut out,unpadded)
+    xz_size(mut out,size)
+    xz_pad(mut out)
+    xz_checksum(mut out,index)
+    let fields: Vec<u8> = []
+    put_word(mut fields,(out.len()-index)/4-1,4,false)
+    fields.push(0)
+    fields.push(0)
+    put_word(mut out,xz.crc32(fields.view_of()).to_u64(),4,false)
+    for b in fields { out.push(b) }
+    out.push(89)
+    out.push(90)
+    xz.decompress(out.view_of(),size) catch {
+        err => fail Error { message: "invalid LZMA2 record: $err" }
+    }
+}
+
+// The pinned Blood encoder produces one LZMA2 block with both sizes
+// present. Extract its payload for an R_compress3 lazy-load record.
+priv fn compress_lzma(bytes: Vec<u8>) -> Vec<u8> fails { Error } {
+    if bytes.is_empty() { return [0] }
+    let encoded = xz_store(bytes)
+    if encoded.len() < 24 || encoded[13] != 0xc0 { fail Error { message: "unexpected XZ block layout" } }
+    let start = 12+4*(encoded[12].to_u64()+1)
+    let size: u64 = 0
+    let pos: u64 = 14
+    loop {
+        if pos >= start-4 || pos >= encoded.len() || pos >= 23 { fail Error { message: "invalid XZ block size" } }
+        let b = encoded[pos].to_u64()
+        size |= (b & 127) << (7*(pos-14))
+        pos += 1
+        if b < 128 { break }
+    }
+    if start > encoded.len() || size > encoded.len()-start { fail Error { message: "invalid XZ payload length" } }
+    encoded.slice(start,start+size)
+}

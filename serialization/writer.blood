@@ -1,0 +1,268 @@
+namespace rblood
+
+// R's version 2/3 serialization stream. The scalar codec is shared by
+// the raw-vector, RDS and workspace front ends. See R's serialize.c.
+priv struct RWriter {
+    bytes: Vec<u8> = []
+    ascii: bool
+    hexadecimal: bool = false
+    version: i64 = 3
+    big: bool
+    symbols: Map<str, u64> = Map.new()
+    environments: Map<u64,u64> = Map.new()
+    pointers: Map<u64,u64> = Map.new()
+    weak: Map<u64,u64> = Map.new()
+    references: u64 = 0
+    // Only the multi-record lazy-load writer enables this queue. Ordinary
+    // RDS streams have a single object graph and use environments above.
+    lazy_database: bool = false
+    persistent_ids: Map<u64,u64> = Map.new()
+    persistent_queue: Vec<Value> = []
+    hook: Option<Value> = .None
+    caller: u64 = 0
+    workspace_promises: Map<str,u64> = Map.new()
+}
+
+priv fn stream_text(mut w: RWriter, text: str) {
+    for b in std.bytes.of_str(text) { w.bytes.push(b) }
+}
+
+priv fn stream_int(mut w: RWriter, n: i64) {
+    if !w.ascii { put_word(mut w.bytes, n.to_u64(), 4, w.big); return }
+    if n == -2147483648 { stream_text(mut w,"NA\n") }
+    else { stream_text(mut w,"$n\n") }
+}
+
+priv fn stream_real(mut w: RWriter, x: f64, na: bool) {
+    if !w.ascii { put_word(mut w.bytes, if na { 0x7ff00000000007a2 } else { x.to_bits() }, 8, w.big); return }
+    let token = if na { "NA" } else if w.hexadecimal && x.is_finite() { stream_hex_real(x) } else { decimal(x,16) }
+    stream_text(mut w,"$token\n")
+}
+
+priv fn stream_string(mut w: RWriter, text: str) {
+    stream_int(mut w, text.len().to_i64())
+    if !w.ascii { stream_text(mut w,text); return }
+    for b in std.bytes.of_str(text) {
+        match b {
+            10 => stream_text(mut w, "\\n")
+            9 => stream_text(mut w, "\\t")
+            13 => stream_text(mut w, "\\r")
+            34 | 39 | 92 => { w.bytes.push(92); w.bytes.push(b) }
+            _ => {
+                if b <= 32 || b > 126 {
+                    w.bytes.push(92)
+                    w.bytes.push(48 + b/64)
+                    w.bytes.push(48 + (b/8)%8)
+                    w.bytes.push(48 + b%8)
+                } else { w.bytes.push(b) }
+            }
+        }
+    }
+    w.bytes.push(10)
+}
+
+priv fn stream_char(mut w: RWriter, text: str, na: bool, bytes: bool) {
+    if na { stream_int(mut w,9); stream_int(mut w,-1); return }
+    let ascii = for b in std.bytes.of_str(text) { if b > 127 { break false } } else { true }
+    stream_int(mut w,if ascii { 262153 } else if bytes { 8201 } else { 32777 })
+    stream_string(mut w,text)
+}
+
+priv fn stream_symbol(mut w: RWriter, key: str) {
+    if w.symbols.lookup(key) is .Some(id) {
+        stream_reference(mut w,id)
+        return
+    }
+    w.references += 1
+    w.symbols.insert(key.clone(),w.references)
+    stream_int(mut w,1)
+    stream_char(mut w,key,false,false)
+}
+
+// The first cell carries attributes. Its name, like every other name,
+// is a tag on the cell, never a second "names" attribute.
+priv fn stream_pairs(mut s: Runtime, mut w: RWriter, pairs: Value, call: bool, depth: u64) fails { Error, Jump } {
+    if depth > 100 { fail Error { message: "object is too deeply nested to serialize" } }
+    let metadata = Value { kind: .List }
+    if !pairs.attrs.is_empty() || !pairs.classes.is_empty() || !pairs.dim.is_empty() || !pairs.levels.is_empty() {
+        let attrs = attributes(pairs)
+        for k in 0..attrs.items.len() {
+            if attrs.names[k] == "names" { continue }
+            metadata.names.push(attrs.names[k].clone())
+            metadata.items.push(attrs.items[k].clone())
+        }
+    }
+    if pairs.items.is_empty() && (call || !metadata.items.is_empty()) {
+        fail Error { message: "invalid empty serialized pairlist" }
+    }
+    for i in 0..pairs.items.len() {
+        let tag = pairs.names.get_cloned(i) ?? ""
+        let code: i64 = if call && i == 0 { 6 } else { 2 }
+        if i == 0 && !metadata.items.is_empty() { code += 512 }
+        if i == 0 && !pairs.classes.is_empty() { code += 256 }
+        if i == 0 && pairs.s4 { code += 65536 }
+        stream_int(mut w, if tag.is_empty() { code } else { code+1024 })
+        if i == 0 && !metadata.items.is_empty() { stream_pairs(mut s,mut w,metadata,false,depth+1)? }
+        if !tag.is_empty() { stream_symbol(mut w,tag) }
+        if depth == 0 && !call && w.workspace_promises.lookup(tag) is .Some(promise) {
+            stream_promise(mut s,mut w,promise,depth+1)?
+        } else { stream_object(mut s,mut w,pairs.items[i],depth+1)? }
+    }
+    stream_int(mut w,254)
+}
+
+priv fn stream_closure(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+    if x.id >= s.closures.len() { fail Error { message: "closure requires its owning session" } }
+    let closure = s.closures[x.id]
+    if closure.env >= s.frames.len() { fail stream_error() }
+    if closure.node >= s.code.len() || s.code[closure.node].kind != .Function {
+        fail Error { message: "invalid closure body" }
+    }
+    let declaration = quoted(mut s,closure.env,closure.node,"quote",0)?
+    if declaration.kind != .Language || declaration.items.len() != 3 ||
+        declaration.items[0].kind != .Symbol || declaration.items[0].text(0) != "function" {
+        fail Error { message: "invalid closure declaration" }
+    }
+    let formals = declaration.items[1]
+    let arity = s.code[closure.node].names.len()
+    if formals.len() != arity || (arity > 0 && (formals.kind != .List || !formals.pairlist)) {
+        fail Error { message: "invalid closure formals" }
+    }
+    // CLOSXP uses the same attribute, tag, CAR, CDR ordering as LISTSXP.
+    // Its tag contains the enclosure. The CAR is the formal pairlist.
+    let attrs = attributes(x)
+    let code: i64 = 3+1024
+    if !attrs.items.is_empty() { code += 512 }
+    if !x.classes.is_empty() { code += 256 }
+    if x.s4 { code += 65536 }
+    stream_int(mut w,code)
+    if !attrs.items.is_empty() { stream_pairs(mut s,mut w,attrs,false,depth+1)? }
+    stream_environment(mut s,mut w,Value { kind: .Environment,id: closure.env },depth+1)?
+    stream_object(mut s,mut w,formals,depth+1)?
+    let body = if s.compile_packages && closure.bytecode.is_none() {
+        let id = emit_gnu_code(mut s,declaration.items[2])?
+        Value { kind: .Expression,bytecode: .Some(id) }
+    } else { closure_bytecode(s,closure,declaration.items[2])? }
+    stream_object(mut s,mut w,body,depth+1)?
+}
+
+priv fn stream_object(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+    if depth > 100 { fail Error { message: "object is too deeply nested to serialize" } }
+    if x.classes.contains("connection") { fail Error { message: "cannot serialize a live connection" } }
+    if x.kind != .Closure && x.bytecode.is_some() { stream_gnu_bytecode(mut s,mut w,x,depth)?; return }
+    if w.version == 3 && x.wrapper is .Some(meta) && (meta.sorted != NA_INTEGER || meta.no_na || x.custom.is_some() || x.mapping.is_some() || x.sequence.is_some() || x.deferred.is_some()) {
+        stream_wrapper(mut s,mut w,x,meta,depth)?
+        return
+    }
+    if x.custom is .Some(v) {
+        if w.version == 3 && v.cls.serialize { stream_custom(mut s,mut w,x,v,depth)? }
+        else { stream_object(mut s,mut w,x.materialized()?,depth)? }
+        return
+    }
+    if x.mapping is .Some(m) {
+        check_mapping(s.heap,m)?
+        if w.version == 3 && m.serialize { stream_mapping(mut s,mut w,x,m,depth)? }
+        else { stream_object(mut s,mut w,x.materialized()?,depth)? }
+        return
+    }
+    if w.version == 3 && x.kind == .Character && (x.sequence.is_some() || x.deferred.is_some()) { stream_deferred_text(mut s,mut w,x,depth)?; return }
+    if w.version == 3 && compact_stream_sequence(x) { stream_sequence(mut s,mut w,x,depth)?; return }
+    if x.sequence.is_some() || x.deferred.is_some() { stream_object(mut s,mut w,x.materialized()?,depth)?; return }
+    if x.kind is .ExternalPtr | .WeakRef { stream_resource(mut s,mut w,x,depth)?; return }
+    if x.formal {
+        // S4 objects without a data part are encoded solely by their slots.
+        let attrs = attributes(x)
+        let flags: i64 = 25+65536
+        if !attrs.items.is_empty() { flags += 512 }
+        if !x.classes.is_empty() { flags += 256 }
+        stream_int(mut w,flags)
+        if !attrs.items.is_empty() { stream_pairs(mut s,mut w,attrs,false,depth+1)? }
+        return
+    }
+    let code: i64 = match x.kind {
+        .Null => { stream_int(mut w,254); return }
+        .Missing => { stream_int(mut w,251); return }
+        .Symbol => { stream_symbol(mut w,x.text(0)); return }
+        .Language => { stream_pairs(mut s,mut w,x,true,depth)?; return }
+        .Environment => { stream_environment(mut s,mut w,x,depth)?; return }
+        .Closure => { stream_closure(mut s,mut w,x,depth)?; return }
+        .Builtin => {
+            let key = x.strings.get_cloned(0) ?? ""
+            if !is_builtin(key) && !is_special(key) { fail Error { message: "unknown primitive '$key'" } }
+            if !x.attrs.is_empty() || !x.classes.is_empty() { fail Error { message: "cannot serialize attributed primitive" } }
+            // Some primitives use a dedicated evaluator path in GNU R
+            // even when this interpreter implements their calls directly.
+            let special = primitive_special(key)
+            stream_int(mut w,if special { 7 } else { 8 })
+            stream_string(mut w,key)
+            return
+        }
+        .List if x.pairlist => { stream_pairs(mut s,mut w,x,false,depth)?; return }
+        .Logical => 10
+        .Integer => 13
+        .Double => 14
+        .Complex => 15
+        .Character => 16
+        .List => 19
+        .Expression => 20
+        .Raw => 24
+        _ => fail Error { message: "cannot serialize type '${storage_name(x.kind)}'" }
+    }
+    let attrs = attributes(x)
+    if !attrs.items.is_empty() { code += 512 }
+    if !x.classes.is_empty() { code += 256 }
+    if x.s4 { code += 65536 }
+    stream_int(mut w,code)
+    stream_int(mut w,x.len().to_i64())
+    for i in 0..x.len() {
+        match x.kind {
+            .Integer | .Logical => stream_int(mut w, if x.is_na(i) { -2147483648 } else { x.nums[i].to_i64() })
+            .Double | .Complex => {
+                stream_real(mut w,x.nums[i],x.is_na(i))
+                if x.kind is .Complex { stream_real(mut w,x.imag[i],x.is_na(i)) }
+            }
+            .List | .Expression => stream_object(mut s,mut w,x.items[i],depth+1)?
+            .Character => stream_char(mut w,x.strings[i],x.is_na(i),byte_mark(x,i))
+            .Raw => {
+                if w.ascii { stream_text(mut w,"${x.text(i)}\n") }
+                else { w.bytes.push(x.nums[i].to_u8()) }
+            }
+            _ => fail Error { message: "invalid R stream type" }
+        }
+    }
+    if !attrs.items.is_empty() { stream_pairs(mut s,mut w,attrs,false,depth+1)? }
+}
+
+priv fn stream_header(mut w: RWriter, version: i64, workspace: bool) fails { Error } {
+    if version != 2 && version != 3 { fail Error { message: "version $version not supported" } }
+    w.version = version
+    let format = if w.ascii { "A" } else if w.big { "X" } else { "B" }
+    if workspace { stream_text(mut w,"RD$format$version\n") }
+    stream_text(mut w,"$format\n")
+    stream_int(mut w,version)
+    // R 4.7.0 compatibility level and minimum reader versions 3.5 / 2.3.
+    stream_int(mut w,263936)
+    stream_int(mut w,if version == 3 { 197888 } else { 131840 })
+    if version == 3 { stream_string(mut w,"UTF-8") }
+}
+
+priv fn encode_with_writer(mut s: Runtime, move w: RWriter, x: Value, version: i64, workspace: bool) -> Vec<u8> fails { Error, Jump } {
+    stream_header(mut w,version,workspace)?
+    if workspace { stream_pairs(mut s,mut w,x,false,0)? }
+    else { stream_object(mut s,mut w,x,0)? }
+    w.bytes
+}
+
+
+priv fn encode_snapshot(mut s: Runtime, x: Value, version: i64, ascii: bool, big: bool, workspace: bool) -> Vec<u8> fails { Error, Jump } {
+    encode_with_writer(mut s,RWriter { ascii,big },x,version,workspace)?
+}
+
+// Standalone data archives have no session owning closure identifiers.
+priv fn encode_r(x: Value, version: i64, ascii: bool, big: bool, workspace: bool) -> Vec<u8> fails { Error } {
+    let s = Runtime {}
+    encode_snapshot(mut s,x,version,ascii,big,workspace) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "invalid control transfer during serialization" }
+    }
+}

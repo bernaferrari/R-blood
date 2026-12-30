@@ -1,0 +1,442 @@
+namespace rblood
+
+priv fn histogram(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(j) = argument(names,"x",0) else { fail Error { message: "'x' must be numeric" } }
+    let is_date = args[j].classes.contains("Date")
+    let is_posix = args[j].classes.contains("POSIXct") || args[j].classes.contains("POSIXlt")
+    let xval = if is_date || is_posix { cal_atomic(args[j]) } else { args[j].clone() }
+    if !xval.is_numeric() { fail Error { message: "'x' must be numeric" } }
+    let limits = AxisRange {}
+    let data: Vec<f64> = []
+    for i in 0..xval.len() {
+        let x = plot_number(xval,i)
+        if x.is_finite() {
+            data.push(x)
+            wider(mut limits,x)
+        }
+    }
+    let breaks = Value { kind: .Double }
+    let bins = (data.len().to_f64().log2() + 1.0).ceil()
+    let from_rule = false
+    if argument(names,"breaks",1) is .Some(k) {
+        let value = args[k]
+        if value.nums.len() > 1 {
+            for i in 0..value.len() {
+                let x = plot_number(value,i)
+                if x.is_nan() { fail Error { message: "invalid breakpoints" } }
+                breaks.nums.push(x)
+            }
+            breaks.nums.sort_by { a,b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        } else if value.nums.len() == 1 {
+            bins = plot_number(value,0)
+        } else if value.kind == .Character {
+            let rule = std.text.lower(value.text(0))
+            let got_cal = false
+            if (is_date || is_posix) && !data.is_empty() {
+                let monday = io_flag(args, names, "start.on.monday", std.u64.MAX, true)
+                if (try cal_hist_breaks(xval, value, monday)) is .Ok(cb) {
+                    breaks = move cb
+                    got_cal = true
+                }
+            }
+            if !got_cal {
+                let method = match rule {
+                    "sturges" => "nclass.Sturges"
+                    "scott" => "nclass.scott"
+                    "fd" | "freedman-diaconis" => "nclass.FD"
+                    _ => fail Error { message: "invalid histogram rule" }
+                }
+                sample_sort(mut data)
+                bins = histogram_classes(method,data,5.0).nums[0]
+                from_rule = true
+            }
+        }
+    }
+    if from_rule && (bins > 2147483647.0 || !bins.is_finite()) {
+        bins = 1.0
+    }
+    if breaks.len() == 0 {
+        if bins < 1.0 || bins > 1000000.0 || !bins.is_finite() { fail Error { message: "invalid number of 'breaks'" } }
+        if data.is_empty() { fail Error { message: "invalid number of 'breaks'" } }
+        if limits.low == limits.high {
+            if limits.low == 0.0 { limits.high = 1.0 }
+            else if limits.low > 0.0 { limits.low = 0.0 } else { limits.high = 0.0 }
+            bins = 1.0
+        }
+        let step = tick_step(limits.high-limits.low,bins)
+        if step <= 0.0 || !step.is_finite() { fail Error { message: "invalid breakpoints" } }
+        let lo = (limits.low / step).floor()
+        let hi = (limits.high / step).ceil()
+        if !(hi-lo >= 1.0 && hi-lo <= 2000000.0) { fail Error { message: "invalid bin count" } }
+        let n = (hi-lo).to_u64()
+        for i in 0..=n { breaks.nums.push((lo+i.to_f64()) * step) }
+    }
+    let n = breaks.len() - 1
+    if n == 0 { fail Error { message: "invalid breakpoints" } }
+    let counts = Value { kind: .Integer, nums: Vec.filled(n,0.0) }
+    let mids = Value { kind: .Double }
+    let density = Value { kind: .Double }
+    let equidistant = true
+    let right = io_flag(args,names,"right",std.u64.MAX,!(is_date || is_posix))
+    let inclusive = io_flag(args,names,"include.lowest",std.u64.MAX,true)
+    let widths = Vec.from_fn(n) { i => breaks.nums[i+1]-breaks.nums[i] }
+    sample_sort(mut widths)
+    if widths[0] <= 0.0 { fail Error { message: "'breaks' are not strictly increasing" } }
+    let fuzz = io_number(args,names,"fuzz",std.u64.MAX,1e-7)
+    if !fuzz.is_finite() || fuzz < 0.0 { fail Error { message: "invalid 'fuzz' argument" } }
+    let delta = fuzz*(if n > 4 { type_seven(widths,0.5) } else if n <= 2 && !data.is_empty() { limits.high-limits.low } else { widths[0] })
+    let edges = breaks.nums.clone()
+    for i in 0..=n {
+        let up = if right { i>0 || !inclusive } else { i==n && inclusive }
+        edges[i] += if up { delta } else { -delta }
+    }
+    for x in data {
+        if x < edges[0] || x > edges[n] || (!inclusive && x == edges[if right { 0 } else { n }]) {
+            fail Error { message: "some 'x' not counted; maybe 'breaks' do not span range of 'x'" }
+        }
+        let lo: u64 = 0
+        let hi = n
+        while hi - lo > 1 {
+            let mid = (hi + lo) / 2
+            let edge = edges[mid]
+            if x > edge || (!right && x == edge) { lo = mid } else { hi = mid }
+        }
+        counts.nums[lo] += 1.0
+    }
+    for i in 0..n {
+        let width = breaks.nums[i+1] - breaks.nums[i]
+        if width <= 0.0 { fail Error { message: "'breaks' are not strictly increasing" } }
+        if !width.is_finite() || (width - (breaks.nums[1]-breaks.nums[0])).abs() > 1e-7 * width { equidistant = false }
+        density.nums.push(counts.nums[i] / (width * data.len().to_f64()))
+        mids.nums.push(0.5 * breaks.nums[i] + 0.5 * breaks.nums[i+1])
+    }
+    if io_flag(args,names,"plot",std.u64.MAX,true) {
+        let freq = io_flag(args,names,"freq",2,!io_flag(args,names,"probability",std.u64.MAX,!equidistant))
+        let yrange = AxisRange { low: 0.0, high: 0.0 }
+        for i in 0..n { wider(mut yrange,if freq { counts.nums[i] } else { density.nums[i] }) }
+        let xrange = AxisRange { low: breaks.nums[0], high: breaks.nums[n] }
+        start_plot(mut d,mut files,xrange,yrange,args,names,"x",if freq { "Frequency" } else { "Density" },true)?
+        let v = d.viewport
+        d.body.push("<g clip-path=\"url(#${d.clip})\">\n")
+        for i in 0..n {
+            let height = if freq { counts.nums[i] } else { density.nums[i] }
+            let fill = plot_color(args,names,"col",i,"#d3d3d3")?
+            let stroke = plot_color(args,names,"border",i,"black")?
+            plot_rect(mut d.body,v,breaks.nums[i],0.0,breaks.nums[i+1],height,fill,stroke)
+        }
+        d.body.push("</g>\n")
+    }
+    Value { kind: .List, classes: ["histogram"], names: ["breaks","counts","density","mids","xname","equidist"],
+            items: [breaks,counts,density,mids,string("x"),logical(equidistant)] }
+}
+
+priv fn image_edges(coords: Vec<f64>, n: u64) -> Vec<f64> fails { Error } {
+    if coords.len() == n + 1 {
+        for i in 1..coords.len() {
+            if coords[i] <= coords[i - 1] { fail Error { message: "increasing 'x' and 'y' values expected" } }
+        }
+        return coords.clone()
+    }
+    if coords.len() != n || n == 0 {
+        fail Error { message: "dimensions of z are not length-1 or equal to length of x/y" }
+    }
+    for i in 1..n {
+        if coords[i] <= coords[i - 1] { fail Error { message: "increasing 'x' and 'y' values expected" } }
+    }
+    let edges: Vec<f64> = Vec.with_capacity(n + 1)
+    if n == 1 {
+        edges.push(coords[0] - 0.5)
+        edges.push(coords[0] + 0.5)
+        return edges
+    }
+    edges.push(coords[0] - 0.5 * (coords[1] - coords[0]))
+    for i in 0..(n - 1) {
+        edges.push(0.5 * (coords[i] + coords[i + 1]))
+    }
+    edges.push(coords[n - 1] + 0.5 * (coords[n - 1] - coords[n - 2]))
+    edges
+}
+
+priv fn image_chart(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let pos_idx: Vec<u64> = []
+    for i in 0..args.len() {
+        let nm = names.get_cloned(i) ?? ""
+        if nm.is_empty() { pos_idx.push(i) }
+    }
+    let x_opt: Option<Value> = if argument(names, "x", std.u64.MAX) is .Some(xi) { .Some(args[xi].clone()) } else { .None }
+    let y_opt: Option<Value> = if argument(names, "y", std.u64.MAX) is .Some(yi) { .Some(args[yi].clone()) } else { .None }
+    let z_opt: Option<Value> = if argument(names, "z", std.u64.MAX) is .Some(zi) { .Some(args[zi].clone()) } else { .None }
+    if z_opt.is_none() && pos_idx.len() == 1 {
+        let a0 = args[pos_idx[0]]
+        if a0.kind == .List {
+            let xi = name_index(a0.names, "x", false)
+            let yi = name_index(a0.names, "y", false)
+            let zi = name_index(a0.names, "z", false)
+            if xi < a0.items.len() { x_opt = .Some(a0.items[xi].clone()) }
+            if yi < a0.items.len() { y_opt = .Some(a0.items[yi].clone()) }
+            if zi < a0.items.len() { z_opt = .Some(a0.items[zi].clone()) }
+        } else {
+            z_opt = .Some(a0.clone())
+        }
+    } else if pos_idx.len() >= 3 {
+        if x_opt.is_none() { x_opt = .Some(args[pos_idx[0]].clone()) }
+        if y_opt.is_none() { y_opt = .Some(args[pos_idx[1]].clone()) }
+        if z_opt.is_none() { z_opt = .Some(args[pos_idx[2]].clone()) }
+    } else if pos_idx.len() == 2 {
+        if x_opt.is_none() { x_opt = .Some(args[pos_idx[0]].clone()) }
+        if z_opt.is_none() { z_opt = .Some(args[pos_idx[1]].clone()) }
+    }
+    let .Some(z) = z_opt else { fail Error { message: "argument 'z' is missing" } }
+    if !z.is_numeric() { fail Error { message: "'z' must be numeric" } }
+    let nx = if z.dim.len() >= 1 { z.dim[0] } else { z.len() }
+    let ny = if z.dim.len() >= 2 { z.dim[1] } else { 1 }
+    if nx == 0 || ny == 0 { fail Error { message: "no non-missing arguments to z" } }
+    let xs: Vec<f64> = if x_opt is .Some(xv) {
+        let tmp: Vec<f64> = []
+        for i in 0..xv.len() { tmp.push(plot_number(xv, i)) }
+        tmp
+    } else if nx == 1 { [0.0] } else {
+        Vec.from_fn<f64>(nx) { i => i.to_f64() / (nx - 1).to_f64() }
+    }
+    let ys: Vec<f64> = if y_opt is .Some(yv) {
+        let tmp: Vec<f64> = []
+        for i in 0..yv.len() { tmp.push(plot_number(yv, i)) }
+        tmp
+    } else if ny == 1 { [0.0] } else {
+        Vec.from_fn<f64>(ny) { j => j.to_f64() / (ny - 1).to_f64() }
+    }
+    let xe = image_edges(xs, nx)?
+    let ye = image_edges(ys, ny)?
+    let palette: Vec<str> = [
+        "#ffffc8", "#ffec9e", "#ffd578", "#ffbb58", "#ff9e3f", "#ff802d",
+        "#f56224", "#e34220", "#cc241e", "#b00d1c", "#8e0019", "#6a0014",
+    ]
+    if argument(names, "col", std.u64.MAX) is .Some(ci) && args[ci].len() > 0 {
+        let tmp: Vec<str> = []
+        for k in 0..args[ci].len() {
+            tmp.push(if args[ci].kind == .Character { args[ci].text(k) } else { palette[k % palette.len()].clone() })
+        }
+        palette = move tmp
+    }
+    let nc = palette.len()
+    let has_breaks = false
+    let brk: Vec<f64> = []
+    if argument(names, "breaks", std.u64.MAX) is .Some(bi) && args[bi].kind != .Null {
+        if args[bi].len() != nc + 1 { fail Error { message: "must have one more break than colour" } }
+        for k in 0..args[bi].len() {
+            let bv = plot_number(args[bi], k)
+            if k > 0 && bv <= brk[k - 1] { fail Error { message: "'breaks' must be strictly increasing" } }
+            brk.push(bv)
+        }
+        has_breaks = true
+    }
+    let zlow = std.f64.INFINITY
+    let zhigh = -std.f64.INFINITY
+    if argument(names, "zlim", std.u64.MAX) is .Some(zi) && args[zi].len() >= 2 {
+        zlow = plot_number(args[zi], 0)
+        zhigh = plot_number(args[zi], 1)
+    } else if has_breaks {
+        zlow = brk[0]
+        zhigh = brk[nc]
+    } else {
+        for k in 0..(nx * ny) {
+            let zv = plot_number(z, k)
+            if zv.is_finite() {
+                if zv < zlow { zlow = zv }
+                if zv > zhigh { zhigh = zv }
+            }
+        }
+        if !zlow.is_finite() { zlow = 0.0; zhigh = 1.0 }
+        else if zlow == zhigh { zlow -= 0.5; zhigh += 0.5 }
+    }
+    let xrange = AxisRange { low: xe[0], high: xe[nx] }
+    let yrange = AxisRange { low: ye[0], high: ye[ny] }
+    if !io_flag(args, names, "add", std.u64.MAX, false) {
+        start_plot(mut d, mut files, xrange, yrange, args, names, "x", "y", true)?
+    }
+    let v = d.viewport
+    d.body.push("<g clip-path=\"url(#${d.clip})\">\n")
+    // Carry a sentinel at the end of each row so adjacent cells with
+    // identical colours can share one rectangle, including the last run.
+    let row = Vec.filled(nx+1,nc)
+    for j in 0..ny {
+        for i in 0..nx {
+            row[i] = nc
+            let zv = plot_number(z, i + j * nx)
+            if !zv.is_finite() { continue }
+            let bin: u64 = 0
+            if has_breaks {
+                if zv < brk[0] || zv > brk[nc] { continue }
+                bin = nc - 1
+                for k in 0..nc {
+                    if zv <= brk[k + 1] { bin = k; break }
+                }
+            } else {
+                let frac = (zv - zlow) / (zhigh - zlow)
+                if frac < 0.0 || frac > 1.0 { continue }
+                let idx_f = (frac * nc.to_f64()).floor()
+                bin = if idx_f >= nc.to_f64() { nc - 1 } else if idx_f < 0.0 { 0 } else { idx_f.to_u64() }
+            }
+            row[i] = bin
+        }
+        let start: u64 = 0
+        for i in 1..(nx+1) {
+            let bin = row[start]
+            if bin == row[i] { continue }
+            if bin < nc {
+                plot_rect(mut d.body,v,xe[start],ye[j],xe[i],ye[j+1],palette[bin],"none")
+            }
+            start = i
+        }
+    }
+    d.body.push("</g>\n")
+    Value {}
+}
+
+priv fn graph_pretty(args: Vec<Value>, names: Vec<str>, parameters: bool) -> Value fails { Error } {
+    if args.is_empty() { return Value { kind:.Double } }
+    let xi = match_evaluated(["x","..."],args,names)?[0] ?? 0
+    if args[xi].classes.contains("Date") || args[xi].classes.contains("POSIXct") || args[xi].classes.contains("POSIXlt") {
+        return pretty_time(args,names,xi)?
+    }
+    let limits = AxisRange {}
+    let data = if args[xi].kind==.Character { coerce_vector(args[xi],.Double) } else { args[xi].clone() }
+    for i in 0..data.len() { wider(mut limits,plot_number(data,i)) }
+    if !limits.low.is_finite() { return if parameters { Value {} } else { Value { kind:.Double } } }
+    let n = checked_count(io_number(args,names,"n",if names[xi] == "x" { 0 } else { 1 },5.0))?
+    let min_v = if argument(names,"min.n",2).is_some() { io_number(args,names,"min.n",2,(n/3).to_f64()) }
+        else if argument(names,"min",std.u64.MAX).is_some() { io_number(args,names,"min",std.u64.MAX,(n/3).to_f64()) }
+        else { (n/3).to_f64() }
+    let minimum = checked_count(min_v)?
+    let shrink = if argument(names,"shrink.sml",3).is_some() { math_arg(args,names,"shrink.sml",3,0.75)? }
+        else if argument(names,"shr",std.u64.MAX).is_some() { math_arg(args,names,"shr",std.u64.MAX,0.75)? }
+        else if argument(names,"shrink",std.u64.MAX).is_some() { math_arg(args,names,"shrink",std.u64.MAX,0.75)? }
+        else { 0.75 }
+    let h_arg = if argument(names, "high.u.bias", 4).is_some() { math_arg(args,names,"high.u.bias",4,1.5)? }
+        else if argument(names,"high.u",std.u64.MAX).is_some() { math_arg(args,names,"high.u",std.u64.MAX,1.5)? }
+        else if argument(names, "h", std.u64.MAX).is_some() { math_arg(args,names,"h",std.u64.MAX,1.5)? }
+        else if argument(names, "hi", std.u64.MAX).is_some() { math_arg(args,names,"hi",std.u64.MAX,1.5)? }
+        else { 1.5 }
+    let h = h_arg
+    let h5 = if argument(names,"u5.bias",5).is_some() { math_arg(args,names,"u5.bias",5,0.5+1.5*h)? }
+        else if argument(names,"u5",std.u64.MAX).is_some() { math_arg(args,names,"u5",std.u64.MAX,0.5+1.5*h)? }
+        else { 0.5+1.5*h }
+    let correction = checked_count(if argument(names,"eps.correct",6).is_some() { math_arg(args,names,"eps.correct",6,0.0)? }
+        else if argument(names,"eps",std.u64.MAX).is_some() { math_arg(args,names,"eps",std.u64.MAX,0.0)? }
+        else { 0.0 })?
+    let floor_scale = if argument(names,"f.min",7).is_some() { math_arg(args,names,"f.min",7,0.00000095367431640625)? }
+        else if argument(names,"f.m",std.u64.MAX).is_some() { math_arg(args,names,"f.m",std.u64.MAX,0.00000095367431640625)? }
+        else { 0.00000095367431640625 }
+    let bias = Value { kind: .Double,nums: [h,h5,floor_scale] }
+    let scale = pretty_scale(limits.low,limits.high,n,minimum,shrink,bias,correction)?
+    if scale.divisions >= MAX_LENGTH { fail Error { message: "too many pretty intervals" } }
+    let bounds = io_flag(args,names,"bounds",8,true)
+    let low = scale.lower*scale.step
+    let high = scale.upper*scale.step
+    if bounds { low = low.min(limits.low); high = high.max(limits.high) }
+    if parameters {
+        let count = integer(scale.divisions.to_i64())
+        if bounds { return Value { kind:.List,names:["l","u","n"],items:[number(low),number(high),count] } }
+        return Value { kind:.List,names:["ns","nu","n","unit"],items:[number(scale.lower),number(scale.upper),count,number(scale.step)] }
+    }
+    let out = Value { kind: .Double }
+    for i in 0..(scale.divisions+1) {
+        let t = i.to_f64()/std.num.max(1,scale.divisions).to_f64()
+        let value = if i == 0 { low } else if i == scale.divisions { high } else { (1.0-t)*low+t*high }
+        if correction == 0 && value.abs() < 1.0e-14*scale.step { value = 0.0 }
+        out.nums.push(value)
+    }
+    out
+}
+
+priv fn bar_plot(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(k) = argument(names,"height",0) else { fail Error { message: "'height' must be supplied" } }
+    let h = args[k]
+    if !h.is_numeric() || h.nums.is_empty() || h.dim.len() > 2 { fail Error { message:"'height' must be a vector or a matrix" } }
+    let matrix = h.dim.len() == 2
+    let beside = !matrix || io_flag(args,names,"beside",std.u64.MAX,false)
+    let horizontal = io_flag(args,names,"horiz",std.u64.MAX,false)
+    let rows = if matrix { h.dim[0] } else { h.len() }
+    let cols = if matrix { h.dim[1] } else { 1 }
+    if rows == 0 || cols == 0 || rows > MAX_LENGTH/cols || rows*cols != h.len() { fail Error { message:"invalid bar dimensions" } }
+    let widths = if argument(names,"width",1) is .Some(i) { args[i].clone() } else { number(1.0) }
+    let spaces = if argument(names,"space",2) is .Some(i) { args[i].clone() }
+        else if matrix && beside { par_numbers([0.0,1.0]) } else { number(0.2) }
+    let offset = if argument(names,"offset",std.u64.MAX) is .Some(i) { args[i].clone() } else { number(0.0) }
+    let mean_width: f64 = 0.0
+    if widths.len() == 0 { fail Error { message:"empty widths" } }
+    for i in 0..widths.len() {
+        let width = plot_number(widths,i)
+        if !width.is_finite() || width <= 0.0 { fail Error { message: "invalid bar width" } }
+        mean_width += width/widths.len().to_f64()
+    }
+    let bars = if beside { h.len() } else { cols }
+    let centers = Value { kind:.Double }
+    if beside { centers.dim = [rows,cols] }
+    let xr = AxisRange {}
+    let yr = AxisRange {}
+    let cursor: f64 = 0.0
+    let values: Vec<f64> = []
+    for i in 0..bars {
+        let pos = if matrix && beside && spaces.len()==2 { if i%rows==0 { 1 } else { 0 } } else { i }
+        let gap = plot_number(spaces,pos)*mean_width
+        if !gap.is_finite() { fail Error { message: "invalid bar spacing" } }
+        let w = plot_number(widths,if beside { i%rows } else { i })
+        values.push(w)
+        cursor += gap
+        wider(mut xr,cursor)
+        centers.nums.push(cursor+w/2.0)
+        cursor += w
+        wider(mut xr,cursor)
+    }
+    if !io_flag(args,names,"plot",std.u64.MAX,true) { return centers }
+    let log_str = io_string(args, names, "log", std.u64.MAX, "")
+    let log_val_axis = if horizontal { log_str.contains("x") } else { log_str.contains("y") }
+    let bases: Vec<f64> = []
+    let tops: Vec<f64> = []
+    let top: f64 = 0.0
+    for i in 0..h.len() {
+        let bar = if beside { i } else { i/rows }
+        if beside || i%rows == 0 { top = plot_number(offset,bar) }
+        if !log_val_axis || top > 0.0 { wider(mut yr,top) }
+        bases.push(top)
+        top += plot_number(h,i)
+        tops.push(top)
+        if !log_val_axis || top > 0.0 { wider(mut yr,top) }
+    }
+    let log_base: f64 = if log_val_axis {
+        let lb = if yr.low.is_finite() && yr.low > 0.0 { 0.5 * yr.low } else { 0.1 }
+        wider(mut yr, lb)
+        for i in 0..bases.len() { if !bases[i].is_finite() || bases[i] <= 0.0 { bases[i] = lb } }
+        lb
+    } else { 0.0 }
+    let _ = log_base
+    if !io_flag(args,names,"add",std.u64.MAX,false) {
+        if horizontal { start_plot(mut d,mut files,yr,xr,args,names,"","",true)? }
+        else { start_plot(mut d,mut files,xr,yr,args,names,"","",false)? }
+    } else if d.page == 0 { fail Error { message:"plot.new has not been called yet" } }
+    let v = d.viewport
+    d.body.push("<g clip-path=\"url(#${d.clip})\">\n")
+    for i in 0..h.len() {
+        if !tops[i].is_finite() || !bases[i].is_finite() { continue }
+        let bar = if beside { i } else { i/rows }
+        let x = centers.nums[bar]
+        let width = values[bar]/2.0
+        let fill = plot_color(args,names,"col",i,"#bdbdbd")?
+        let stroke = plot_color(args,names,"border",i,"black")?
+        if horizontal { plot_rect(mut d.body,v,bases[i],x-width,tops[i],x+width,fill,stroke) }
+        else { plot_rect(mut d.body,v,x-width,bases[i],x+width,tops[i],fill,stroke) }
+    }
+    d.body.push("</g>\n")
+    if io_flag(args,names,"axisnames",std.u64.MAX,true) {
+        let labels = if argument(names,"names.arg",3) is .Some(i) { coerce_vector(args[i],.Character).strings.clone() }
+            else if matrix { axis_labels(h,1) } else { h.names.clone() }
+        let groups = if labels.len() == cols && matrix && beside { rows } else { 1 }
+        for i in 0..std.num.min(labels.len(),bars/groups) {
+            let center = (centers.nums[i*groups]+centers.nums[(i+1)*groups-1])/2.0
+            if horizontal { svg_label(mut d.body,v.left-20.0,plot_y(v,center),labels[i],"") }
+            else { svg_label(mut d.body,plot_x(v,center),v.bottom+20.0,labels[i],"") }
+        }
+    }
+    centers
+}

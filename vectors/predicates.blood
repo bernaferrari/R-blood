@@ -1,0 +1,269 @@
+namespace rblood
+
+@derive(Copy)
+priv struct IdentityOptions {
+    numeric_equal: bool = true
+    one_na: bool = true
+    unordered_attributes: bool = true
+    ignore_environment: bool = false
+    ignore_bytecode: bool = true
+    ignore_srcref: bool = true
+}
+
+priv fn same_number(a: f64, b: f64, options: IdentityOptions) -> bool {
+    if a.is_nan() || b.is_nan() {
+        return a.is_nan() && b.is_nan() && (options.one_na || a.to_bits()==b.to_bits())
+    }
+    if options.numeric_equal { a==b } else { a.to_bits()==b.to_bits() }
+}
+
+priv fn same_value(a: Value, b: Value) -> bool { identical_value(a,b,IdentityOptions {}) }
+
+priv fn identity_options(args: Vec<Value>, names: Vec<str>) -> IdentityOptions {
+    IdentityOptions {
+        numeric_equal: io_flag(args,names,"num.eq",2,true),
+        one_na: io_flag(args,names,"single.NA",3,true),
+        unordered_attributes: io_flag(args,names,"attrib.as.set",4,true),
+        ignore_bytecode: io_flag(args,names,"ignore.bytecode",5,true),
+        ignore_srcref: io_flag(args,names,"ignore.srcref",7,true),
+        ignore_environment: io_flag(args,names,"ignore.environment",6,false)
+    }
+}
+
+priv fn identical_value(a: Value, b: Value, options: IdentityOptions) -> bool {
+    identical_with(a,b,options) { x,y =>
+        if options.ignore_environment { x.strings == y.strings } else { x.id == y.id }
+    }
+}
+
+priv fn same_vector_names(a: Value, b: Value) -> bool {
+    if a.names.len() != b.names.len() { return false }
+    for i in 0..a.names.len() {
+        let ana = i < a.name_na.len() && a.name_na[i]
+        let bna = i < b.name_na.len() && b.name_na[i]
+        if ana != bna { return false }
+        if !ana && a.names[i] != b.names[i] { return false }
+    }
+    true
+}
+
+priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_function: (Value,Value) -> bool) -> bool {
+    let a_miss = a.kind == .Missing || (a.kind == .Symbol && a.strings.len() == 1 && a.strings[0].is_empty())
+    let b_miss = b.kind == .Missing || (b.kind == .Symbol && b.strings.len() == 1 && b.strings[0].is_empty())
+    if a_miss && b_miss { return true }
+    if a.kind == .Environment && b.kind == .Environment { return options.ignore_environment || a.id == b.id }
+    let skip_ref = options.ignore_srcref && a.kind == .Closure
+    let left_count = a.attrs.len() - (if skip_ref && a.attrs.contains("srcref") { 1u64 } else { 0u64 })
+    let right_count = b.attrs.len() - (if skip_ref && b.attrs.contains("srcref") { 1u64 } else { 0u64 })
+    if a.formal != b.formal || a.s4 != b.s4 || a.dots != b.dots || a.pairlist != b.pairlist || a.kind != b.kind || a.len() != b.len() ||
+        a.classes != b.classes || !same_vector_names(a, b) || a.empty_names != b.empty_names || a.dim != b.dim || (!a.dim.is_empty() && a.axis_names != b.axis_names) || a.levels != b.levels ||
+        a.missing_level != b.missing_level || left_count != right_count { return false }
+    if a.kind == .Closure {
+        if !same_function(a,b) { return false }
+    } else if a.id != b.id { return false }
+    if a.kind == .Expression && a.bytecode.is_some() != b.bytecode.is_some() { return false }
+    for i in 0..a.names.len() {
+        if (a.name_na.get_cloned(i) ?? false)!=(b.name_na.get_cloned(i) ?? false) ||
+            (a.name_bytes.get_cloned(i) ?? false)!=(b.name_bytes.get_cloned(i) ?? false) { return false }
+    }
+    if !options.unordered_attributes {
+        let left: Vec<str> = []
+        let right: Vec<str> = []
+        for key in a.attrs.keys_view() { if !skip_ref || key != "srcref" { left.push(key.clone()) } }
+        for key in b.attrs.keys_view() { if !skip_ref || key != "srcref" { right.push(key.clone()) } }
+        if left!=right { return false }
+    }
+    for key in a.attrs.keys_view() {
+        if skip_ref && key == "srcref" { continue }
+        let .Some(x) = a.attrs.get_view(key) else { return false }
+        let .Some(y) = b.attrs.get_view(key) else { return false }
+        if !identical_with(x,y,options,same_function) { return false }
+    }
+    if a.custom.is_some() || b.custom.is_some() {
+        if a.custom is .Some(left) && b.custom is .Some(right) && left.cls.package == "rblood" && right.cls.package == "rblood" {
+            return same_runs(left.data[0],right.data[0],options)
+        }
+        for i in 0..a.len() {
+            if !identical_with(a.at(i),b.at(i),options,same_function) { return false }
+        }
+        return true
+    }
+    if a.mapping.is_some() || b.mapping.is_some() || a.sequence.is_some() || b.sequence.is_some() { return compact_identical(a,b,options) }
+    for i in 0..a.len() {
+        if a.is_na(i) != b.is_na(i) { return false }
+        if a.is_na(i) { continue }
+        if recursive_value(a) {
+            if !identical_with(a.items[i],b.items[i],options,same_function) { return false }
+        } else if a.kind is .Symbol | .Builtin {
+            if a.strings!=b.strings { return false }
+        } else if a.kind==.Character {
+            if byte_mark(a,i)!=byte_mark(b,i) { return false }
+            if byte_mark(a,i) || (!latin1_mark(a,i) && !latin1_mark(b,i) && (has_raw_bytes(a,i) || has_raw_bytes(b,i))) {
+                if value_raw_bytes(a,i) != value_raw_bytes(b,i) { return false }
+            } else if decode_latin1_or_text(a,i) != decode_latin1_or_text(b,i) { return false }
+        } else if i<a.nums.len() && i<b.nums.len() {
+            if !same_number(a.nums[i],b.nums[i],options) { return false }
+            if a.kind==.Complex && !same_number(a.imag.get_cloned(i) ?? 0.0,b.imag.get_cloned(i) ?? 0.0,options) { return false }
+        }
+    }
+    true
+}
+
+priv fn vector_predicate(name: str, args: Vec<Value>, names: Vec<str>) -> Value {
+    let x = args[0]
+    if name=="inherits" && args.len()>1 && io_flag(args,names,"which",2,false) {
+        let classes = class_names(x)
+        let result = Value { kind:.Integer }
+        for requested in args[1].strings {
+            let k = name_index(classes,requested,false)
+            result.nums.push(if k==NA_INDEX { 0.0 } else { (k+1).to_f64() })
+        }
+        return result
+    }
+    let yes = match name {
+        "is.numeric" => (x.kind is .Integer | .Double) && !x.classes.contains("factor")
+        "is.integer" => x.kind is .Integer && !x.classes.contains("factor")
+        "is.double" | "is.real" => x.kind is .Double
+        "is.character" => x.kind is .Character
+        "is.list" => x.kind is .List
+        "is.pairlist" => x.kind==.Null || x.pairlist
+        "is.raw" => x.kind is .Raw
+        "is.logical" => x.kind is .Logical
+        "is.complex" => x.kind is .Complex
+        "is.atomic" => x.kind is .Logical | .Integer | .Double | .Complex | .Character | .Raw
+        "is.vector" => {
+            let mode = string_arg(args, names, "mode", 1, "any")
+            !x.pairlist && x.classes.is_empty() && x.dim.is_empty() && x.attrs.is_empty() && x.levels.is_empty() &&
+                (x.kind is .Raw | .Logical | .Integer | .Double | .Complex | .Character | .List | .Expression) &&
+                (mode == "any" || mode == storage_name(x.kind) || (mode == "numeric" && x.kind is .Double | .Integer))
+        }
+        "is.function" => x.kind is .Closure | .Builtin
+        "is.primitive" => x.kind == .Builtin && primitive_name(x.strings.get_cloned(0) ?? "")
+        "is.environment" => x.kind is .Environment
+        "is.null" => x.kind is .Null
+        "is.object" => !x.classes.is_empty()
+        "is.factor" => x.classes.contains("factor")
+        "is.ordered" => x.classes.contains("ordered")
+        "is.data.frame" => x.classes.contains("data.frame")
+        "is.array" => !x.dim.is_empty()
+        "is.matrix" => x.dim.len() == 2
+        "isTRUE" | "isFALSE" => x.kind == .Logical && x.len() == 1 && !x.is_na(0) && (x.nums[0] != 0.0) == (name == "isTRUE")
+        "inherits" => {
+            let classes = class_names(x)
+            let found = false
+            if args.len() > 1 {
+                for key in args[1].strings {
+                    if classes.contains(key) { found = true; break }
+                }
+            }
+            found
+        }
+        "identical" => args.len()>1 && identical_value(x,args[1],identity_options(args,names))
+        _ => false
+    }
+    logical(yes)
+}
+
+priv fn any_na_recursive(x: Value) -> bool {
+    if recursive_value(x) {
+        for i in 0..x.len() {
+            if any_na_recursive(x.items[i]) { return true }
+        }
+        return false
+    }
+    if (try missing_predicate("anyNA", x)) is .Ok(v) { v.nums.get_cloned(0) == .Some(1.0) } else { false }
+}
+
+priv fn missing_predicate(name: str, x: Value) -> Value fails { Error } {
+    if (name is "is.nan" | "is.finite" | "is.infinite") && recursive_value(x) {
+        fail Error { message: "default method not implemented for type '${storage_name(x.kind)}'" }
+    }
+    let out = Value { kind: .Logical, names: x.names.clone(), dim: x.dim.clone() }
+    if x.attrs.lookup("dimnames") is .Some(labels) { out.attrs.insert("dimnames", move labels) }
+    for i in 0..x.len() {
+        let absent = x.is_na(i) || x.is_nan(i) || (x.classes.contains("numeric_version") && i<x.items.len() && x.items[i].len()==0)
+        let infinite = !absent && ((i < x.nums.len() && x.nums[i].is_infinite()) ||
+            (i < x.imag.len() && x.imag[i].is_infinite()))
+        let yes = match name {
+            "is.infinite" => infinite
+            "is.finite" => !absent && !infinite && (x.is_numeric() || x.kind == .Complex)
+            "is.nan" => x.is_nan(i)
+            _ => absent || (i < x.items.len() && x.items[i].len() == 1 && (x.items[i].is_na(0) || x.items[i].is_nan(0)))
+        }
+        if name == "anyNA" && yes { return logical(true) }
+        if name == "anyNA" { continue }
+        out.nums.push(if yes { 1.0 } else { 0.0 })
+    }
+    if name == "anyNA" { return logical(false) }
+    out
+}
+
+priv fn choose_elements(args: Vec<Value>) -> Value fails { Error } {
+    if args.len() != 3 { fail Error { message: "ifelse requires test, yes and no" } }
+    let condition = coerce_vector(args[0], .Logical)
+    let kind: Type = .Logical
+    for i in 0..condition.len() {
+        if condition.is_na(i) { continue }
+        let k: u64 = if condition.nums[i] != 0.0 { 1 } else { 2 }
+        kind = common_type(kind, args[k].kind)
+    }
+    let out = Value { kind, names: args[0].names.clone(), dim: args[0].dim.clone(), attrs: args[0].attrs.clone() }
+    for i in 0..condition.len() {
+        let j: u64 = if condition.nums[i] != 0.0 { 1 } else { 2 }
+        if condition.is_na(i) || args[j].len() == 0 { append_na(mut out) }
+        else { append_element(mut out, args[j], i % args[j].len()) }
+    }
+    out
+}
+
+priv fn convert_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name is "as.null" | "as.null.default" { return Value {} }
+    let x = args[0]
+    if name == "as.character" && x.kind == .Symbol { return string(x.text(0)) }
+    if name is "as.single" | "as.single.default" {
+        let out = convert_vector("as.double",args,names)?
+        out.attrs.insert("Csingle",logical(true))
+        return out
+    }
+    if name=="as.list" { return list_from_vector(x) }
+    if name=="as.expression" && x.kind==.Expression { return x.clone() }
+    if name=="as.pairlist" { return pairs_from_vector(x)? }
+    if name == "unlist" {
+        if x.kind != .List { return x.clone() }
+        let recursive = numeric_arg(args, names, "recursive", 1, 1.0) != 0.0
+        let use_names = numeric_arg(args, names, "use.names", 2, 1.0) != 0.0
+        let parts: Vec<Value> = []
+        for item in x.items {
+            if recursive && item.kind == .List { parts.push(convert_vector("unlist", [item.clone()], [""])?) }
+            else { parts.push(item.clone()) }
+        }
+        let flat = concatenate(parts, x.names)?
+        if !use_names { flat.names.clear() }
+        return flat
+    }
+    let mode = if name == "as.vector" { string_arg(args, names, "mode", 1, "any") } else { name[3..name.len()].clone() }
+    if mode=="pairlist" { return pairs_from_vector(x)? }
+    if mode=="any" && x.pairlist { return list_from_vector(x) }
+    if mode=="expression" {
+        if x.kind is .Language | .Symbol { return as_expression([x.clone()],[]) }
+        let elements = list_from_vector(x)
+        let result=as_expression(move elements.items,move elements.names)
+        if x.kind==.List && name=="as.expression" { result.attrs=x.attrs.clone() }
+        return result
+    }
+    if x.kind==.Language && (mode is "double" | "numeric" | "integer" | "raw" | "complex" | "logical") {
+        fail Error { message:"'language' object cannot be coerced to type '$mode'" }
+    }
+    if x.is_reference() && mode != "list" {
+        fail Error { message: "cannot coerce type '${storage_name(x.kind)}' to vector of type '$mode'" }
+    }
+    let kind = if mode == "any" && x.classes.contains("factor") { Type.Character } else if mode == "any" { x.kind } else { vector_type(mode)? }
+    let result = coerce_vector(x, kind)
+    if kind is .List {
+        result.names = x.names.clone()
+        result.name_na=x.name_na.clone()
+        result.name_bytes=x.name_bytes.clone()
+    }
+    refresh_syntax(mut result)
+    result
+}

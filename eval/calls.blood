@@ -1,0 +1,566 @@
+namespace rblood
+
+/// Actual expressions are evaluated in the caller. The callee owns defaults.
+/// Forwarding ... shares promise IDs, so side effects happen at most once.
+priv fn collect_actuals(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Vec<Actual> fails { Error } {
+    let actuals: Vec<Actual> = []
+    for i in 1..call.args.len() {
+        let id = call.args[i]
+        if s.code[id].kind is .Symbol && s.code[id].text == "..." {
+            let frame = dots_frame(s, env)?
+            for item in s.frames[frame].dots { actuals.push(item.clone()) }
+        } else {
+            let name = call.names[i - 1].clone()
+            actuals.push(Actual { name, promise: s.promises.len() })
+            s.promises.push(Promise { node: id, env, absent: s.code[id].kind is .Missing })
+        }
+    }
+    actuals
+}
+
+priv fn dots_frame(s: Runtime, env: u64) -> u64 fails { Error } {
+    let .Some(scope) = dots_scope(s,env) else {
+        fail Error { message: "'...' used in an incorrect context" }
+    }
+    scope
+}
+
+priv fn value_actual(mut s: Runtime, name: str, move value: Value) -> Actual fails { Error } {
+    let id = s.promises.len()
+    let handle = heap_store(mut s.heap,move value,0)?
+    s.promises.push(Promise { result: .Some(handle) })
+    Actual { name: name.clone(), promise: id }
+}
+
+// A tagged empty actual is consumed even if a later positional value
+// fills the same formal. Reconstructing consumption from slots loses it.
+priv struct PartialArgument {
+    actual: u64
+    formal: u64
+}
+
+priv struct ArgumentMatches {
+    slots: Vec<Option<u64>>
+    consumed: Vec<bool>
+    partial: Vec<PartialArgument> = []
+    ambiguous_error: Option<str> = .None
+}
+
+priv fn match_arguments_raw(formals: Vec<str>, actuals: Vec<Actual>, empty: Vec<bool>) -> ArgumentMatches fails { Error } {
+    let result = ArgumentMatches { slots: Vec.filled(formals.len(),.None),consumed: Vec.filled(actuals.len(),false) }
+    let dots = formals.len()
+    for j in 0..formals.len() {
+        if formals[j] == "..." { dots = j; continue }
+        for i in 0..actuals.len() {
+            if actuals[i].name.is_empty() || actuals[i].name != formals[j] { continue }
+            if result.slots[j].is_some() {
+                fail Error { message: "formal argument \"${formals[j]}\" matched by multiple actual arguments" }
+            }
+            if result.consumed[i] { fail Error { message: "argument ${i+1} matches multiple formal arguments" } }
+            result.slots[j] = .Some(i)
+            result.consumed[i] = true
+        }
+    }
+    // Only exact matches cross the dots boundary. A second partial
+    // candidate is ambiguous even if the first has already been used.
+    for j in 0..dots {
+        if result.slots[j].is_some() { continue }
+        for i in 0..actuals.len() {
+            let key = actuals[i].name
+            if key.is_empty() || !formals[j].starts_with(key) { continue }
+            if result.consumed[i] {
+                if formals.contains(key) { continue }
+                result.ambiguous_error = .Some("argument ${i+1} matches multiple formal arguments")
+                return result
+            }
+            if result.slots[j].is_some() {
+                fail Error { message: "formal argument \"${formals[j]}\" matched by multiple actual arguments" }
+            }
+            result.slots[j] = .Some(i)
+            result.consumed[i] = true
+            result.partial.push(PartialArgument { actual: i,formal: j })
+        }
+    }
+    let next: u64 = 0
+    for i in 0..actuals.len() {
+        if result.consumed[i] || !actuals[i].name.is_empty() { continue }
+        while next < dots {
+            let .Some(previous) = result.slots[next] else { break }
+            if empty[previous] { break }
+            next += 1
+        }
+        if next >= dots { break }
+        result.slots[next] = .Some(i)
+        result.consumed[i] = true
+        next += 1
+    }
+    result
+}
+
+priv fn match_arguments(formals: Vec<str>, actuals: Vec<Actual>, empty: Vec<bool>) -> ArgumentMatches fails { Error } {
+    let m = match_arguments_raw(formals, actuals, empty)?
+    if m.ambiguous_error is .Some(msg) { fail Error { message: msg.clone() } }
+    m
+}
+
+priv fn match_promises(s: Runtime, formals: Vec<str>, actuals: Vec<Actual>) -> ArgumentMatches fails { Error } {
+    let empty: Vec<bool> = []
+    for a in actuals { empty.push(s.promises[a.promise].absent) }
+    match_arguments(formals,actuals,empty)?
+}
+
+priv fn warn_partial_arguments(mut s: Runtime, env: u64, formals: Vec<str>, actuals: Vec<Actual>, matches: ArgumentMatches) fails { Error, Jump } {
+    if matches.partial.is_empty() { return }
+    let enabled = s.options.lookup("warnPartialMatchArgs") ?? logical(false)
+    if enabled.kind != .Logical || enabled.len() != 1 || enabled.is_na(0) || enabled.nums[0] == 0.0 { return }
+    let call_expr = s.current_call
+    let location = condition_origin(mut s,env,call_expr)?
+    let visible = s.visible
+    for pair in matches.partial {
+        let key = actuals[pair.actual].name
+        let full = formals[pair.formal]
+        let text = "partial argument match of '$key' to '$full'"
+        let cond = Value { kind: .List,classes: ["partialMatchWarning","warning","condition"],
+            names: ["message","call","argument","formal"],items: [string(text),location.clone(),symbol(key),symbol(full)] }
+        signal_resumable(mut s,cond,true,text,location,false)?
+    }
+    s.visible = visible
+}
+
+priv fn report_unused(unused: Vec<str>) fails { Error } {
+    if unused.is_empty() { return }
+    let plural = if unused.len() == 1 { "" } else { "s" }
+    fail Error { message: "unused argument$plural (${std.text.join(unused,", ")})" }
+}
+
+// Share positional matching between interpreted functions and primitive
+// wrappers. Only reconstruct an argument for the unused-argument diagnostic.
+priv fn checked_arguments(s: Runtime, formals: Vec<str>, actuals: Vec<Actual>) -> ArgumentMatches fails { Error } {
+    let matches = match_promises(s,formals,actuals)?
+    if formals.contains("...") { return matches }
+    let unused: Vec<str> = []
+    for i in 0..actuals.len() {
+        if matches.consumed[i] { continue }
+        let p = s.promises[actuals[i].promise]
+        let expr = if p.result is .Some(x) { deparse_value(heap_value(s.heap,x)?) } else if p.lazy_record.is_some() { "<lazy-load>" } else { syntax_text(s,p.node,0) }
+        unused.push(argument_text(actuals[i].name,expr))
+    }
+    report_unused(unused)?
+    matches
+}
+
+// Special forms use the same matcher without expanding dots in their
+// quoted arguments or installing temporary promises in the caller.
+priv fn syntax_slots(s: Runtime, call: rblood.syntax.Node, formals: Vec<str>) -> Vec<Option<u64>> fails { Error } {
+    let tags: Vec<Actual> = []
+    let empty: Vec<bool> = []
+    for i in 0..call.names.len() {
+        tags.push(Actual { name: call.names[i].clone(),promise: i })
+        empty.push(s.code[call.args[i+1]].kind == .Missing)
+    }
+    let matches = match_arguments(formals,tags,empty)?
+    if !formals.contains("...") {
+        let unused: Vec<str> = []
+        for i in 0..tags.len() {
+            if !matches.consumed[i] { unused.push(argument_text(tags[i].name,syntax_text(s,call.args[i+1],0))) }
+        }
+        report_unused(unused)?
+    }
+    matches.slots
+}
+
+priv fn match_formals(s: Runtime, formals: Vec<str>, actuals: Vec<Actual>) -> Vec<Option<u64>> fails { Error } {
+    let matches = checked_arguments(s,formals,actuals)?
+    matches.slots
+}
+
+priv fn match_evaluated(formals: Vec<str>, args: Vec<Value>, names: Vec<str>) -> Vec<Option<u64>> fails { Error } {
+    let tags: Vec<Actual> = []
+    for i in 0..args.len() { tags.push(Actual { name: names.get_cloned(i) ?? "", promise: i }) }
+    let empty: Vec<bool> = []
+    for arg in args { empty.push(arg.kind == .Missing) }
+    let matches = match_arguments(formals,tags,empty)?
+    let slots = matches.slots
+    if formals.contains("...") { return slots }
+    let unused: Vec<str> = []
+    for i in 0..args.len() {
+        if !matches.consumed[i] { unused.push(argument_text(tags[i].name,deparse_value(args[i]))) }
+    }
+    report_unused(unused)?
+    slots
+}
+
+priv fn invoke_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+    enter_closure(mut s, caller, id, actuals, .None)?
+}
+
+priv fn prepare_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>, move method: Option<Dispatch>) -> u64 fails { Error, Jump } {
+    let fun = s.code[s.closures[id].node].clone()
+    let frame = Frame { caller, parent: .Some(s.closures[id].env), actuals: actuals.clone(),
+        first: fun.names.get_cloned(0) ?? "", invocation: s.current_call, method }
+    let empty: Vec<bool> = []
+    for a in actuals { empty.push(s.promises[a.promise].absent) }
+    let matches = match_arguments_raw(fun.names, actuals, empty)?
+    warn_partial_arguments(mut s,caller,fun.names,actuals,matches)?
+    if matches.ambiguous_error is .Some(msg) { fail Error { message: msg.clone() } }
+    if !fun.names.contains("...") {
+        let unused: Vec<str> = []
+        for i in 0..actuals.len() {
+            if matches.consumed[i] { continue }
+            let p = s.promises[actuals[i].promise]
+            let expr = if p.result is .Some(x) { deparse_value(heap_value(s.heap,x)?) } else if p.lazy_record.is_some() { "<lazy-load>" } else { syntax_text(s,p.node,0) }
+            unused.push(argument_text(actuals[i].name,expr))
+        }
+        report_unused(unused)?
+    }
+    let env = s.frames.len()
+    let slots = matches.slots
+    for j in 0..fun.names.len() {
+        let name = fun.names[j]
+        if name == "..." {
+            frame.has_dots = true
+            for i in 0..actuals.len() {
+                if !matches.consumed[i] { frame.dots.push(actuals[i].clone()) }
+            }
+            continue
+        }
+        if slots[j] is .Some(i) && !s.promises[actuals[i].promise].absent {
+            frame.locals.insert(name.clone(), .Lazy(actuals[i].promise))
+        } else {
+            frame.locals.insert(name.clone(), .Lazy(s.promises.len()))
+            s.promises.push(Promise { node: fun.args[j], env, absent: true })
+        }
+    }
+    formal_method_bindings(mut s,id,mut frame)?
+    frame.function_id = .Some(id)
+    s.frames.push(move frame)
+    env
+}
+
+priv fn invoke_values(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if fun.kind is .Closure {
+        let mark = checkpoint(s)
+        defer release_call(mut s, mark)
+        let actuals: Vec<Actual> = []
+        for i in 0..args.len() { actuals.push(value_actual(mut s, names[i], args[i].clone())?) }
+        return invoke_closure(mut s, env, fun.id, actuals)?
+    }
+    if fun.kind is .Builtin {
+        if fun.strings[0] == "switch" { return select_switch_values(mut s, args, names)? }
+        return builtin(mut s, env, fun.strings[0], args, names)?
+    }
+    fail Error { message: "attempt to apply non-function" }
+}
+
+priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let head = s.code[call.args[0]].clone()
+    let symbol = head.kind is .Symbol | .Quoted | .String
+    if symbol && is_special(head.text) && locate_binding(s,env,head.text).is_none() && reaches_frame(s,env,2) {
+        debug_primitive(mut s,env,head.text)?
+        return special(mut s, env, call, head.text)?
+    }
+    let fun = if symbol { lookup_symbol(mut s, env, head.text, true)? } else { eval(mut s, env, call.args[0])? }
+    if fun.kind is .Closure {
+        // A binding generic with no methods still needs the original
+        // argument syntax for deparse.level and pairwise S4 dispatch.
+        if head.text is "cbind" | "rbind" && fun.s4 && s.methods.generics.get_view(head.text) is .Some(g) &&
+            g.entries.is_empty() && g.fallback.kind==.Builtin && g.signature==["..."] && g.definition.id==fun.id {
+            return eval_primitive_call(mut s,env,call,head.text)?
+        }
+        let mark = checkpoint(s)
+        defer release_call(mut s, mark)
+        let actuals = collect_actuals(mut s, env, call)?
+        return invoke_closure(mut s, env, fun.id, actuals)?
+    }
+    if !(fun.kind is .Builtin) { fail Error { message: "attempt to apply non-function" } }
+    eval_primitive_call(mut s,env,call,fun.strings[0])?
+}
+
+priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    debug_primitive(mut s,env,name)?
+    if name=="getOption" && call.args.len()==3 && call.names[0].is_empty() && (call.names[1] is "" | "default") {
+        let key=eval(mut s,env,call.args[1])?
+        if key.kind!=.Character || key.len()!=1 { fail Error { message:"'x' must be a character string" } }
+        if s.options.lookup(key.text(0)) is .Some(value) { return value }
+        let default=s.code[call.args[2]]
+        if default.kind==.Missing { return Value {} }
+        if default.kind==.Symbol && s.frames[env].locals.get_view(default.text) is .Some(.Lazy(id)) && promise_missing(s,id,false)? { return Value {} }
+        return eval(mut s,env,call.args[2])?
+    }
+    if lookup_syntax_name(name) { return lookup_call(mut s,env,call,name)? }
+    if mapping_name(name) { return mapping_call(mut s,env,call,name)? }
+    if name is "callNextMethod" | "callGeneric" { return formal_continuation(mut s,env,call,name)? }
+    if is_special(name) { return special(mut s,env,call,name)? }
+    check_primitive_tags(name,call.names)?
+    if stored_primitive(s,env,name,call)? is .Some(value) {
+        s.visible = true
+        return value.clone()
+    }
+    if name == "anyNA" {
+        let nargs = call.args.len() - 1
+        if nargs == 0 || nargs > 2 {
+            fail Error { message: "anyNA takes 1 or 2 arguments" }
+        }
+        let has_dot = false
+        for i in 1..call.args.len() {
+            let child = s.code[call.args[i]]
+            if child.kind is .Symbol && child.text == "..." { has_dot = true; break }
+        }
+        if !has_dot {
+            let x_pos: Option<u64> = .None
+            let r_pos: Option<u64> = .None
+            let unused_pos: Option<u64> = .None
+            let unused_name = ""
+            // Match exact names first
+            for i in 0..nargs {
+                let lbl = call.names[i]
+                if lbl == "x" { x_pos = .Some(i) }
+                else if lbl == "recursive" { r_pos = .Some(i) }
+            }
+            // Partial match remaining named args
+            for i in 0..nargs {
+                let lbl = call.names[i]
+                if lbl.is_empty() || lbl == "x" || lbl == "recursive" { continue }
+                let mx = "x".starts_with(lbl)
+                let mr = "recursive".starts_with(lbl)
+                if mx && x_pos.is_none() { x_pos = .Some(i) }
+                else if mr && r_pos.is_none() { r_pos = .Some(i) }
+                else if unused_pos.is_none() { unused_pos = .Some(i); unused_name = lbl.clone() }
+            }
+            // Positional fallback
+            for i in 0..nargs {
+                if !call.names[i].is_empty() { continue }
+                if x_pos.is_none() { x_pos = .Some(i) }
+                else if r_pos.is_none() { r_pos = .Some(i) }
+                else if unused_pos.is_none() { unused_pos = .Some(i) }
+            }
+            if nargs == 1 && x_pos.is_none() {
+                let lbl = call.names[0]
+                fail Error { message: "supplied argument name '$lbl' does not match 'x'" }
+            }
+            if x_pos.is_none() && unused_pos is .Some(ui) {
+                let rhs = syntax_text(s,call.args[ui+1],0)
+                fail Error { message: "unused argument ($unused_name = $rhs)" }
+            }
+            if x_pos is .Some(xi) && s.code[call.args[xi + 1]].kind is .Missing {
+                fail Error { message: "argument 1 is empty" }
+            }
+            if r_pos is .Some(ri) && s.code[call.args[ri + 1]].kind is .Missing {
+                fail Error { message: "argument 2 is empty" }
+            }
+            if x_pos is .Some(xi) {
+                let x_val = eval(mut s, env, call.args[xi + 1])?
+                let raw_args: Vec<Value> = []
+                let raw_names: Vec<str> = []
+                for i in 0..nargs {
+                    if i == xi { raw_args.push(x_val.clone()) }
+                    else { raw_args.push(eval(mut s, env, call.args[i + 1])?) }
+                    raw_names.push(call.names[i].clone())
+                }
+                if !x_val.classes.is_empty() && builtin_dispatch(mut s, env, name, raw_args.clone(), raw_names.clone())? is .Some(dispatched) {
+                    return dispatched
+                }
+                if unused_pos is .Some(ui) {
+                    let rhs_txt = syntax_text(s, call.args[ui + 1], 0)
+                    fail Error { message: "unused argument ($unused_name = $rhs_txt)" }
+                }
+                let rec = if r_pos is .Some(ri) { condition_true(raw_args[ri])? } else { false }
+                s.visible = true
+                if rec { return logical(any_na_recursive(x_val)) }
+                let .Some(ans) = vectors("anyNA", [x_val], [""])? else { return logical(false) }
+                return ans
+            }
+        }
+    }
+    if name is "any" | "all" {
+        for i in 1..call.args.len() {
+            if s.code[call.args[i]].kind is .Missing {
+                fail Error { message: "argument $i is empty" }
+            }
+        }
+    }
+    if name is "invokeRestart" | "tryInvokeRestart" {
+        let nargs = call.args.len() - 1
+        if nargs == 0 {
+            fail Error { message: "argument \"r\" is missing, with no default" }
+        }
+        let selected = argument(call.names, "r", 0) ?? 0
+        let r_val = eval(mut s, env, call.args[selected + 1])?
+        if r_val.kind == .Null {
+            fail Error { message: "missing value where TRUE/FALSE needed" }
+        }
+        let object = r_val.classes.contains("restart")
+        if object && r_val.items.len() < 2 { fail Error { message: "bad restart" } }
+        let key = if object { r_val.items[0].text(0) } else { r_val.text(0) }
+        let found: Option<u64> = .None
+        let ri = s.restarts.len()
+        while ri > 0 {
+            ri -= 1
+            let rr = s.restarts[ri]
+            if object {
+                if rr.exit.kind != .Environment || r_val.items[1].kind != .Environment || rr.exit.id != r_val.items[1].id { continue }
+                if rr.owner.is_none() && r_val.id != rr.id { continue }
+            } else if key != rr.name { continue }
+            found = .Some(ri)
+            break
+        }
+        if found.is_none() {
+            if key == "abort" && (!object || r_val.id == 0) { fail Jump.Reported(Error { message: "execution halted" }) }
+            if object { fail Error { message: "restart not on stack" } }
+            if name == "tryInvokeRestart" { s.visible = false; return Value {} }
+            fail Error { message: "no 'restart' '$key' found" }
+        }
+        let args: Vec<Value> = []
+        let names: Vec<str> = []
+        for i in 0..nargs {
+            if i == selected { args.push(r_val.clone()) }
+            else { args.push(eval(mut s, env, call.args[i + 1])?) }
+            names.push(call.names[i].clone())
+        }
+        return restart_builtin(mut s, env, name, args, names)?
+    }
+    if name == "file.copy" {
+        let from_pos = argument(call.names, "from", 0)
+        if from_pos is .Some(fi) {
+            let from_val = eval(mut s, env, call.args[fi + 1])?
+            if from_val.len() == 0 {
+                s.visible = true
+                return Value { kind: .Logical }
+            }
+            let args: Vec<Value> = []
+            let names: Vec<str> = []
+            for i in 1..call.args.len() {
+                if i == fi + 1 { args.push(from_val.clone()) }
+                else { args.push(eval(mut s, env, call.args[i])?) }
+                names.push(call.names[i - 1].clone())
+            }
+            return builtin(mut s, env, name, args, names)?
+        }
+    }
+    let args: Vec<Value> = []
+    let names: Vec<str> = []
+    let arg_exprs: Vec<Option<u64>> = []
+    let binding_call = name is "cbind" | "rbind"
+    let loading = name is "library" | "require" | "demo"
+    let character_pos = if name == "demo" { 3 } else { std.u64.MAX }
+    let character_only = if loading && argument(call.names,"character.only",character_pos) is .Some(k) {
+        condition_true(eval(mut s,env,call.args[k+1])?)?
+    } else { false }
+    for i in 1..call.args.len() {
+        let expr = call.args[i]
+        let child = s.code[expr].clone()
+        let field = i == 2 && (name is "$" | "@")
+        if !field && child.kind is .Symbol && child.text == "..." {
+            let frame = dots_frame(s, env)?
+            let n = s.frames[frame].dots.len()
+            for j in 0..n {
+                let actual = s.frames[frame].dots[j].clone()
+                if (name is "list" | "c" | "sum" | "prod" | "min" | "max") && s.promises[actual.promise].absent {
+                    fail Error { message: "argument ${args.len() + 1} is empty" }
+                }
+                if i > 1 && (name is "[" | "[[") && promise_missing(s,actual.promise,false)? {
+                    args.push(Value { kind: .Missing })
+                } else { args.push(force_promise(mut s,actual.promise,actual.name,env)?) }
+                names.push(actual.name.clone())
+                if binding_call { arg_exprs.push(.None) }
+            }
+            continue
+        }
+        if child.kind is .Missing && name is "list" | "c" | "sum" | "prod" | "min" | "max" {
+            fail Error { message: "argument $i is empty" }
+        }
+        let label = call.names[i - 1].clone()
+        if (label == "link" || (i == 1 && label.is_empty())) && (child.kind is .Symbol | .Quoted) && family_link_symbol(name,child.text) {
+            args.push(string(child.text))
+        } else if name == "quasi" && ((label is "var" | "variance") || (i == 2 && label.is_empty())) &&
+            (child.kind is .Symbol | .Call) && (child.text == "mu" || (child.kind == .Call && !child.args.is_empty() && (s.code[child.args[0]].text is "mu" | "^"))) {
+            args.push(string(syntax_text(s,call.args[i],0)))
+        } else if name == "model.extract" && i == 2 && child.kind is .Symbol {
+            args.push(string(child.text))
+        } else if loading && (label == "character.only" || (name == "demo" && i == 4 && label.is_empty())) {
+            args.push(logical(character_only))
+        } else if name == "demo" && !character_only && (label == "topic" || (i == 1 && label.is_empty())) &&
+            child.kind == .Call && child.args.len() == 3 && (s.code[child.args[0]].text is "::" | ":::") {
+            args.push(string(s.code[child.args[2]].text))
+            names.push("topic")
+            args.push(string(s.code[child.args[1]].text))
+            names.push("package")
+            continue
+        } else if loading && !character_only && (label == (if name == "demo" { "topic" } else { "package" }) || (i == 1 && label.is_empty())) && child.kind is .Symbol | .Quoted {
+            args.push(string(child.text))
+        } else if (name is "plot" | "lines" | "points" | "text" | "boxplot") && (label is "subset" | "na.action") &&
+            !args.is_empty() && args[0].classes.contains("formula") {
+            args.push(quoted(mut s,env,expr,"quote",0)?)
+        } else if name is "lm" | "glm" | "model.frame" | "model.frame.default" | "loess" | "ppr" | "nls" && label is "weights" | "offset" | "subset" | "na.action" | "etastart" | "mustart" {
+            args.push(quoted(mut s, env, expr, "quote", 0)?)
+        } else if (name is "rm" | "remove") && label.is_empty() {
+            if !(child.kind is .Symbol | .Quoted | .String) {
+                fail Error { message:"... must contain names or character strings" }
+            }
+            args.push(string(child.text))
+        } else if field || (name is "save" | "data" && child.kind is .Symbol && label.is_empty()) {
+            args.push(string(child.text))
+        } else if i > 1 && (name is "[" | "[[") && (child.kind is .Symbol | .Quoted) && named_constant(child).is_none() {
+            args.push(eval_variable(mut s,env,child.text,true,false)?)
+        } else {
+            args.push(eval(mut s, env, expr)?)
+        }
+        if i == 1 && (name is "[" | "[[") && args.len() == 1 && s.current_call is .Some(node) &&
+            dispatch_subset(mut s,env,node,name,args[0],.None)? is .Some(answer) { return answer.clone() }
+        if name == "data.frame" && label.is_empty() && child.kind is .Symbol &&
+            !args[args.len()-1].classes.contains("data.frame") { label = child.text.clone() }
+        if name == "table" && label.is_empty() && child.kind is .Symbol &&
+            !args[args.len()-1].classes.contains("data.frame") && args[args.len()-1].kind != .List {
+            label = child.text.clone()
+        }
+        names.push(move label)
+        if binding_call { arg_exprs.push(.Some(expr)) }
+    }
+    if binding_call {
+        let deparse_level: i64 = 1
+        if argument(names, "deparse.level", std.u64.MAX) is .Some(dl_idx) {
+            let dl_val = args[dl_idx]
+            if dl_val.len() > 0 && !dl_val.is_na(0) {
+                deparse_level = dl_val.numeric_at(0).to_i64()
+            }
+        }
+        if deparse_level >= 1 {
+            for k in 0..args.len() {
+                if !names[k].is_empty() { continue }
+                if arg_exprs[k] is .Some(expr_id) {
+                    let a = args[k]
+                    if a.kind == .Null || a.dim.len() >= 2 || a.classes.contains("data.frame") { continue }
+                    let expr_node = s.code[expr_id]
+                    if deparse_level == 1 {
+                        if expr_node.kind is .Symbol && named_constant(expr_node).is_none() {
+                            names[k] = expr_node.text.clone()
+                        }
+                    } else {
+                        names[k] = syntax_display(s,expr_id,0,true)
+                    }
+                }
+            }
+        }
+    }
+    builtin(mut s, env, name, args, names)?
+}
+
+/// A call without any captured environment can drop its frames and promises
+/// immediately on every exit, including errors and nonlocal returns.
+@derive(Copy)
+priv struct Checkpoint {
+    frames: u64
+    promises: u64
+    captures: u64
+}
+
+priv fn checkpoint(s: Runtime) -> Checkpoint {
+    Checkpoint { frames: s.frames.len(), promises: s.promises.len(), captures: s.captures }
+}
+
+priv fn release_call(mut s: Runtime, mark: Checkpoint) {
+    if s.captures == mark.captures {
+        s.frames.truncate(mark.frames)
+        s.promises.truncate(mark.promises)
+    }
+}

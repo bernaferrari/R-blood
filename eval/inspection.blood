@@ -1,0 +1,189 @@
+namespace rblood
+
+priv fn inspection_name(name: str) -> bool {
+    name is "builtins" | "getTaskCallbackNames" | "addTaskCallback" | "removeTaskCallback" | "getBindingType" | "delayedBindingExpression" | "delayedBindingEnvironment" |
+        "forcedBindingExpression" | "dotsExist" | "getDotType" | "dotDelayedExpression" |
+        "dotDelayedEnvironment" | "dotForcedExpression" | "dotsLength" | "dotsNames" | "dotsElt" |
+        "debug" | "debugonce" | "undebug" | "isdebugged" | ".primTrace" | ".primUntrace" |
+        "browserSetDebug" | "tracingState" | "debuggingState" | "traceOnOff" | "debugOnOff" |
+        "traceback" | "browser" | "browserText" | "browserCondition" | "getSrcref" | "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename" |
+        "srcfile" | "srcfilecopy" | "srcfilealias" | "srcref" | "as.character.srcref"
+}
+
+// Inspection must never invoke an active binding or force a promise.
+priv fn inspect_binding(mut s: Runtime, name: str, binding: Option<Binding>) -> Value fails { Error, Jump } {
+    let state = "unbound"
+    if binding is .Some(b) {
+        if binding_missing(s,b) { state = "missing" }
+        else if b is .Active(_) { state = "active" }
+        else if b is .Lazy(id) { state = if s.promises[id].result.is_some() { "forced" } else { "delayed" } }
+        else { state = "value" }
+    }
+    if name is "getDotType" | "getBindingType" { return string(state) }
+    let expected = if name is "dotForcedExpression" | "forcedBindingExpression" { "forced" } else { "delayed" }
+    if state != expected { fail Error { message: "not a $expected binding" } }
+    let .Some(.Lazy(p)) = binding else { fail stale_sexp() }
+    if name.ends_with("Environment") {
+        s.captures += 1
+        return Value { kind: .Environment,id: s.promises[p].env }
+    }
+    promise_expression(mut s,p)?
+}
+
+priv fn inspect_dots(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+    let indexed = !(name is "dotsExist" | "dotsNames" | "dotsLength")
+    let pos: u64 = if indexed { 1 } else { 0 }
+    let scope = if args.len() > pos { lookup_environment(s,args[pos])? } else { env }
+    let inherit = args.len() <= pos+1 || condition_true(args[pos+1])?
+    let found: Option<u64> = if inherit { dots_scope(s,scope) } else if s.frames[scope].has_dots && !s.frames[scope].locals.contains("...") { .Some(scope) } else { .None }
+    if name == "dotsExist" { return logical(found.is_some()) }
+    let .Some(frame) = found else {
+        if indexed { fail Error {message:"incorrect context, no ... to look in"} }
+        fail Error {message:"'...' used in an incorrect context"}
+    }
+    if !indexed { return dots_builtin(mut s,frame,if name == "dotsLength" { "...length" } else { "...names" },[])? }
+    if args.is_empty() { fail Error { message: "missing dots index" } }
+    if name == "dotsElt" { return dots_builtin(mut s,frame,"...elt",[args[0].clone()])? }
+    let index = stack_index(args[0],"i")?
+    if index <= 0 || index.to_u64() > s.frames[frame].dots.len() { fail Error { message: "invalid dots index" } }
+    let id = s.frames[frame].dots[index.to_u64()-1].promise
+    inspect_binding(mut s,name,.Some(.Lazy(id)))?
+}
+
+priv fn record_trace_frame(mut s: Runtime) {
+    let call = stack_call(mut s,s.stack.len()) ?? Value {}
+    if call.kind != .Null { s.pending_trace.push(dput_formatted_opts(call,60,false,false,true)) }
+}
+
+// Publish only when an error leaves the submission. Handled conditions
+// and failed browser commands must not destroy the last uncaught stack.
+priv fn publish_traceback(mut s: Runtime) {
+    s.traceback = std.mem.take(mut s.pending_trace)
+    s.traceback_signal_call = std.mem.take(mut s.pending_signal_call)
+    let value = if s.traceback.is_empty() { Value {} }
+        else { Value { kind: .List,items: s.traceback.map { call => string(call) } } }
+    if (try heap_store(mut s.heap,move value,0)) is .Ok(handle) {
+        s.frames[2].locals.insert(".Traceback",.Stored(handle))
+    }
+}
+
+priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "builtins" {
+        let internal = false
+        if !args.is_empty() && args[0].len() > 0 {
+            let coerced = coerce_vector(args[0], .Logical)
+            internal = !coerced.is_na(0) && coerced.nums[0] != 0.0
+        }
+        return builtin_names(internal)
+    }
+    if name is "getTaskCallbackNames" | "addTaskCallback" | "removeTaskCallback" { return task_builtin(mut s,name,args,names)? }
+    if name.starts_with("dot") || name == "getDotType" { return inspect_dots(mut s,env,name,args)? }
+    if name == "traceback" {
+        let internal = names.contains(".internal")
+        if !internal && !args.is_empty() && args[0].kind == .List {
+            let calls = args[0]
+            for i in 0..calls.items.len() {
+                let item = calls.items[i]
+                let text = if item.kind == .Character { std.text.join(item.strings,"\n") } else { deparse_value(item) }
+                emit_output(mut s,"${calls.items.len()-i}: $text\n")?
+            }
+            s.visible = false
+            return calls.clone()
+        }
+        let skip = if internal {
+            if args.len() != 1 { fail Error { message: "invalid traceback skip count" } }
+            let n = stack_index(args[0],"skip")?
+            if n < 0 { fail Error { message: "invalid traceback skip count" } }
+            n.to_u64()
+        } else { checked_count(numeric_arg(args,names,"x",0,0.0))? }
+        let out = Value { kind: .List }
+        for i in 0..s.traceback.len() {
+            if i < skip { continue }
+            let text = s.traceback[i].clone()
+            out.items.push(string(text))
+            if !internal { emit_output(mut s,"${s.traceback.len()-i}: $text\n")? }
+        }
+        s.visible = false
+        if out.items.is_empty() { return Value {} }
+        return out
+    }
+    if name is "debugOnOff" | "traceOnOff" | "debuggingState" | "tracingState" { return debugger_state(mut s,name,args)? }
+    if name is "browserText" | "browserCondition" | "browserSetDebug" { return browser_query(mut s,name,args)? }
+    if name == "browser" { return browser_call(mut s,env,args,names)? }
+    if name == "srcfile" { return make_srcfile(mut s,args,names)? }
+    if name == "srcfilecopy" { return make_srcfilecopy(mut s,args,names)? }
+    if name == "srcfilealias" { return make_srcfilealias_builtin(mut s,args,names)? }
+    if name == "srcref" { return make_srcref(args,names)? }
+    if name == "as.character.srcref" { return srcref_as_character(s,args,names)? }
+    if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
+    if name == "getSrcref" { return if args[0].classes.contains("srcref") { args[0].clone() } else { args[0].attrs.lookup("srcref") ?? Value {} } }
+    if name == "getSrcLines" { return source_lines(s,args,names)? }
+    if name is "getParseData" | "getParseText" | "getSrcFilename" { return parse_information(s,name,args,names)? }
+    if name.contains("Binding") {
+        let scope = if args.len() > 1 { lookup_environment(s,args[1])? } else { env }
+        let key = args[0].text(0)
+        if scope==2 { ensure_base_binding(mut s,key)? }
+        let b = s.frames[scope].locals.lookup(key)
+        if scope==2 && b.is_none() && name=="getBindingType" && base_symbol(key) { return string("value") }
+        return inspect_binding(mut s,name,b)?
+    }
+    let pos = argument(names,"fun",0) ?? 0
+    if (name is "debug" | "debugonce" | "undebug" | "isdebugged") && argument(names,"signature",std.u64.MAX) is .Some(i) && args[i].kind!=.Null {
+        return debug_method(mut s,env,name,args[pos],args[i])?
+    }
+    let f = if args[pos].kind == .Character { lookup_symbol(mut s,env,args[pos].text(0),true)? } else { args[pos].clone() }
+    debugger_flag(mut s,name,f)?
+}
+
+// The saved activation trace is also used by the debugger. The R-facing
+// wrapper includes the actual call to stop and presents deparsed lines,
+// while a numeric x asks for the currently active stack instead.
+priv fn trace_snapshot(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let slots = match_evaluated(["x","max.lines"],args,names)?
+    let limit = if slots[1] is .Some(j) { args[j].clone() } else {
+        s.options.lookup("traceback.max.lines") ?? (s.options.lookup("deparse.max.lines") ?? integer(-1))
+    }
+    let bound = if limit.is_numeric() && limit.len()==1 && !limit.is_na(0) && limit.numeric_at(0)>=0.0 && limit.numeric_at(0).is_finite() {
+        limit.numeric_at(0).to_u64()
+    } else { std.u64.MAX }
+    let x = if slots[0] is .Some(i) { args[i].clone() } else { Value {} }
+    let out = Value { kind:.List,pairlist:true }
+    if x.kind==.Null {
+        if !s.traceback_signal_call.is_empty() { out.items.push(string(s.traceback_signal_call)) }
+        for text in s.traceback { out.items.push(Value { kind:.Character,strings:text.lines() }) }
+    } else if x.kind==.List {
+        out = x.clone()
+    } else {
+        if !x.is_numeric() || x.len()!=1 || x.is_na(0) { fail Error { message:"invalid traceback skip count" } }
+        let skip = checked_count(x.numeric_at(0))?
+        // The first frame is the .traceback wrapper, implemented here.
+        let omit = if skip>0 { skip-1 } else { 0u64 }
+        for i in omit..s.stack.len() {
+            let pos = s.stack.len()-i
+            let frame = s.stack[pos-1]
+            let call = stack_call(mut s,pos)?
+            let text = Value { kind:.Character,strings:dput_formatted_opts(call,60,false,false,true).lines() }
+            if s.frames[frame].invocation is .Some(id) && id<s.code.len() && closure_source(mut s,id)? is .Some(source) {
+                text.attrs.insert("srcref",source.clone())
+            }
+            out.items.push(move text)
+        }
+    }
+    for item in mut out.items {
+        if item.kind==.Language {
+            let lines = dput_formatted_opts(item,60,false,false,true).lines()
+            item = Value { kind:.Character,strings:move lines }
+        }
+        if item.kind==.Character && item.strings.len()>bound {
+            item.strings.truncate(bound)
+            item.attrs.insert("truncated",logical(true))
+        }
+    }
+    if out.items.is_empty() { return Value {} }
+    out
+}
+
+test "frame local dots access respects the inherits flag and overwritten bindings" {
+    let s=Session.new()
+    let _ = s.run("readDot<-function(i,e=parent.frame()).Internal(dotsElt(i,e,FALSE)); f<-function(...)local(readDot(1L));g<-function(...)readDot(1L);h<-function(...){'...'<-NULL;...length()};stopifnot(g(12)==12,grepl('no ... to look in',tryCatch(f(1),error=conditionMessage)),inherits(try(h(1),silent=TRUE),'try-error'))")?
+}

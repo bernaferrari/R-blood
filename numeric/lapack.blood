@@ -1,0 +1,522 @@
+namespace rblood
+
+priv fn matrix_complex(x: Value, i: u64) -> RComplex {
+    cx(x.nums[i],if x.kind == .Complex { x.imag[i] } else { 0.0 })
+}
+
+priv fn cx_divide(a: RComplex, b: RComplex) -> RComplex {
+    let (r,i) = complex_quotient(a.real,a.imaginary,b.real,b.imaginary)
+    cx(r,i)
+}
+
+priv fn finite_matrix_data(a: Value) fails { Error } {
+    if !a.is_numeric() && a.kind != .Complex { fail Error { message: "numeric matrix required" } }
+    for i in 0..a.len() {
+        if a.is_na(i) || !a.nums[i].is_finite() || (a.kind == .Complex && !a.imag[i].is_finite()) {
+            fail Error { message: "infinite or missing values in matrix" }
+        }
+    }
+}
+
+priv fn complex_identity(n: u64) -> Value fails { Error } {
+    let count = matrix_count([n,n])?
+    let out = Value { kind: .Complex,dim: [n,n],nums: Vec.filled(count,0.0),imag: Vec.filled(count,0.0) }
+    for i in 0..n { out.nums[i*(n+1)] = 1.0 }
+    out
+}
+
+// Eliminate all right-hand sides together, pivoting on complex magnitude.
+// Work buffers are private and only a complete solution is published.
+priv fn complex_solve(a: Value, b: Value) -> Value fails { Error } {
+    let (n,p) = matrix_shape(a)?
+    if n == 0 || n != p || b.len() == 0 || b.len()%n != 0 ||
+        (!b.dim.is_empty() && b.dim[0] != n) { fail Error { message: "non-conformable linear system" } }
+    let a_has_missing = false
+    for i in 0..a.len() {
+        let re_nan = a.nums[i].is_nan()
+        let im_nan = a.kind == .Complex && a.imag[i].is_nan()
+        if a.is_na(i) || re_nan || im_nan { a_has_missing = true }
+        else if !a.nums[i].is_finite() || (a.kind == .Complex && !a.imag[i].is_finite()) {
+            fail Error { message: "infinite or missing values in matrix" }
+        }
+    }
+    if a_has_missing {
+        return Value { kind: .Complex, dim: b.dim.clone(), nums: Vec.filled(b.len(), std.f64.NAN), imag: Vec.filled(b.len(), std.f64.NAN) }
+    }
+    finite_matrix_data(b)?
+    let columns = b.len()/n
+    let lu = Vec.from_fn(a.len()) { i => matrix_complex(a,i) }
+    let rhs = Vec.from_fn(b.len()) { i => matrix_complex(b,i) }
+    for k in 0..n {
+        let pivot = k
+        for i in (k+1)..n { if cx_abs(lu[i+k*n]) > cx_abs(lu[pivot+k*n]) { pivot = i } }
+        if cx_abs(lu[pivot+k*n]) == 0.0 { fail Error { message: "system is exactly singular" } }
+        if pivot != k {
+            for j in k..n {
+                let tmp = lu[pivot+j*n]
+                lu[pivot+j*n] = lu[k+j*n]
+                lu[k+j*n] = tmp
+            }
+            for j in 0..columns {
+                let tmp = rhs[pivot+j*n]
+                rhs[pivot+j*n] = rhs[k+j*n]
+                rhs[k+j*n] = tmp
+            }
+        }
+        for i in (k+1)..n {
+            let scale = cx_divide(lu[i+k*n],lu[k+k*n])
+            for j in (k+1)..n { lu[i+j*n] = cx_sub(lu[i+j*n],cx_mul(scale,lu[k+j*n])) }
+            for j in 0..columns { rhs[i+j*n] = cx_sub(rhs[i+j*n],cx_mul(scale,rhs[k+j*n])) }
+        }
+    }
+    for j in 0..columns {
+        for step in 0..n {
+            let i = n-step-1
+            let v = rhs[i+j*n]
+            for k in (i+1)..n { v = cx_sub(v,cx_mul(lu[i+k*n],rhs[k+j*n])) }
+            rhs[i+j*n] = cx_divide(v,lu[i+i*n])
+        }
+    }
+    Value { kind: .Complex,dim: b.dim.clone(),nums: rhs.map { z => z.real },imag: rhs.map { z => z.imaginary } }
+}
+
+priv fn magnitude_matrix(a: Value) -> Value fails { Error } {
+    finite_matrix_data(a)?
+    if a.kind != .Complex { return a.clone() }
+    Value { kind: .Double,dim: a.dim.clone(),nums: Vec.from_fn(a.len()) { i => cx_abs(matrix_complex(a,i)) } }
+}
+
+priv fn dasum_slice(x: Vec<f64>, start: u64, count: u64) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..count { s += x[start + i].abs() }
+    s
+}
+
+priv fn idamax_slice(x: Vec<f64>, count: u64) -> u64 {
+    let best: u64 = 0
+    let maxv: f64 = -1.0
+    for i in 0..count {
+        let v = x[i].abs()
+        if v > maxv { maxv = v; best = i }
+    }
+    best
+}
+
+// Direct 1:1 port of LINPACK dtrco (r-source/src/appl/dtrco.f).
+priv fn dtrco_rcond(t: Vec<f64>, n: u64, upper: bool) -> f64 {
+    if n == 0 { return 1.0 }
+    let lower = !upper
+    let tnorm: f64 = 0.0
+    for j in 0..n {
+        let len = if lower { n - j } else { j + 1 }
+        let i1 = if lower { j } else { 0u64 }
+        let s = dasum_slice(t, i1 + j * n, len)
+        if s > tnorm { tnorm = s }
+    }
+    let z = Vec.filled<f64>(n, 0.0)
+    let ek: f64 = 1.0
+    for kk in 0..n {
+        let k = if lower { n - 1 - kk } else { kk }
+        let zk = z[k]
+        if zk != 0.0 { ek = ek.abs().copysign(-zk) }
+        let tkk = t[k + k * n]
+        if (ek - z[k]).abs() > tkk.abs() {
+            let s = tkk.abs() / (ek - z[k]).abs()
+            for i in 0..n { z[i] *= s }
+            ek *= s
+        }
+        let wk = ek - z[k]
+        let wkm = -ek - z[k]
+        let s = wk.abs()
+        let sm = wkm.abs()
+        if tkk != 0.0 { wk /= tkk; wkm /= tkk }
+        else { wk = 1.0; wkm = 1.0 }
+        if kk + 1 != n {
+            let j1 = if lower { 0u64 } else { k + 1 }
+            let j2 = if lower { k } else { n }
+            for j in j1..j2 {
+                let tkj = t[k + j * n]
+                sm += (z[j] + wkm * tkj).abs()
+                z[j] += wk * tkj
+                s += z[j].abs()
+            }
+            if s < sm {
+                let w = wkm - wk
+                wk = wkm
+                for j in j1..j2 { z[j] += w * t[k + j * n] }
+            }
+        }
+        z[k] = wk
+    }
+    let inv_s = 1.0 / dasum_slice(z, 0, n)
+    for i in 0..n { z[i] *= inv_s }
+    let ynorm: f64 = 1.0
+    for kk in 0..n {
+        let k = if lower { kk } else { n - 1 - kk }
+        let tkk = t[k + k * n]
+        if z[k].abs() > tkk.abs() {
+            let s = tkk.abs() / z[k].abs()
+            for i in 0..n { z[i] *= s }
+            ynorm *= s
+        }
+        if tkk != 0.0 { z[k] /= tkk } else { z[k] = 1.0 }
+        let i1 = if lower { k + 1 } else { 0u64 }
+        if kk + 1 < n {
+            let w = -z[k]
+            for off in 0..(n - 1 - kk) {
+                let i = i1 + off
+                z[i] += w * t[i + k * n]
+            }
+        }
+    }
+    let inv_z = 1.0 / dasum_slice(z, 0, n)
+    for i in 0..n { z[i] *= inv_z }
+    ynorm *= inv_z
+    if tnorm != 0.0 { ynorm / tnorm } else { 0.0 }
+}
+
+// Triangular solve T * x = b or T^T * x = b (unscaled; used by dlacn2).
+priv fn dtrsv_simple(upper: bool, trans: bool, unit: bool, n: u64, a: Vec<f64>, mut x: Vec<f64>) {
+    if !trans {
+        if upper {
+            let j = n
+            while j > 0 {
+                j -= 1
+                if x[j] == 0.0 { continue }
+                if !unit { x[j] /= a[j + j * n] }
+                let tmp = x[j]
+                for i in 0..j { x[i] -= tmp * a[i + j * n] }
+            }
+        } else {
+            for j in 0..n {
+                if x[j] == 0.0 { continue }
+                if !unit { x[j] /= a[j + j * n] }
+                let tmp = x[j]
+                for i in (j + 1)..n { x[i] -= tmp * a[i + j * n] }
+            }
+        }
+    } else if upper {
+        for j in 0..n {
+            let tmp = x[j]
+            for i in 0..j { tmp -= a[i + j * n] * x[i] }
+            if !unit { tmp /= a[j + j * n] }
+            x[j] = tmp
+        }
+    } else {
+        let j = n
+        while j > 0 {
+            j -= 1
+            let tmp = x[j]
+            for i in (j + 1)..n { tmp -= a[i + j * n] * x[i] }
+            if !unit { tmp /= a[j + j * n] }
+            x[j] = tmp
+        }
+    }
+}
+
+priv struct Dlacn2State {
+    stage: u64 = 0
+    jlast: u64 = 0
+    iter: u64 = 0
+    est: f64 = 0.0
+    x: Vec<f64> = []
+    v: Vec<f64> = []
+    isgn: Vec<i64> = []
+    n: u64 = 0
+}
+
+priv fn dlacn2_step(mut st: Dlacn2State) -> u64 {
+    let n = st.n
+    if st.stage == 0 {
+        for i in 0..n { st.x[i] = 1.0 / n.to_f64() }
+        st.stage = 1
+        return 1
+    }
+    if st.stage == 1 {
+        if n == 1 { st.v[0] = st.x[0]; st.est = st.v[0].abs(); return 0 }
+        st.est = dasum_slice(st.x, 0, n)
+        for i in 0..n {
+            let sg: f64 = if st.x[i] >= 0.0 { 1.0 } else { -1.0 }
+            st.x[i] = sg
+            st.isgn[i] = if sg > 0.0 { 1 } else { -1 }
+        }
+        st.stage = 2
+        return 2
+    }
+    if st.stage == 2 {
+        st.jlast = idamax_slice(st.x, n)
+        st.iter = 2
+        for i in 0..n { st.x[i] = 0.0 }
+        st.x[st.jlast] = 1.0
+        st.stage = 3
+        return 1
+    }
+    if st.stage == 3 {
+        for i in 0..n { st.v[i] = st.x[i] }
+        let estold = st.est
+        st.est = dasum_slice(st.v, 0, n)
+        let same = true
+        for i in 0..n {
+            let xs: i64 = if st.x[i] >= 0.0 { 1 } else { -1 }
+            if xs != st.isgn[i] { same = false; break }
+        }
+        if same || st.est <= estold {
+            let alt: f64 = 1.0
+            for i in 0..n { st.x[i] = alt * (1.0 + i.to_f64() / (n - 1).to_f64()); alt = -alt }
+            st.stage = 5
+            return 1
+        }
+        for i in 0..n {
+            let sg: f64 = if st.x[i] >= 0.0 { 1.0 } else { -1.0 }
+            st.x[i] = sg
+            st.isgn[i] = if sg > 0.0 { 1 } else { -1 }
+        }
+        st.stage = 4
+        return 2
+    }
+    if st.stage == 4 {
+        let jold = st.jlast
+        st.jlast = idamax_slice(st.x, n)
+        if st.x[jold] != st.x[st.jlast].abs() && st.iter < 5 {
+            st.iter += 1
+            for i in 0..n { st.x[i] = 0.0 }
+            st.x[st.jlast] = 1.0
+            st.stage = 3
+            return 1
+        }
+        let alt: f64 = 1.0
+        for i in 0..n { st.x[i] = alt * (1.0 + i.to_f64() / (n - 1).to_f64()); alt = -alt }
+        st.stage = 5
+        return 1
+    }
+    if st.stage == 5 {
+        let temp = 2.0 * (dasum_slice(st.x, 0, n) / (3 * n).to_f64())
+        if temp > st.est { st.est = temp }
+    }
+    0
+}
+
+priv fn dlantr_norm(a: Vec<f64>, n: u64, upper: bool, one_norm: bool) -> f64 {
+    let best: f64 = 0.0
+    if one_norm {
+        for j in 0..n {
+            let s: f64 = 0.0
+            let i0 = if upper { 0u64 } else { j }
+            let i1 = if upper { j + 1 } else { n }
+            for i in i0..i1 { s += a[i + j * n].abs() }
+            if s > best { best = s }
+        }
+    } else {
+        for i in 0..n {
+            let s: f64 = 0.0
+            let j0 = if upper { i } else { 0u64 }
+            let j1 = if upper { n } else { i + 1 }
+            for j in j0..j1 { s += a[i + j * n].abs() }
+            if s > best { best = s }
+        }
+    }
+    best
+}
+
+priv fn dtrcon_rcond(a: Vec<f64>, n: u64, upper: bool, one_norm: bool) -> f64 {
+    if n == 0 { return 1.0 }
+    for i in 0..n { if a[i + i * n] == 0.0 { return 0.0 } }
+    let anorm = dlantr_norm(a, n, upper, one_norm)
+    if anorm == 0.0 { return 0.0 }
+    let kase1: u64 = if one_norm { 1 } else { 2 }
+    let st = Dlacn2State { x: Vec.filled(n, 0.0), v: Vec.filled(n, 0.0), isgn: Vec.filled(n, 0), n }
+    loop {
+        let kase = dlacn2_step(mut st)
+        if kase == 0 { break }
+        dtrsv_simple(upper, kase != kase1, false, n, a, mut st.x)
+    }
+    if st.est == 0.0 || !st.est.is_finite() { return 0.0 }
+    (1.0 / anorm) / st.est
+}
+
+priv fn dgecon_rcond(a_in: Vec<f64>, n: u64, one_norm: bool) -> f64 {
+    if n == 0 { return 1.0 }
+    let anorm: f64 = 0.0
+    if one_norm {
+        for j in 0..n {
+            let s: f64 = 0.0
+            for i in 0..n { s += a_in[i + j * n].abs() }
+            if s > anorm { anorm = s }
+        }
+    } else {
+        for i in 0..n {
+            let s: f64 = 0.0
+            for j in 0..n { s += a_in[i + j * n].abs() }
+            if s > anorm { anorm = s }
+        }
+    }
+    if anorm == 0.0 { return 0.0 }
+    let a = a_in.clone()
+    for j in 0..n {
+        let jp = j
+        for i in (j + 1)..n { if a[i + j * n].abs() > a[jp + j * n].abs() { jp = i } }
+        if a[jp + j * n] == 0.0 { return 0.0 }
+        if jp != j {
+            for col in 0..n { exchange_rows(mut a, j + col * n, jp + col * n) }
+        }
+        let ajj = a[j + j * n]
+        for i in (j + 1)..n { a[i + j * n] /= ajj }
+        for col in (j + 1)..n {
+            let scale = a[j + col * n]
+            for i in (j + 1)..n { a[i + col * n] -= a[i + j * n] * scale }
+        }
+    }
+    let kase1: u64 = if one_norm { 1 } else { 2 }
+    let st = Dlacn2State { x: Vec.filled(n, 0.0), v: Vec.filled(n, 0.0), isgn: Vec.filled(n, 0), n }
+    loop {
+        let kase = dlacn2_step(mut st)
+        if kase == 0 { break }
+        if kase == kase1 {
+            dtrsv_simple(false, false, true, n, a, mut st.x)
+            dtrsv_simple(true, false, false, n, a, mut st.x)
+        } else {
+            dtrsv_simple(true, true, false, n, a, mut st.x)
+            dtrsv_simple(false, true, true, n, a, mut st.x)
+        }
+    }
+    if st.est == 0.0 || !st.est.is_finite() { return 0.0 }
+    (1.0 / st.est) / anorm
+}
+
+priv fn reciprocal_condition(name: str, a: Vec<Value>) -> Value fails { Error } {
+    let x = a[0].clone()
+    let (n,p) = matrix_shape(x)?
+    if n != p || n == 0 { fail Error { message: "square matrix required" } }
+    let kind = a[1].text(0)
+    let one_norm = kind == "1" || kind == "O" || kind == "o"
+    if x.kind != .Complex && name.contains("trcon") {
+        let upper = !(a.len() == 3 && a[2].text(0) == "L")
+        return number(dtrcon_rcond(x.nums, n, upper, one_norm))
+    }
+    if x.kind != .Complex && name.contains("gecon") {
+        return number(dgecon_rcond(x.nums, n, one_norm))
+    }
+    if name.contains("trcon") {
+        let lower = a.len() == 3 && a[2].text(0) == "L"
+        for j in 0..p {
+            for i in 0..n {
+                if (lower && i < j) || (!lower && i > j) {
+                    x.nums[i+j*n] = 0.0
+                    if x.kind == .Complex { x.imag[i+j*n] = 0.0 }
+                }
+            }
+        }
+    }
+    let scale = matrix_norm(magnitude_matrix(x)?,kind)?
+    if scale == 0.0 { return number(0.0) }
+    let identity = complex_identity(n)?
+    let .Ok(inverse) = try complex_solve(x,identity) else { return number(0.0) }
+    number((1.0/scale)/matrix_norm(magnitude_matrix(inverse)?,kind)?)
+}
+
+priv fn real_determinant(a: Value, logarithm: bool) -> Value fails { Error } {
+    let (n,p) = matrix_shape(a)?
+    if n != p { fail Error { message: "finite square matrix required" } }
+    let has_missing = false
+    for k in 0..a.len() {
+        if a.is_na(k) || a.nums[k].is_nan() { has_missing = true }
+        else if !a.nums[k].is_finite() { fail Error { message: "finite square matrix required" } }
+    }
+    if has_missing {
+        let zero = false
+        for r in 0..n {
+            let all_zero = true
+            for c in 0..n {
+                let k = r + c * n
+                if a.is_na(k) || !a.nums[k].is_finite() || a.nums[k] != 0.0 { all_zero = false; break }
+            }
+            if all_zero { zero = true; break }
+        }
+        if !zero {
+            for c in 0..n {
+                let all_zero = true
+                for r in 0..n {
+                    let k = r + c * n
+                    if a.is_na(k) || !a.nums[k].is_finite() || a.nums[k] != 0.0 { all_zero = false; break }
+                }
+                if all_zero { zero = true; break }
+            }
+        }
+        let modulus = if zero { number(if logarithm { -std.f64.INFINITY } else { 0.0 }) } else { missing(.Double) }
+        modulus.attrs.insert("logarithm",logical(logarithm))
+        return Value { kind: .List,names: ["modulus","sign"],classes: ["det"],items: [modulus,integer(1)] }
+    }
+    let data = a.nums.clone()
+    let sign: i64 = 1
+    let magnitude = 0.0
+    for k in 0..n {
+        let pivot = k
+        for i in (k+1)..n { if data[i+k*n].abs() > data[pivot+k*n].abs() { pivot = i } }
+        if data[pivot+k*n] == 0.0 { magnitude = -std.f64.INFINITY; break }
+        if pivot != k {
+            for j in k..n { exchange_rows(mut data,pivot+j*n,k+j*n) }
+            sign = -sign
+        }
+        let diag = data[k+k*n]
+        if diag < 0.0 { sign = -sign }
+        magnitude += diag.abs().ln()
+        for i in (k+1)..n {
+            let f = data[i+k*n]/diag
+            for j in (k+1)..n { data[i+j*n] -= f*data[k+j*n] }
+        }
+    }
+    let modulus = number(if logarithm { magnitude } else { magnitude.exp() })
+    modulus.attrs.insert("logarithm",logical(logarithm))
+    Value { kind: .List,names: ["modulus","sign"],classes: ["det"],items: [modulus,integer(sign)] }
+}
+
+priv fn lapack_call(name: str, a: Vec<Value>) -> Value fails { Error } {
+    if name == "La_chol" { return linear_algebra("chol",a,["x","pivot","tol"])? }
+    if name == "La_chol2inv" { return spectral("chol2inv",a,["x","size"])? }
+    if name == "La_qr_cmplx" { return complex_qr(a[0])? }
+    if name == "La_qr" { return regression_builtin("qr",[a[0].clone(),logical(true)],["x","LAPACK"])? }
+    if name == "det_ge_real" { return real_determinant(a[0],condition_true(a[1])?)? }
+    if name is "La_dlange" | "La_zlange" { return number(matrix_norm(magnitude_matrix(a[0])?,a[1].text(0))?) }
+    if name.ends_with("con") || name.ends_with("con3") { return reciprocal_condition(name,a)? }
+    if name is "La_solve" | "La_solve_cmplx" {
+        let result = if name == "La_solve" { linear_algebra("solve",a,["a","b","tol"])? }
+            else { complex_solve(a[0],a[1])? }
+        let tol = math_arg(a,["a","b","tol"],"tol",2,0.0)?
+        if tol > 0.0 && reciprocal_condition("La_dgecon",[a[0].clone(),string("1")])?.numeric_at(0) < tol {
+            fail Error { message: "system is computationally singular" }
+        }
+        return result
+    }
+    if name is "La_svd" | "La_svd_cmplx" {
+        let job = a[0].text(0)
+        if !(job is "A" | "S" | "N") { fail Error { message: "invalid SVD job" } }
+        let (n,p) = matrix_shape(a[1])?
+        let sys = singular_system(a[1])?
+        let out = Value { kind: .List }
+        model_add(mut out,"d",Value { kind: .Double,nums: sys.d.clone() })
+        if job != "N" {
+            let u = leading_columns(sys.u,if job == "A" { n } else { sys.d.len() })?
+            let v = leading_columns(sys.v,if job == "A" { p } else { sys.d.len() })?
+            model_add(mut out,"u",move u)
+            model_add(mut out,"vt",cx_adjoint(v)?)
+        }
+        return out
+    }
+    let symmetric = name is "La_rs" | "La_rs_cmplx"
+    let result = spectral("eigen",[a[0].clone(),logical(symmetric),a[1].clone()],["x","symmetric","only.values"])?
+    result.classes.clear()
+    // GNU symmetric drivers return ascending eigenvalues. The public
+    // eigen wrapper reverses both values and vector columns.
+    if symmetric {
+        let n = result.items[0].len()
+        let ix = Vec.from_fn(n) { i => n-1-i }
+        result.items[0] = gather(result.items[0],ix,false)
+        if result.items[1].kind != .Null {
+            let columns = Vec.from_fn(result.items[1].len()) { i => ix[i/n]*n+i%n }
+            let vectors = gather(result.items[1],columns,false)
+            vectors.dim = [n,n]
+            result.items[1] = vectors
+        }
+    }
+    result
+}

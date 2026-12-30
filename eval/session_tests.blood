@@ -1,0 +1,330 @@
+namespace rblood
+
+test "two sessions keep independent lexical environments across submissions" {
+    let a = Session.new()
+    let b = Session.new()
+    let _ = a.run("factory <- function(x) function(y = x + 1) y; f <- factory(41)")?
+    assert a.output().is_empty()
+    assert a.run("f()")?.text(0) == "42"
+    assert a.output() == "[1] 42\n"
+    assert (try b.run("f()")).is_err()
+    assert (try a.run("lost <- 1; (")).is_err()
+    assert a.run("exists('lost')")?.text(0) == "FALSE"
+}
+
+test "forwarded arguments are lazy and memoized and defaults use the callee" {
+    let s = Session.new()
+    let _ = s.run("count <- 0; f <- function(x, y = x, unused) x + y; g <- function(...) f(...); g({ count <<- count+1; 5 }, unused = stop('boom')); count")?
+    assert s.output() == "[1] 10\n[1] 1\n"
+    assert (try s.run("f <- function(a=a) a; f()")).is_err()
+    assert s.run("f(3)")?.text(0) == "3"
+    assert s.run("f <- function(alpha, beta=alpha) beta; f(al=2)")?.text(0) == "2"
+}
+
+test "nonlocal returns, handlers and cleanup preserve evaluation state" {
+    let s = Session.new()
+    let _ = s.run("f <- function(x) { on.exit(cat('done')); if (x) return(42); stop('err') }; f(TRUE); tryCatch(f(FALSE), error=conditionMessage)")?
+    assert s.output() == "done[1] 42\ndone[1] \"err\"\n"
+    let _ = s.run("x <- FALSE; withCallingHandlers(warning('note'), warning=function(w) { x <<- TRUE; invokeRestart('muffleWarning') }); x")?
+    assert s.diagnostics().is_empty()
+    assert s.output() == "[1] TRUE\n"
+    assert s.run("FALSE && stop('bad')")?.text(0) == "FALSE"
+    assert s.run("NA || TRUE")?.text(0) == "TRUE"
+}
+
+test "transient closure calls release their environments and promises" {
+    let s = Session.new()
+    let _ = s.run("f <- function(x) x+1; for(i in 1:500) f(i)")?
+    assert s.runtime.frames.len() == 3
+    assert s.runtime.promises.is_empty()
+    assert s.runtime.depth == 0
+    assert s.output().is_empty()
+}
+
+test "S3 dispatch uses class order and the original argument promises" {
+    let s = Session.new()
+    let _ = s.run("show <- function(x) UseMethod('show'); show.a <- function(x) paste('a', NextMethod()); show.b <- function(x) 'b'; x <- 1; class(x) <- c('a','b'); show(x)")?
+    assert s.output() == "[1] \"a b\"\n"
+}
+
+test "code values retain call structure and support evaluation and substitution" {
+    let s = Session.new()
+    let _ = s.run("x <- 7; eval(parse(text='x+1')); deparse(substitute(x+y, list(x=2, y=quote(z)))); f <- function(x) deparse(substitute(x)); f(log(2))")?
+    assert s.output() == "[1] 8\n[1] \"2 + z\"\n[1] \"log(2)\"\n"
+}
+
+test "nested assignment leaves the original list unchanged" {
+    let s = Session.new()
+    let _ = s.run("a <- list(v=1:3); b <- a; b$$v[2] <- 9; a$$v; b$$v")?
+    assert s.output() == "[1] 1 2 3\n[1] 1 9 3\n"
+}
+
+test "model matrix handles treatment contrasts and aliased columns" {
+    let s = Session.new()
+    let _ = s.run("d <- data.frame(x=1:6, z=2*(1:6), g=factor(rep(c('a','b'),3)), y=1:6); fit <- lm(y ~ x+z+g, d); fit$$rank; names(coef(fit))[is.na(coef(fit))]")?
+    assert s.output() == "[1] 3\n[1] \"z\"\n"
+}
+
+test "selection precedes missing row removal and na.exclude restores positions" {
+    let s = Session.new()
+    let _ = s.run("d <- data.frame(y=c(2, NA, 6, 100), w=c(1,1,2,NA), keep=c(TRUE,TRUE,TRUE,FALSE)); f <- lm(y ~ 1, d, weights=w, subset=keep, na.action=na.exclude); length(residuals(f)); is.na(residuals(f)[[2]])")?
+    assert s.output() == "[1] 3\n[1] TRUE\n"
+}
+
+test "session files support explicit byte exchange with a caller" {
+    let s = Session.new()
+    s.write_file("input", std.bytes.of_str("red\nblue\n"))?
+    let _ = s.run("writeLines(rev(readLines('input')), 'output')")?
+    assert s.read_file("output")? == std.bytes.of_str("blue\nred\n")
+    let other = Session.new()
+    assert (try other.read_file("output")).is_err()
+    let _ = s.run("svg('figure.svg'); plot(1:3, main='A & B'); dev.off()")?
+    let image = s.read_file("figure.svg")?
+    assert std.text.from_utf8(image)?.contains("A &amp; B")
+}
+
+test "environment access keeps reference identity and excludes inherited names" {
+    let s = Session.new()
+    let _ = s.run("x <- 2; e <- new.env(); alias <- e; is.null(e$$x); e[['x']] <- 4; alias$$x; alias$$x <- 7; e[['x']]; x")?
+    assert s.output() == "[1] TRUE\n[1] 4\n[1] 7\n[1] 2\n"
+}
+
+test "invalid vector operations on callable values signal errors and leave function identities intact" {
+    let s = Session.new()
+    let _ = s.run("f <- function() 1; g <- function() 2")?
+    for expr in ["as.vector(g)", "as.vector(sum)", "rev(mean)", "rep(sum, 2)"] {
+        assert (try s.run(expr)).is_err()
+    }
+    let _ = s.run("g(); identical(sum, min); identical(sum, sum)")?
+    assert s.output() == "[1] 2\n[1] FALSE\n[1] TRUE\n"
+}
+
+test "replicate has a fresh scope for each deferred expression" {
+    let s = Session.new()
+    let _ = s.run("i <- 0; fs <- replicate(3, { i <<- i + 1; x <- i; function() x }, simplify=FALSE); fs[[1]](); fs[[3]](); exists('x')")?
+    assert s.output() == "[1] 1\n[1] 3\n[1] FALSE\n"
+}
+
+test "unclass retains factor levels as a visible attribute" {
+    let s = Session.new()
+    let _ = s.run("unclass(factor(c('b', 'a', 'b')))")?
+    assert s.output() == "[1] 2 1 2\nattr(,\"levels\")\n[1] \"a\" \"b\"\n"
+}
+
+test "active binding writes respect locks and failed calls unwind the dynamic stack" {
+    let s = Session.new()
+    let _ = s.run("e <- new.env(); x <- 1; makeActiveBinding('a',function(v) if (missing(v)) x else x <<- v, e); e$$a <- 2; lockBinding('a',e)")?
+    assert (try s.run("e$$a <- 3")).is_err()
+    assert (try s.run("f <- function() stop('err'); f()")).is_err()
+    assert s.runtime.stack.is_empty()
+    assert s.run("e$$a")?.text(0) == "2"
+}
+
+test "calendar methods and S4 classes are scoped to a single session" {
+    let s = Session.new()
+    let _ = s.run("months.audit <- function(x) 'custom'; months(structure(1, class='audit')); setClass('Pair', slots=c(n='integer')); p <- new('Pair', n=2L); p@n")?
+    assert s.output() == "[1] \"custom\"\n[1] 2\n"
+    let other = Session.new()
+    assert (try other.run("new('Pair')")).is_err()
+}
+
+test "submissions discard temporary syntax without breaking persistent closures or delayed bindings" {
+    let s = Session.new()
+    let _ = s.run("f <- function(x) x + 1; delayedAssign('p', f(9))")?
+    let n = s.runtime.code.len()
+    for _ in 0..16 {
+        assert s.run("f(2)")?.text(0) == "3"
+        assert s.runtime.code.len() == n
+    }
+    assert s.run("p")?.text(0) == "10"
+}
+
+test "search path attachment preserves lexical lookup and detachment" {
+    let s = Session.new()
+    let _ = s.run("attach(list(a = 3), name='source'); f <- function() a; f(); detach('source'); exists('a')")?
+    assert s.output() == "[1] 3\n[1] FALSE\n"
+    assert s.run("identical(parent.env(globalenv()), baseenv())")?.text(0) == "TRUE"
+    assert (try s.run("eval(quote(1+2), emptyenv())")).is_err()
+}
+
+test "restart unwind runs on.exit handlers and removes the dynamic restart" {
+    let s = Session.new()
+    let _ = s.run("f <- function() { on.exit(cat('cleanup')); invokeRestart('jump', 41) }; withRestarts(f(), jump=function(n) n+1); is.null(findRestart('jump'))")?
+    assert s.output() == "cleanup[1] 42\n[1] TRUE\n"
+}
+
+test "argument errors preserve source expressions without side effects" {
+    let s = Session.new()
+    let _ = s.run("x <- 0; g <- function(a) a; tryCatch(g(1, x <- 2, b=3), error=conditionMessage); x")?
+    assert s.output() == "[1] \"unused arguments (x <- 2, b = 3)\"\n[1] 0\n"
+}
+
+test "help_name, lgamma, and deparse control all handle NA constants and formulas" {
+    let s = Session.new()
+    assert s.run("identical(deparse(list(ff = y ~ f(x), osf = ~sin(x)), control = 'all'), deparse(list(ff = y ~ f(x), osf = ~sin(x))))")?.nums == [1.0]
+    assert s.run("abs(besselI(2.125, -5 + 1/1024) - 0.02679209380095711) / 0.02679209380095711 < 8e-16")?.nums == [1.0]
+    assert s.run("abs(lgamma(-12 + 1/1024) - (-13.053274367453049)) / 13.053274367453049 < 8e-16")?.nums == [1.0]
+    let _ = s.run("?NA_complex_; help(NA_character_)")?
+}
+
+test "deparse non-finite complex values and formals of ls are reparsable" {
+    let s = Session.new()
+    assert s.run("identical(eval(parse(text=deparse(complex(real=Inf, i=Inf)))[[1]]), complex(real=Inf, i=Inf))")?.nums == [1.0]
+    assert s.run("identical(eval(parse(text=deparse(complex(real=3, i=NaN)))[[1]]), complex(real=3, i=NaN))")?.nums == [1.0]
+    assert s.run("identical(eval(parse(text=deparse(complex(real=NA, i=1)))[[1]]), complex(real=NA, i=1))")?.nums == [1.0]
+    assert s.run("pl <- pairlist(a=1, b=2); length(pl) <- 1; identical(pl, pairlist(a=1))")?.nums == [1.0]
+    assert s.run("al <- formals(ls); length(al) <- 2; identical(al, as.pairlist(alist(name=, pos=-1L)))")?.nums == [1.0]
+}
+
+test ".Device exists as non-function, backticks escape, and S4 formula subclasses round-trip" {
+    let s = Session.new()
+    assert s.run("exists('.Device') && !exists('.Device', mode='function')")?.nums == [1.0]
+    assert s.run("deparse(as.name('`'), backtick=TRUE) == '`\\\\``'")?.nums == [1.0]
+    assert s.run("mForm <- setClass('mForm', contains='formula'); mf <- mForm(~ f(x)); identical(mf, eval(parse(text=deparse(mf))))")?.nums == [1.0]
+}
+
+test "determinant partial arg, prompt, all.equal modes, hist FD clamp, and deparse structure" {
+    let s = Session.new()
+    assert s.run("m <- cbind(1, c(1, 1)); determinant(m, log = FALSE)$$mod == 0")?.nums == [1.0]
+    assert s.run("f <- function(FUN = `*`) {}; identical(prompt(f, NA)$$usage[2], 'f(FUN = `*`)')")?.nums == [1.0]
+    assert s.run("length(all.equal(list(), identity)) == 3")?.nums == [1.0]
+    assert s.run("L0 <- structure(setNames(logical(), character()), class = 'Logi'); identical(L0, eval(parse(text = deparse(L0))))")?.nums == [1.0]
+    assert s.run("abc <- setNames(letters[1:4], c('one', 'recursive', 'use.names', 'four')); identical(abc, eval(parse(text = deparse(abc))))")?.nums == [1.0]
+    assert s.run("en0 <- setNames(0L, ''); identical(en0, eval(parse(text = deparse(en0))))")?.nums == [1.0]
+    assert s.run("identical(y ~ f(x), eval(parse(text = deparse(y ~ f(x)))), ignore.environment = TRUE)")?.nums == [1.0]
+    assert s.run("XXL <- c(1:9, c(-1, 1) * 1e300); sum(suppressWarnings(hist(XXL, 'FD', plot = FALSE))$$counts) == length(XXL)")?.nums == [1.0]
+}
+
+test "add1 non-syntactic names, summary matrix col, aggregate ~1, myMatrix, and eval-etc EPD" {
+    let s = Session.new()
+    assert s.run("dat <- data.frame(Y = 1:10); aggregate(Y ~ 1, FUN = mean, data = dat)$$Y == 5.5")?.nums == [1.0]
+    assert s.run("DF <- data.frame(a = 1:3, b = 4:6); m <- as.matrix(DF); DF2 <- data.frame(a = 1:3, m = I(m)); identical(gsub(' ', '', colnames(summary(DF2))), c('a', 'm.am.b'))")?.nums == [1.0]
+    assert s.run("myM <- setClass('myMatrix', contains = 'matrix'); identical(dim(myM(4:1, 2)), c(2L, 2L))")?.nums == [1.0]
+    assert s.run("mForm <- setClass('mForm', contains = 'formula'); identical(mForm, eval(parse(text = deparse(mForm))), ignore.environment = TRUE)")?.nums == [1.0]
+    assert s.run("identical(alist(.=)$$., alist(a=)[[1]])")?.nums == [1.0]
+    assert s.run("f <- function(a, b = !x) a; identical(formals(f), eval(parse(text = deparse(formals(f), control = 'all'))))")?.nums == [1.0]
+}
+
+test "aov positional data, raw byte colnames in summary, dendrogram leaves, and complex qr.coef names" {
+    let s = Session.new()
+    assert s.run("d <- data.frame(blk = gl(2, 2), trt = factor(c('a','b','a','b')), y = c(1, 2, 3, 4)); inherits(aov(y ~ trt + Error(blk), d), 'aovlist')")?.nums == [1.0]
+    assert s.run("DF <- data.frame(a = 1:3, b = 4:6); nm <- names(DF) <- c('\\xca', '\\xcb'); m <- as.matrix(DF); DF2 <- data.frame(a = 1:3, m = I(m)); identical(gsub(' ', '', colnames(summary(DF2)), useBytes = TRUE), c('a', paste('m.', nm, sep = '', collapse = '')))")?.nums == [1.0]
+    assert s.run("d <- as.dendrogram(hclust(dist(sin(1:7)))); dl <- d[[c(2, 1, 2)]]; inherits(dl, 'dendrogram') && is.leaf(dl) && identical(d, as.dendrogram(d)) && identical(order.dendrogram(dl), as.vector(dl))")?.nums == [1.0]
+    assert s.run("X <- cbind(int = 1, c2 = c(2, 8, 3, 10), c3 = c(2, 5, 2, 2)); y <- c(2, 3, 5, 7); identical(names(Re(qr.coef(qr(X + 0i), y))), colnames(X))")?.nums == [1.0]
+}
+
+test "model.tables aovlist, backSpline decreasing knots, type.convert numerals, and invalid device fn" {
+    let s = Session.new()
+    assert s.run("d <- data.frame(blk = gl(2, 2), trt = factor(c('a','b','a','b')), y = c(1, 2, 3, 4)); is.list(model.tables(aov(y ~ trt + Error(blk), d))$$tables)")?.nums == [1.0]
+    assert s.run("require(splines); sp <- interpSpline(c(1, 2, 3, 4), c(10, 7, 5, 2)); dy <- diff(predict(backSpline(sp), c(3, 5, 7, 9))$$y); all(dy < 0)")?.nums == [1.0]
+    assert s.run("is.numeric(type.convert('0x1.ffa0000000001p-1', numerals = 'no.loss', as.is = FALSE))")?.nums == [1.0]
+    assert s.run("is.factor(type.convert('1234567890123456789', numerals = 'no.loss', as.is = FALSE))")?.nums == [1.0]
+    assert s.run("w <- FALSE; tryCatch(withCallingHandlers(type.convert('1234567890123456789', numerals = 'warn.loss', as.is = FALSE), warning = function(e) w <<- TRUE)); w")?.nums == [1.0]
+    assert s.run("graphics.off(); op <- options(device = function(...) {}); ok <- inherits(try(plot.new(), silent = TRUE), 'try-error'); options(op); ok")?.nums == [1.0]
+}
+
+test "cmdscale add/x.ret, model.frame drop.unused.levels, prettyNum zero.print, textConnection wb, and getGenerics" {
+    let s = Session.new()
+    assert s.run("d <- dist(rbind(c(0, 0), c(1, 0), c(0, 1), c(2, 2))); cm <- cmdscale(d, k = 1, add = TRUE, x.ret = TRUE); is.list(cm) && is.matrix(cm$$x) && is.numeric(cm$$ac) && length(cm$$GOF) == 2")?.nums == [1.0]
+    assert s.run("f <- factor(c(NA, 1, 2), levels = 1:3, labels = 1:3); mf <- model.frame(~ f, na.action = na.pass, drop.unused.levels = TRUE); identical(mf$$f, f[, drop = TRUE])")?.nums == [1.0]
+    assert s.run("pp <- sapply(list(TRUE, FALSE, '.', ' '), function(.) prettyNum(c(0:1, NA), zero.print = .)); identical(pp[1, ], c('0', ' ', '.', ' ')) && all(pp[2:3, ] == c('1', 'NA'))")?.nums == [1.0]
+    assert s.run("abc <- c('a', 'b', 'c'); tmpC <- ''; zz <- textConnection('tmpC', 'wb'); saveRDS(abc, zz, ascii = TRUE); sObj <- paste(textConnectionValue(zz), collapse = '\\n'); close(zz); identical(abc, readRDS(textConnection(tmpC))) && identical(abc, readRDS(textConnection(sObj)))")?.nums == [1.0]
+    assert s.run("gg <- getGenerics(); is(gg, 'ObjectsWithPackage') && is.character(packageSlot(gg)) && ('.GlobalEnv' %notin% packageSlot(gg)[gg == packageSlot(gg)])")?.nums == [1.0]
+}
+
+test "predict terms interval, all.equal S4 attrs, 0-col data.frame logic, S4 as.vector subassign, and par axp" {
+    let s = Session.new()
+    assert s.run("dat <- data.frame(y = log(1:10), x = 1:10, fac = rep(LETTERS[11:13], c(3, 3, 4))); fit <- lm(y ~ fac * x, data = dat); pfit <- predict(fit, type = 'terms', interval = 'confidence', newdata = dat[7:5, ]); pfit2 <- predict(fit, type = 'terms', terms = c('x', 'fac'), interval = 'confidence', newdata = dat[7:5, ]); pfit2Exp <- lapply(pfit, function(x) if (is.matrix(x)) structure(x[, c('x', 'fac')], constant = attr(x, 'constant')) else x); identical(pfit2, pfit2Exp)")?.nums == [1.0]
+    assert s.run("library(methods); cA <- getClass('ANY'); isTRUE(all.equal(cA, cA)) && is.character(all.equal(cA, getClass('S4')))")?.nums == [1.0]
+    assert s.run("d0 <- data.frame(a = 1:3)[, FALSE]; m0 <- 0 < d0; identical(d0 & d0, m0)")?.nums == [1.0]
+    assert s.run("setClass('AVecTest', representation(stuff = 'numeric')); as.vector.AVecTest <- function(x, mode = 'any') x@stuff; v <- c(3.5, 0.1); a <- new('AVecTest', stuff = v); x <- y <- numeric(10); x[3:4] <- a; y[3:4] <- v; identical(x, y)")?.nums == [1.0]
+    assert s.run("plot(0); isTRUE(all.equal(par(c('usr', 'xaxp', 'yaxp')), list(usr = c(0.568, 1.432, -1.08, 1.08), xaxp = c(0.6, 1.4, 4), yaxp = c(-1, 1, 4))))")?.nums == [1.0]
+}
+
+test "[.terms, structure named attr first, S4 selection error, plot.ts log=y, and getAnywhere" {
+    let s = Session.new()
+    assert s.run("tt <- terms(~ a + b - 1); tt2 <- terms(~ b - 1); identical(tt[2], tt2) && identical(tt[1:2], tt)")?.nums == [1.0]
+    assert s.run("cond <- structure(class = c('myerr', 'error', 'condition'), list(message = 'boom')); inherits(cond, 'myerr') && cond$$message == 'boom'")?.nums == [1.0]
+    assert s.run("f <- function(x) x; setGeneric('f'); setMethod('f', signature('NULL'), function(x) NULL); err <- tryCatch(f(stop('this is mentioned')), error = identity); identical(err$$message, \"error in evaluating the argument 'x' in selecting a method for function 'f': this is mentioned\")")?.nums == [1.0]
+    assert s.run("t1 <- ts(0:100); plot(cbind(t1, 10*t1, t1 - 4), log = 'y', plot.type = 'single'); par('usr')[4] > 3")?.nums == [1.0]
+    assert s.run("length(utils::getAnywhere('mean')$$objs) >= 1L")?.nums == [1.0]
+}
+
+test "aggregate POSIXct, pbinom C_pbinom getAnywhere, symbol [[/[[<-, setGeneric reinstall, and legend call" {
+    let s = Session.new()
+    assert s.run("a <- data.frame(nm = c('a', 'b', 'a', 'b'), time = rep(Sys.time(), 4)); b <- with(a, aggregate(time, list(nm = nm), max)); inherits(b$$x, 'POSIXt')")?.nums == [1.0]
+    assert s.run("nm <- deparse(body(stats::pbinom)[[2]]); nm == 'C_pbinom' && length(getAnywhere(nm)$$objs) == 1L")?.nums == [1.0]
+    assert s.run("x <- c(a = 2, b = 3); x[[quote(b)]] <- pi; identical(2, x[[quote(a)]]) && identical(x, c(a = 2, b = pi))")?.nums == [1.0]
+    assert s.run("f <- function(...) length(list(...)); setGeneric('f'); f <- function(x) x; setGeneric('f'); setMethod('f', signature('NULL'), function(x) NULL); err <- tryCatch(f(stop('this is mentioned')), error = identity); identical(err$$message, \"error in evaluating the argument 'x' in selecting a method for function 'f': this is mentioned\")")?.nums == [1.0]
+    assert s.run("plot(1:4); lo <- legend(2, 2, substitute(hat(theta) == that, list(that = pi))); length(lo$$text$$x) == 1L")?.nums == [1.0]
+}
+
+test "POSIXlt mixed formats, options(NULL), NULL [<-, S4 oldClass new/as, and plot.function" {
+    let s = Session.new()
+    assert s.run("x <- c('2001-02-03', '2001-02-03 04:05'); identical(as.POSIXlt(x), rev(as.POSIXlt(rev(x))))")?.nums == [1.0]
+    assert s.run("identical(options(list()), options(NULL))")?.nums == [1.0]
+    assert s.run("NUL <- NULL; NUL[3] <- integer(0); NUL[, 2] <- character(); NUL[3, 4, 5] <- list(); is.null(NUL)")?.nums == [1.0]
+    assert s.run("NUL <- NULL; NUL[character()] <- 'A'; identical(NUL, character())")?.nums == [1.0]
+    assert s.run("library(graphics); plot(cos, xlim = c(-5, 5), n = 11, axes = FALSE); TRUE")?.nums == [1.0]
+}
+
+test "mostattributes<-, merge/as.hclust dendrogram, compact row.names, canCoerce, and plot.hclust" {
+    let s = Session.new()
+    assert s.run("d1 <- data.frame(a = 1:3, b = 4:6); x <- d1; mostattributes(x) <- attributes(d1); identical(names(x), c('a', 'b'))")?.nums == [1.0]
+    assert s.run("d1 <- data.frame(n = 1:3); d. <- structure(list(d1), class = 'data.frame', row.names = c(NA, -3L)); nrow(d.) == 3L")?.nums == [1.0]
+    assert s.run("library(stats); hc <- hclust(dist(c(1:2, 5)), method = 'ave'); d <- as.dendrogram(hc); dm <- merge(d, d); hcm <- as.hclust(dm); inherits(hcm, 'hclust') && length(hcm$$order) == 6L")?.nums == [1.0]
+    assert s.run("library(methods); setClass('CC_A', slots = c(foo = 'integer')); setOldClass('cc_foo'); setAs('cc_foo', 'CC_A', function(from) new('CC_A', foo = from)); o3 <- structure(1:3, class = c('cc_foo', 'cc_bar')); canCoerce(o3, 'CC_A')")?.nums == [1.0]
+    assert s.run("library(graphics); library(stats); hc <- hclust(dist(c(1:2, 5)), method = 'ave'); plot(hc, cex = 2, axes = FALSE, ann = FALSE); TRUE")?.nums == [1.0]
+}
+
+test "naresid all-omitted, dendrogram leaf labels, 0-col df assign, S4 sig error, and axis.Date" {
+    let s = Session.new()
+    assert s.run("library(stats); x <- NA_real_; na.act <- na.action(na.exclude(x)); z <- naresid(na.act, rep(0, 0)); identical(z, x)")?.nums == [1.0]
+    assert s.run("library(stats); m <- matrix(c(0,1,2,1,0,3,2,3,0), 3, 3); colnames(m) <- rownames(m) <- c('A1','A2','A3'); d <- as.dendrogram(hclust(as.dist(m))); identical(as.hclust(d)$$labels, c('A1','A2','A3'))")?.nums == [1.0]
+    assert s.run("d3 <- structure(list(A = 1:2, HH = cbind(c(0.5, 1))), class = 'data.frame', row.names = c(NA, -2L)); d0 <- as.data.frame(matrix(, 2, 0)); d3$$HH <- d0; nrow(d3) == 2L")?.nums == [1.0]
+    assert s.run("setGeneric('BG10O', function(x, y, ...) standardGeneric('BG10O')); setMethod('BG10O', signature(x = 'numeric', y = 'numeric'), function(x, y, ...) x + y); err <- tryCatch(BG10O(X = 1, Y = 2), error = identity); grepl('x = \"missing\", y = \"missing\"', conditionMessage(err))")?.nums == [1.0]
+    assert s.run("library(graphics); toD <- as.Date('2016-08-19'); plot(c(toD - 10, toD), 1:2); axis.Date(1, x = c(toD - 10, toD)); TRUE")?.nums == [1.0]
+}
+
+test "lm named data first, invalid hclust merge, nested df as.matrix, sealClass/removeClass, and axis.Date()" {
+    let s = Session.new()
+    assert s.run("d4 <- data.frame(y1 = 1:4, y2 = 2^(0:3), wt = log(1:4), fac = LETTERS[c(1,1,2,2)]); fit <- lm(data = d4, cbind(y1, y2) ~ fac, weights = wt); inherits(fit, 'mlm')")?.nums == [1.0]
+    assert s.run("library(stats); x <- rbind(c(-6,-9), c(0,13), c(-15,6), c(-14,0), c(12,-10)); hx <- hclust(dist(x, 'manhattan')); hx$$merge <- matrix(c(-3,1,-2,3,-4,-5,2,3), 4, 2); inherits(try(as.dendrogram(hx), silent = TRUE), 'try-error')")?.nums == [1.0]
+    assert s.run("d3 <- structure(list(A = 1:2, HH = cbind(c(0.5, 1))), class = 'data.frame', row.names = c(NA, -2L)); d3.0 <- d3; d3.0$$HH <- matrix(, 2, 0); identical(as.matrix(d3.0), array(1:2, dim = 2:1, dimnames = list(NULL, 'A')))")?.nums == [1.0]
+    assert s.run("setClass('SC10P', slots = c(n = 'character'), sealed = TRUE); ok1 <- isSealedClass('SC10P'); ok2 <- removeClass('SC10P'); setClass('SC10P'); sealClass('SC10P'); ok3 <- isSealedClass('SC10P'); ok4 <- removeClass('SC10P'); ok1 && ok2 && ok3 && ok4")?.nums == [1.0]
+    assert s.run("x <- seq(as.Date('2022-01-20'), as.Date('2023-03-21'), by = 'days'); plot(data.frame(x, y = 1), xaxt = 'n'); axis.Date(1); axis.Date(3, at = '2022-04-01'); TRUE")?.nums == [1.0]
+}
+
+test "weighted.residuals mlm, terms(model.frame)+drop.terms, format matrix col, show generic backticks, and subnormal log yaxp" {
+    let s = Session.new()
+    assert s.run("d4 <- data.frame(y1 = 1:4, y2 = 2^(0:3), wt = log(1:4), fac = LETTERS[c(1,1,2,2)]); fit <- lm(data = d4, cbind(y1, y2) ~ fac, weights = wt); identical(dim(weighted.residuals(fit)), 3:2)")?.nums == [1.0]
+    assert s.run("df <- data.frame(Employed = 1:10, Year = 1947:1956, GNP = seq(200, 380, length.out = 10), Population = 101:110); test <- model.frame(Employed ~ Year + poly(GNP, 3) + Population, data = df); mterm <- terms(test); mterm2 <- drop.terms(mterm, 3); pv <- attr(mterm2, 'predvars'); dc <- attr(mterm2, 'dataClasses'); is.language(pv) && length(pv) == length(dc) + 1 && all(names(dc) == rownames(attr(mterm2, 'factors')))")?.nums == [1.0]
+    assert s.run("d3 <- structure(list(A = 1:2, HH = cbind(c(0.5, 1))), class = 'data.frame', row.names = c(NA, -2L)); d3.2 <- d3; d3.2$$HH <- diag(2); identical(colnames(as.matrix(d3.2)), colnames(format(d3.2)))")?.nums == [1.0]
+    assert s.run("y74 <- 2^(-1074 + 0:7); plot(y74, log = 'y'); ry <- range(y74); xp <- par('yaxp'); xp[1] <= ry[1] && ry[2] <= xp[2] && xp[3] == 1")?.nums == [1.0]
+}
+
+test "acf/ccf na.pass, tools::parse_Rd macros, power.prop.test warning, show body<-, and envRefClass" {
+    let s = Session.new()
+    assert s.run("z <- ts(matrix(seq_len(20) * 1.0, 10, 2)); z[3, ] <- NA; inherits(acf(z, na.action = na.pass, plot = FALSE), 'acf') && inherits(ccf(z[,1], z[,2], na.action = na.pass, plot = FALSE), 'acf')")?.nums == [1.0]
+    assert s.run("f <- tempfile(); writeLines('\\\\newcommand{\\\\mac2}{MAC2:#2#1}\\\\mac2{YY}{}', f); rd <- tools::parse_Rd(f); unlink(f); identical(as.character(rd), 'MAC2:YY\\n') || identical(as.character(rd), 'MAC2:YY')")?.nums == [1.0]
+    assert s.run("w <- FALSE; withCallingHandlers(power.prop.test(n = 30, p1 = 0.90, p2 = NULL, power = 0.8), warning = function(e) { w <<- TRUE; tryInvokeRestart('muffleWarning') }); w")?.nums == [1.0]
+    assert s.run("library(methods); any(grepl('showMethods(`body<-`)', capture.output(show(`body<-`)), fixed = TRUE))")?.nums == [1.0]
+    assert s.run("library(methods); isS4(new('envRefClass'))")?.nums == [1.0]
+}
+
+test "plot.formula matrix data, parse_Rd trailing newline, show body<-, and base trace/untrace" {
+    let s = Session.new()
+    assert s.run("A <- cbind(x1 = 1:4, y1 = c(2, 4, 3, 5)); plot(y1 ~ x1, data = A, main = 'Anscombe'); TRUE")?.nums == [1.0]
+    assert s.run("f <- tempfile(); writeLines('\\\\newcommand{\\\\mac0}{MAC0}\\\\mac0', f); rd <- tools::parse_Rd(f); unlink(f); identical(as.character(rd), 'MAC0\\n')")?.nums == [1.0]
+    assert s.run("any(grepl('showMethods(`body<-`)', capture.output(show(`body<-`)), fixed = TRUE))")?.nums == [1.0]
+    assert s.run("f <- function(x, y) c(x, y); xy <- 0; trace(f, quote(x <- c(1, x)), exit = quote(xy <<- x), print = FALSE); r <- f(2, 3); untrace(f); identical(r, c(1, 2, 3)) && identical(xy, c(1, 2))")?.nums == [1.0]
+}
+
+test "data.frame check.rows, parse_Rd multiline, power large n, methods::coerce trace, and reg-S4 setGeneric" {
+    let s = Session.new()
+    assert s.run("dfA <- data.frame(A = 1:2, B = 3:4, row.names = letters[1:2]); inherits(try(data.frame(dfA, dfA[2:1, ], check.rows = TRUE), silent = TRUE), 'try-error')")?.nums == [1.0]
+    assert s.run("f <- tempfile(); cat('\\\\newcommand{\\\\mac1}{MAC1:#1}\\\\mac1{XXX\\nYYY}', file = f); rd <- tools::parse_Rd(f); unlink(f); identical(as.character(rd), c('MAC1:XXX\\n', 'YYY\\n'))")?.nums == [1.0]
+    assert s.run("ptt <- power.t.test(delta = 1e-4, sd = 0.35, power = 0.8); abs(ptt$$n - 192297000) / 192297000 < 1e-4")?.nums == [1.0]
+    assert s.run("require(methods); sig <- c('ANY', 'logical'); m0 <- selectMethod(coerce, signature = sig); trace(coerce, tracer = quote(list(.Generic)), signature = sig); m1 <- selectMethod(coerce, signature = sig); untrace(coerce, signature = sig); is(m0, 'MethodDefinition') && is(m1, 'MethodDefinitionWithTrace')")?.nums == [1.0]
+    assert s.run("require(methods); f <- function(x, y) c(x, y); trace(f, quote(x <- c(1, x)), print = FALSE); untrace(f); setGeneric('f') == 'f'")?.nums == [1.0]
+}

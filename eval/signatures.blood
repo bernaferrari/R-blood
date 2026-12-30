@@ -1,0 +1,93 @@
+namespace rblood
+
+// Both .Internal and GETINTLBUILTIN use this table. A fixed signature
+// counts evaluated arguments after dots expansion. -1 denotes varargs.
+priv fn adapter_arity(name: str) -> Option<i64> {
+    match name {
+        "socketConnection" => .Some(8)
+        "socketAccept" | "curlDownload" => .Some(6)
+        "curlGetHeaders" => .Some(5)
+        "dyn.load" | "system" | "fifo" => .Some(4)
+        "pipe" | "sockSelect" => .Some(3)
+        "socketTimeout" => .Some(2)
+        "dyn.unload" | "serverSocket" => .Some(1)
+        "file.choose" => .Some(1)
+        "Cstack_info" | "La_library" | "La_version" | "Sys.getpid" | "Sys.info" |
+        "Version" | "compilerVersion" | "curlVersion" | "eSoftVersion" | "internalsID" |
+        "objsxp" | "pcre_config" => .Some(0)
+        "Sys.sleep" | "address" | "env.profile" | "icuGetCollate" | "load.from.file" |
+        "loadInfoFromConn2" | "mem.maxNSize" | "mem.maxVSize" | "mkUnbound" | "named" |
+        "readRenviron" | "refcnt" | "setMaxNumMathThreads" | "setNumMathThreads" => .Some(1)
+        "setSessionTimeLimit" => .Some(2)
+        "abbreviate" | "getVarsFromFrame" | "quit" | "recordGraphics" | "setTimeLimit" |
+        "sorted_fpass" | "unz" => .Some(3)
+        "gzcon" | "save.to.file" | "zstdfile" => .Some(4)
+        "dump" | "file.show" | "makeLazy" => .Some(5)
+        "prmatrix" => .Some(6)
+        "C_tryCatchHelper" | "icuSetCollate" | "vhash" => .Some(-1)
+        "bcprofcounts" | "bcprofstart" | "bcprofstop" | "tzone_name" => .Some(0)
+        "unregisterNamespace" => .Some(1)
+        "registerNamespace" | "topenv" | "compareNumericVersion" => .Some(2)
+        "readDCF" => .Some(3)
+        "La_qr_cmplx" => .Some(1)
+        "qr_coef_cmplx" => .Some(2)
+        "qr_qy_cmplx" => .Some(3)
+        "La_svd_cmplx" => .Some(5)
+        "machine" | "R.home" | "memory.profile" | "capabilities" | "capabilitiesX11" | "Sys.localeconv" | "l10n_info" => .Some(0)
+        "crc64" | "growconst" | "Sys.which" => .Some(1)
+        "getconst" | "Sys.glob" => .Some(2)
+        "putconst" => .Some(3)
+        "match.call" => .Some(4)
+        "max.col" => .Some(2)
+        "merge" | "bincode" => .Some(4)
+        "rapply" | "rowsum_matrix" | "rowsum_df" => .Some(5)
+        "pretty" | "grepRaw" | "asplit" => .Some(8)
+        "POSIXlt2Date" => .Some(1)
+        "Date2POSIXlt" => .Some(2)
+        "balancePOSIXlt" => .Some(3)
+        "commandArgs" | "getAllConnections" => .Some(0)
+        "isatty" | "readline" | "summary.connection" => .Some(1)
+        "setFileTime" | "memCompress" | "memDecompress" => .Some(2)
+        "getLoadedDLLs" => .Some(0)
+        "getRegisteredRoutines" => .Some(1)
+        "getSymbolInfo" => .Some(3)
+        "is.loaded" => .Some(-1)
+        "order" | "pmax" | "pmin" | "options" | "radixsort" => .Some(-1)
+        "Sys.readlink" | "Sys.umask" | "clearPushBack" | "detach" | "flush" | "isIncomplete" |
+        "isSeekable" | "numToInts" | "textConnectionValue" | "truncate" | "Sys.getlocale" | "Sys.unsetenv" |
+        "col" | "file.remove" | "getConnection" | "polyroot" | "pushBackLength" | "row" |
+        "sink.number" | "tempdir" | "serializeInfoFromConn" | "asCharacterFactor" | "La_qr" => .Some(1)
+        "qr_coef_real" => .Some(2)
+        "qr_qy_real" => .Some(3)
+        "as.POSIXct" | "as.POSIXlt" | "close" | "file.access" | "file.create" | "isOpen" |
+        "make.names" | "Sys.getenv" | "Sys.setenv" | "Sys.setlocale" | "file.append" | "file.info" |
+        "file.link" | "file.path" | "file.rename" | "file.symlink" | "load" | "unserialize" |
+        "unserializeFromConn" | "psort" | "qsort" | "copyDFattr" | "islistfactor" | "sample2" |
+        "setEncoding" | "shortRowNames" | "La_chol2inv" | "La_rs" | "La_rg" | "La_rs_cmplx" |
+        "La_rg_cmplx" | "La_dgecon" | "La_dlange" | "La_dtrcon" | "La_zlange" | "La_zgecon" |
+        "La_ztrcon" | "det_ge_real" => .Some(2)
+        "dput" | "format.info" | "open" | "print.default" | "rank" | "readChar" |
+        "remove" | "strptime" | "Sys.chmod" | "attach" | "diag" | "list.dirs" |
+        "ls" | "normalizePath" | "tempfile" | "loadFromConn2" | "setS4Object" | "La_chol" |
+        "La_solve" | "La_dtrcon3" | "La_ztrcon3" | "La_solve_cmplx" => .Some(3)
+        "assign" | "bzfile" | "colMeans" | "colSums" | "gzfile" | "pushBack" |
+        "rowMeans" | "rowSums" | "sample" | "seek" | "sequence" | "xzfile" |
+        "dir.create" | "format.POSIXlt" | "sink" | "unlink" => .Some(4)
+        "backsolve" | "deparse" | "regexec" | "textConnection" | "writeBin" | "writeChar" |
+        "encodeString" | "serialize" | "serializeb" | "serializeToConn" | "La_svd" => .Some(5)
+        "cat" | "file" | "gregexpr" | "iconv" | "readBin" | "regexpr" |
+        "file.copy" | "findInterval" | "parse" | "url" | "save" | "saveToConn" => .Some(6)
+        "formatC" | "gsub" | "sub" | "aregexec" | "matrix" => .Some(7)
+        "agrep" | "agrepl" | "grep" | "grepl" | "adist" => .Some(8)
+        "format" | "list.files" => .Some(9)
+        "scan" => .Some(19)
+        _ => .None
+    }
+}
+
+priv fn internal_arity(name: str, actual: u64, expected: u64) fails { Error } {
+    if actual != expected {
+        let noun = if actual == 1 { "argument" } else { "arguments" }
+        fail Error { message: "$actual $noun passed to .Internal($name) which requires $expected" }
+    }
+}

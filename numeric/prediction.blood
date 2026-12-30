@@ -1,0 +1,437 @@
+namespace rblood
+
+// Build prediction columns in coefficient order, not the order in which
+// newdata stores its fields. Keep the original pivot for variance estimates.
+priv fn prediction_design(fit: Value, coef: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(k) = argument(names,"newdata",1) else { return model_field(fit,"x")? }
+    let frame = args[k]
+    if frame.kind == .Double && frame.dim.len() == 2 && axis_labels(frame,1) == coef.names {
+        return frame.clone()
+    }
+    if frame.kind != .List || frame.items.is_empty() { fail Error { message: "'newdata' must be a data frame" } }
+    let n = frame.items[0].len()
+    for value in frame.items {
+        if value.len() != n { fail Error { message: "variable lengths differ" } }
+    }
+    let count = matrix_count([n,coef.len()])?
+    let design = Value { kind: .Double, dim: [n,coef.len()], nums: Vec.with_capacity(count) }
+    if coef.names.len() != coef.len() { fail Error { message: "model has unnamed predictors" } }
+    for key in coef.names {
+        if key == "(Intercept)" {
+            for _ in 0..n { design.nums.push(1.0) }
+            continue
+        }
+        let source = frame.len()
+        let categorical = false
+        let prefix = ""
+        for j in 0..std.num.min(frame.names.len(),frame.items.len()) {
+            if key == frame.names[j] { source = j; categorical = false; break }
+            let x = frame.items[j]
+            // A factor() formula term uses the transformed expression as
+            // its contrast prefix even when newdata holds numeric codes.
+            let factor_prefix = "factor(${frame.names[j]})"
+            if key.starts_with(factor_prefix) {
+                prefix = factor_prefix
+                source = j
+                categorical = true
+            } else if key.starts_with(frame.names[j]) && frame.names[j].len() > prefix.len() &&
+                (x.kind is .Logical | .Character || x.classes.contains("factor")) {
+                prefix = frame.names[j].clone()
+                source = j
+                categorical = true
+            }
+        }
+        if source >= frame.len() { fail Error { message: "object '$key' not found in 'newdata'" } }
+        let x = frame.items[source]
+        if !categorical && !x.is_numeric() { fail Error { message: "variable '$key' is not numeric" } }
+        for i in 0..n {
+            let v = if categorical { math_truth("$prefix${factor_label(x,i)}" == key) } else { x.nums[i] }
+            math_push(mut design,v,x.is_na(i))
+        }
+    }
+    let rows = if frame.attrs.get_view("row.names") is .Some(ids) {
+        coerce_vector(ids,.Character).strings
+    } else { Vec.from_fn<str>(n) { i => "${i+1}" } }
+    label_matrix(mut design,move rows,coef.names.clone())
+    design
+}
+
+priv fn predict_terms(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let coef = model_field(fit,"coefficients")?
+    if !coef.is_numeric() || !coef.dim.is_empty() { fail Error { message: "invalid coefficients or multiple responses" } }
+    let train = model_field(fit,"x")?
+    let (tn, tp) = matrix_shape(train)?
+    let design = prediction_design(fit,coef,args,names)?
+    let (n,p) = matrix_shape(design)?
+    if !design.is_numeric() || p != coef.len() || tp != p { fail Error { message: "non-conformable arguments" } }
+    let assign_ids = if fit.kind == .List && fit.names.contains("assign") { model_field(fit,"assign")? } else { Value {} }
+    let terms_obj = if fit.kind == .List && fit.names.contains("terms") { model_field(fit,"terms")? } else { Value {} }
+    let term_labels = if terms_obj.attrs.get_view("term.labels") is .Some(tl) { tl.strings.clone() } else { [] }
+    let has_intercept = false
+    if terms_obj.attrs.get_view("intercept") is .Some(iv) && iv.is_numeric() && iv.len() > 0 {
+        has_intercept = iv.nums[0] > 0.0
+    } else if assign_ids.is_numeric() && assign_ids.len() > 0 && assign_ids.nums[0] == 0.0 {
+        has_intercept = true
+    } else if !coef.names.is_empty() && coef.names[0] == "(Intercept)" {
+        has_intercept = true
+    }
+    let avx: Vec<f64> = Vec.filled(p, 0.0)
+    let terms_const: f64 = 0.0
+    if has_intercept && tn > 0 {
+        for j in 0..p {
+            let sum = 0.0
+            for i in 0..tn { sum += train.nums[i + j * tn] }
+            avx[j] = sum / tn.to_f64()
+            if !coef.is_na(j) { terms_const += avx[j] * coef.nums[j] }
+        }
+    }
+    // Group non-intercept columns by assign id (1-based term index).
+    let col_groups: Vec<Vec<u64>> = []
+    let group_ids: Vec<i64> = []
+    let group_names: Vec<str> = []
+    for j in 0..p {
+        let aid: i64 = if assign_ids.is_numeric() && j < assign_ids.len() {
+            assign_ids.nums[j].to_i64()
+        } else if coef.names.get_cloned(j) == .Some("(Intercept)") { 0 } else { (j + 1).to_i64() }
+        if has_intercept && aid == 0 { continue }
+        let slot = group_ids.len()
+        for g in 0..group_ids.len() {
+            if group_ids[g] == aid { slot = g; break }
+        }
+        if slot == group_ids.len() {
+            group_ids.push(aid)
+            col_groups.push([j])
+            let lbl = if aid >= 1 && (aid - 1).to_u64() < term_labels.len() {
+                term_labels[(aid - 1).to_u64()].clone()
+            } else {
+                coef.names.get_cloned(j) ?? "X${j+1}"
+            }
+            group_names.push(move lbl)
+        } else {
+            col_groups[slot].push(j)
+        }
+    }
+    let raw_interval = if argument(names,"interval",std.u64.MAX) is .Some(i) { args[i].text(0) } else { "none" }
+    let interval = if !raw_interval.is_empty() && "none".starts_with(raw_interval) { "none" }
+        else if !raw_interval.is_empty() && "confidence".starts_with(raw_interval) { "confidence" }
+        else if !raw_interval.is_empty() && "prediction".starts_with(raw_interval) { "prediction" }
+        else { fail Error { message: "invalid prediction interval" } }
+    let se_fit = math_flag(args,names,"se.fit",false)? || math_flag(args,names,"se",false)?
+    let need_ip = se_fit || interval != "none"
+    let nterms = col_groups.len()
+    let out = Value { kind: .Double, dim: [n, nterms], nums: Vec.with_capacity(matrix_count([n, nterms])?) }
+    for g in 0..nterms {
+        let cols = col_groups[g]
+        for i in 0..n {
+            let sum = 0.0
+            let na = false
+            for j in cols {
+                if coef.is_na(j) { continue }
+                let xij = design.nums[i + j * n]
+                na = na || design.is_na(i + j * n)
+                sum += (xij - avx[j]) * coef.nums[j]
+            }
+            math_push(mut out, sum, na)
+        }
+    }
+    let ip = Value {}
+    let df: f64 = 0.0
+    let res_var: f64 = 0.0
+    if need_ip {
+        let q = decode_qr(model_field(fit,"qr")?)?
+        let inv = inverse_triangle(q)?
+        df = (q.n - q.rank).to_f64()
+        res_var = if fit.classes.contains("glm") { glm_dispersion(fit,args,names)? }
+            else { let (rss,_,_) = model_rss(fit)?; rss / df }
+        let unpiv: Vec<u64> = Vec.filled(p, NA_INDEX)
+        for k in 0..q.rank {
+            if q.pivot[k] < p { unpiv[q.pivot[k]] = k }
+        }
+        ip = Value { kind: .Double, dim: [n, nterms], nums: Vec.with_capacity(matrix_count([n, nterms])?) }
+        for g in 0..nterms {
+            let cols = col_groups[g]
+            let any_active = false
+            for j in cols {
+                if unpiv[j] != NA_INDEX { any_active = true; break }
+            }
+            for i in 0..n {
+                if !any_active || q.rank == 0 {
+                    math_push(mut ip, 0.0, false)
+                    continue
+                }
+                let h: f64 = 0.0
+                let na = false
+                for j in cols {
+                    if unpiv[j] != NA_INDEX && design.is_na(i + j * n) { na = true; break }
+                }
+                if !na {
+                    for r in 0..q.rank {
+                        let z: f64 = 0.0
+                        for j in cols {
+                            let row_k = unpiv[j]
+                            if row_k != NA_INDEX {
+                                z += (design.nums[i + j * n] - avx[j]) * inv.nums[row_k + r * q.rank]
+                            }
+                        }
+                        h += z * z
+                    }
+                }
+                math_push(mut ip, res_var * h, na)
+            }
+        }
+    }
+    let row_labels = axis_labels(design, 0)
+    if argument(names, "terms", std.u64.MAX) is .Some(tki) && args[tki].kind != .Null {
+        let sel_cols: Vec<u64> = []
+        let sel_names: Vec<str> = []
+        if args[tki].kind == .Character {
+            for tname in args[tki].strings {
+                let found: Option<u64> = .None
+                for g in 0..group_names.len() {
+                    if group_names[g] == tname { found = .Some(g); break }
+                }
+                let .Some(idx) = found else { fail Error { message: "undefined columns selected" } }
+                sel_cols.push(idx)
+                sel_names.push(group_names[idx].clone())
+            }
+        } else if args[tki].is_numeric() {
+            for k in 0..args[tki].len() {
+                let raw_idx = args[tki].numeric_at(k).to_i64()
+                if raw_idx < 1 || raw_idx.to_u64() > nterms { fail Error { message: "subscript out of bounds" } }
+                let idx = (raw_idx - 1).to_u64()
+                sel_cols.push(idx)
+                sel_names.push(group_names[idx].clone())
+            }
+        }
+        let sc = sel_cols.len()
+        let sub_out = Value { kind: .Double, dim: [n, sc], nums: Vec.with_capacity(matrix_count([n, sc])?) }
+        let sub_ip = if need_ip { Value { kind: .Double, dim: [n, sc], nums: Vec.with_capacity(matrix_count([n, sc])?) } } else { Value {} }
+        for g in sel_cols {
+            for i in 0..n {
+                math_push(mut sub_out, out.nums[i + g * n], out.is_na(i + g * n))
+                if need_ip { math_push(mut sub_ip, ip.nums[i + g * n], ip.is_na(i + g * n)) }
+            }
+        }
+        out = move sub_out
+        if need_ip { ip = move sub_ip }
+        group_names = move sel_names
+    }
+    label_matrix(mut out, row_labels.clone(), group_names.clone())
+    out.attrs.insert("constant", number(if has_intercept { terms_const } else { 0.0 }))
+    let no_new = argument(names, "newdata", 1).is_none()
+    if no_new { out = restore_excluded(fit, move out)? }
+    if !need_ip { return out }
+    let se = Value { kind: .Double, dim: ip.dim.clone(), nums: Vec.with_capacity(ip.len()) }
+    for k in 0..ip.len() { math_push(mut se, ip.nums[k].sqrt(), ip.is_na(k)) }
+    label_matrix(mut se, row_labels.clone(), group_names.clone())
+    if no_new { se = restore_excluded(fit, move se)? }
+    if interval != "none" {
+        let level = math_arg(args,names,"level",std.u64.MAX,0.95)?
+        if level <= 0.0 || level >= 1.0 { fail Error { message: "invalid confidence level" } }
+        let .Some(t_val) = distribution("qt",[number((1.0 - level) / 2.0), number(df)],["",""])? else {
+            fail Error { message: "student quantile unavailable" }
+        }
+        let tfrac = t_val.nums[0]
+        let extra = if interval == "prediction" { res_var } else { 0.0 }
+        let lwr = Value { kind: .Double, dim: ip.dim.clone(), nums: Vec.with_capacity(ip.len()) }
+        let upr = Value { kind: .Double, dim: ip.dim.clone(), nums: Vec.with_capacity(ip.len()) }
+        for k in 0..ip.len() {
+            let hwid = tfrac * (ip.nums[k] + extra).sqrt()
+            let na = out.is_na(k) || ip.is_na(k)
+            math_push(mut lwr, out.nums[k] + hwid, na)
+            math_push(mut upr, out.nums[k] - hwid, na)
+        }
+        label_matrix(mut lwr, row_labels.clone(), group_names.clone())
+        label_matrix(mut upr, row_labels, group_names)
+        if no_new {
+            lwr = restore_excluded(fit, move lwr)?
+            upr = restore_excluded(fit, move upr)?
+        }
+        return Value {
+            kind: .List,
+            names: ["fit", "se.fit", "lwr", "upr", "df", "residual.scale"],
+            items: [out, se, lwr, upr, number(df), number(res_var.sqrt())],
+        }
+    }
+    Value {
+        kind: .List,
+        names: ["fit", "se.fit", "df", "residual.scale"],
+        items: [out, se, number(df), number(res_var.sqrt())],
+    }
+}
+
+priv fn predict_model(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if argument(names,"type",std.u64.MAX) is .Some(ti) {
+        let rt = args[ti].text(0)
+        if !rt.is_empty() && "terms".starts_with(rt) {
+            return predict_terms(fit, args, names)?
+        }
+    }
+    let raw_interval = if argument(names,"interval",std.u64.MAX) is .Some(i) { args[i].text(0) } else { "none" }
+    let interval = if !raw_interval.is_empty() && "none".starts_with(raw_interval) { "none" }
+        else if !raw_interval.is_empty() && "confidence".starts_with(raw_interval) { "confidence" }
+        else if !raw_interval.is_empty() && "prediction".starts_with(raw_interval) { "prediction" }
+        else { fail Error { message: "invalid prediction interval" } }
+    let standard = math_flag(args,names,"se.fit",false)? || math_flag(args,names,"se",false)?
+    let new_data = argument(names,"newdata",1).is_some()
+    if !new_data && !standard && interval == "none" { return model_field(fit,"fitted.values")? }
+    let coef = model_field(fit,"coefficients")?
+    if coef.is_numeric() && coef.dim.len() == 2 {
+        let p = coef.dim[0]
+        let m = coef.dim[1]
+        let coef_stub = Value { kind: .Double, names: axis_labels(coef, 0), nums: Vec.filled(p, 0.0) }
+        let design = prediction_design(fit, coef_stub, args, names)?
+        let (n, dp) = matrix_shape(design)?
+        if !design.is_numeric() || dp != p { fail Error { message: "non-conformable arguments" } }
+        let fitted = Value { kind: .Double, dim: [n, m], nums: Vec.with_capacity(matrix_count([n, m])?) }
+        for col in 0..m {
+            for row in 0..n {
+                let sum = Accumulator {}
+                let na = false
+                for j in 0..p {
+                    if coef.is_na(j + col * p) { continue }
+                    na = na || design.is_na(row + j * n)
+                    accumulate_number(mut sum, design.nums[row + j * n] * coef.nums[j + col * p])
+                }
+                math_push(mut fitted, accumulated_number(sum), na)
+            }
+        }
+        label_matrix(mut fitted, axis_labels(design, 0), axis_labels(coef, 1))
+        return fitted
+    }
+    if !coef.is_numeric() || !coef.dim.is_empty() { fail Error { message: "invalid coefficients or multiple responses" } }
+    let design = prediction_design(fit,coef,args,names)?
+    let (n,p) = matrix_shape(design)?
+    if !design.is_numeric() || p != coef.len() { fail Error { message: "non-conformable arguments" } }
+    let fitted = Value { kind: .Double, names: axis_labels(design,0), nums: Vec.with_capacity(n) }
+    for i in 0..n {
+        let sum = Accumulator {}
+        let na = false
+        for j in 0..p {
+            if coef.is_na(j) { continue }
+            na = na || design.is_na(i+j*n)
+            accumulate_number(mut sum, design.nums[i+j*n]*coef.nums[j])
+        }
+        math_push(mut fitted,accumulated_number(sum),na)
+    }
+    if design.attrs.lookup(".pred_offset") is .Some(off) && off.len() == n {
+        for i in 0..n {
+            if off.is_na(i) { fitted.mark_na(i) }
+            else if !fitted.is_na(i) { fitted.nums[i] += off.numeric_at(i) }
+        }
+    }
+    if design.attrs.get_view(".pred_na") is .Some(bad) {
+        for row in bad.nums {
+            if row>=1.0 && row<=n.to_f64() {
+                let k=row.to_u64()-1
+                fitted.mark_na(k)
+                fitted.nums[k]=std.f64.NAN
+            }
+        }
+    }
+    if design.attrs.lookup(".pred_nonestim") is .Some(bad) { fitted.attrs.insert("non-estim",bad) }
+    if !standard && interval == "none" { return fitted }
+    let level = math_arg(args,names,"level",std.u64.MAX,0.95)?
+    if level <= 0.0 || level >= 1.0 { fail Error { message: "invalid confidence level" } }
+    let q = decode_qr(model_field(fit,"qr")?)?
+    if q.p != p { fail Error { message: "invalid model QR" } }
+    let df = (q.n-q.rank).to_f64()
+    let variance = if fit.classes.contains("glm") { glm_dispersion(fit,args,names)? }
+        else { let (rss,_,_) = model_rss(fit)?; rss/df }
+    let se = Value { kind: .Double, names: fitted.names.clone(), nums: Vec.with_capacity(n) }
+    if q.rank == 0 {
+        for i in 0..n { math_push(mut se, 0.0, fitted.is_na(i)) }
+    } else {
+        let inv = inverse_triangle(q)?
+        for i in 0..n {
+            let h: f64 = 0.0
+            for j in 0..q.rank {
+                let z: f64 = 0.0
+                for k in 0..=j { z += design.nums[i+n*q.pivot[k]] * inv.nums[k+j*q.rank] }
+                h += z*z
+            }
+            math_push(mut se,(variance*h).sqrt(),fitted.is_na(i))
+        }
+    }
+    if interval != "none" {
+        let .Some(t) = distribution("qt",[number((1.0+level)/2.0),number(df)],["",""])? else {
+            fail Error { message: "student quantile unavailable" }
+        }
+        let extra = if interval == "prediction" { variance } else { 0.0 }
+        let projection = Value { kind: .Double, dim: [n,3], nums: Vec.with_capacity(matrix_count([n,3])?) }
+        for j in 0..3 {
+            for i in 0..n {
+                let width = t.nums[0] * (se.nums[i]*se.nums[i]+extra).sqrt()
+                let center = fitted.nums[i]
+                let v = match j { 0 => center, 1 => center-width, _ => center+width }
+                math_push(mut projection,v,fitted.is_na(i))
+            }
+        }
+        label_matrix(mut projection, fitted.names.clone(), ["fit","lwr","upr"])
+        fitted = projection
+    }
+    if !standard { return fitted }
+    Value { kind: .List, names: ["fit","se.fit","df","residual.scale"], items: [fitted,se,number(df),number(variance.sqrt())] }
+}
+
+// If X was rank deficient, only rows perpendicular to its null space
+// are estimable. The first rank columns of transpose(R) span its row
+// space. Apply their Householder reflectors directly to each new row,
+// avoiding a full square basis matrix for a wide model.
+priv fn prediction_nonestimable(q: Decomposition, design: Value, tol: f64) -> Value fails { Error } {
+    let (n,p)=matrix_shape(design)?
+    if p!=q.p || q.rank>p { fail Error { message:"invalid model QR" } }
+    if !(tol>0.0) { fail Error { message:"'tol' must be positive" } }
+    let bad=Value { kind:.Integer }
+    if q.rank==p { return bad }
+    let basis=Value {kind:.Double,dim:[p,q.rank],nums:Vec.filled(matrix_count([p,q.rank])?,0.0)}
+    for j in 0..q.rank {
+        for k in j..p { basis.nums[k+j*p]=q.packed.nums[j+k*q.n] }
+    }
+    let rowspace=decompose(basis,0.0)?
+    let row:Vec<f64> = Vec.filled(p,0.0)
+    for i in 0..n {
+        let missing=false
+        for j in 0..p {
+            let k=i+n*q.pivot[j]
+            if design.is_na(k) || !design.nums[k].is_finite() { missing=true; break }
+            row[j]=design.nums[k]
+        }
+        if missing { continue }
+        let norm=qr_norm(row,0,p)
+        reflect(rowspace,mut row,0,q.rank,true)
+        if tol*norm<=qr_norm(row,q.rank,p) { bad.nums.push((i+1).to_f64()) }
+    }
+    bad
+}
+
+priv fn prediction_rank_policy(mut s: Runtime, fit: Value, mut design: Value, args: Vec<Value>, names: Vec<str>) fails { Error, Jump } {
+    let raw=io_string(args,names,"rankdeficient",std.u64.MAX,"warnif")
+    let policy=""
+    for option in ["warnif","simple","non-estim","NA","NAwarn"] {
+        if option==raw { policy=option.clone(); break }
+        if option.starts_with(raw) { if !policy.is_empty() { policy=""; break }; policy=option.clone() }
+    }
+    if policy.is_empty() { fail Error { message:"invalid 'rankdeficient' argument" } }
+    let coef=model_field(fit,"coefficients")?
+    if !coef.dim.is_empty() || !coef.na.contains(true) { return }
+    let q=decode_qr(model_field(fit,"qr")?)?
+    if q.rank>=q.p { return }
+    if policy=="simple" {
+        signal(mut s,"warning","prediction from rank-deficient fit; consider predict(., rankdeficient=\"NA\")")?
+        return
+    }
+    let bad=prediction_nonestimable(q,design,math_arg(args,names,"tol",std.u64.MAX,1e-6)?)?
+    if bad.len()>0 {
+        if policy=="warnif" { signal(mut s,"warning","prediction from rank-deficient fit; attr(*, \"non-estim\") has doubtful cases")? }
+        if policy=="NAwarn" { signal(mut s,"warning","prediction from rank-deficient fit: NAs produced for non-estimable cases")? }
+    }
+    if policy.starts_with("NA") { design.attrs.insert(".pred_na",bad) }
+    else if policy=="non-estim" || bad.len()>0 { design.attrs.insert(".pred_nonestim",bad) }
+}
+
+test "rank-deficient prediction checks estimability per new row in pivot order" {
+    let s=Session.new()
+    let _ = s.run("x <- 1:6;z <- x*3;y <- x+2;m <- lm(y~x+z);nd <- data.frame(x=c(1,3,7),z=c(3,8,21));a <- predict(m,nd,rankdeficient='non-estim');stopifnot(identical(attr(a,'non-estim'),2L),identical(is.na(unname(predict(m,nd,rankdeficient='NA'))),c(FALSE,TRUE,FALSE)))")?
+    let _ = s.run("options(warn=2); b <- predict(m,nd[c(1,3),]);stopifnot(is.null(attr(b,'non-estim')),max(abs(b-c(3,9)))<1e-10)")?
+}

@@ -1,0 +1,586 @@
+namespace rblood
+
+// Pure Blood implementations of the 26 stats modeling, optimization,
+// differentiation, clustering, and contingency routines.
+priv fn stats_models_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let key = spec.symbol
+    let a = dense_arguments(args)?
+    match key {
+        "optim" => return opt_minimize(mut s, env, "optim", a, ["par", "fn", "gr", "method", "lower", "upper", "control"])?
+        "optimhess" => return opt_minimize(mut s, env, "optimHess", a, ["par", "fn", "gr", "control"])?
+        "nlm" => return opt_minimize(mut s, env, "nlm", a, ["f", "p", "hessian", "typsize", "fscale", "msg", "ndigit", "gradtol", "stepmax", "steptol", "iterlim"])?
+        "do_fmin" => return opt_interval(mut s, env, "optimize", a, ["f", "lower", "upper", "tol"])?
+        "zeroin2" => return opt_interval(mut s, env, "uniroot", a, ["f", "lower", "upper", "f.lower", "f.upper", "tol", "maxiter"])?
+        "call_dqagi" | "call_dqags" => return opt_integrate(mut s, env, a, ["f", "lower", "upper", "subdivisions", "rel.tol", "abs.tol", "stop.on.error"])?
+        "deriv" => return symbolic_deriv_routine(mut s, env, a[0], a[1], a[2], a[3], a[4])?
+        "doD" => return symbolic_d_routine(a[0], a[1])?
+        "modelmatrix" => return formula_builtin(mut s, env, "model.matrix", a, ["terms", "data"])?
+        "modelframe" => return formula_builtin(mut s, env, "model.frame", a, ["terms", "row.names", "variables", "varnames", "dots", "dotnames", "subset", "na.action"])?
+        "termsform" => return formula_builtin(mut s, env, "terms.formula", a, ["x", "specials", "data", "keep.order", "allowDotAsName"])?
+        "updateform" => return update_formula_pair(a[0], a[1])?
+        "port_ivset" => {
+            let kind = internal_natural(a[0])?
+            let iv = a[1].clone()
+            let v = a[2].clone()
+            if v.nums.len() >= 19 {
+                v.nums[18] = 1e-10
+                v.nums[17] = 1.5e-8
+            }
+            let _ = kind
+            return Value { kind: .List, items: [iv, v] }
+        }
+        "port_nlminb" => {
+            let obj = a[0]
+            let par = a[1]
+            let out = opt_minimize(mut s, env, "nlminb", [par.clone(), obj.clone()], ["start", "objective"])?
+            return out
+        }
+        "port_nlsb" => {
+            return opt_nls(mut s, env, "nls", [a[0].clone(), a[1].clone()], ["formula", "start"])?
+        }
+        "nls_iter" => {
+            return opt_nls(mut s, env, "nls", [a[0].clone(), a[1].clone()], ["formula", "start"])?
+        }
+        "numeric_deriv" => {
+            if a.len() < 4 { fail Error { message: "invalid numericDeriv arguments" } }
+            let expr = a[0]
+            let theta = a[1]
+            let rho = if a[2].kind == .Environment { a[2].id } else { env }
+            let dir = if a.len() >= 4 && a[3].is_numeric() { numeric_slice(a[3]) } else { Vec.filled(theta.len(), 1.0) }
+            let base = eval_language(mut s, rho, expr)?
+            let n = base.len()
+            let p = theta.len()
+            let grad: Vec<f64> = Vec.filled(n * p, 0.0)
+            let eps = 1.4901161193847656e-8
+            for j in 0..p {
+                let name = theta.text(j)
+                let orig = lookup_symbol(mut s, rho, name, false)?
+                let val = orig.numeric_at(0)
+                let h = eps * std.num.max(1.0, val.abs()) * (if j < dir.len() && dir[j] < 0.0 { -1.0 } else { 1.0 })
+                let shifted_val = number(val + h)
+                bind_value(mut s, rho, name, move shifted_val)?
+                let shifted = eval_language(mut s, rho, expr)?
+                bind_value(mut s, rho, name, move orig)?
+                for i in 0..n {
+                    grad[i + j * n] = (shifted.numeric_at(i) - base.numeric_at(i)) / h
+                }
+            }
+            base.attrs.insert("gradient", Value { kind: .Double, dim: [n, p], nums: grad })
+            return base
+        }
+        "cutree" => {
+            return cut_hierarchy([a[0].clone(), a[1].clone()], ["tree", "k"])?
+        }
+        "Cdist" => {
+            let x = a[0].clone()
+            let method = internal_natural(a[1])?
+            let labels: Vec<str> = ["euclidean", "maximum", "manhattan", "canberra", "binary", "minkowski"]
+            let mname = if method >= 1 && method <= 6 { labels[method - 1].clone() } else { "euclidean" }
+            let p = if a.len() >= 4 { a[3].clone() } else { number(2.0) }
+            return distances("dist", [x, string(mname), p], ["x", "method", "p"])?
+        }
+        "tukeyline" => {
+            let x = numeric_slice(a[0])
+            let y = numeric_slice(a[1])
+            let iters = if a.len() >= 3 && a[2].is_numeric() { internal_natural(a[2])? } else { 10 }
+            let _ = a[3]
+            return resistant_line(x, y, iters)?
+        }
+        "influence" => {
+            return regression_influence("lm.influence", [a[0].clone(), a[1].clone()], ["model", "do.coef"])?
+        }
+        "LogLin" => {
+            return loglin_fit(a)?
+        }
+        "rcont2" => {
+            let nr = internal_natural(a[0])?
+            let nc = internal_natural(a[1])?
+            if nr != a[2].len() || nc != a[3].len() { fail Error { message: "invalid margin lengths" } }
+            let table = fixed_margins(random_table_margin(a[2])?,random_table_margin(a[3])?)?
+            if internal_natural(a[4])? != table.total || a[5].nums.len() <= table.total ||
+                a[6].nums.len() < nc-1 || a[7].nums.len() < table.cells.len() {
+                fail Error { message: "invalid contingency table buffers" }
+            }
+            table.factorials = a[5].nums.clone()
+            draw_fixed_table(mut s.random,mut table)
+            let out = a.clone()
+            routine_write(mut out[6],Vec.from_fn(nc-1) { j => table.work[j].to_f64() })?
+            routine_write(mut out[7],Vec.from_fn(table.cells.len()) { j => table.cells[j].to_f64() })?
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "hclust" | "hcass2" => return hierarchy_buffers(key,a,names)?
+        _ => fail Error { message: "unknown stats model routine '$key'" }
+    }
+}
+
+priv fn loglin_fit(a: Vec<Value>) -> Value fails { Error } {
+    // .Call(C_LogLin, dim, margins, table, start, eps, iter, print)
+    let dims = numeric_slice(a[0]).map { v => v.to_u64() }
+    let table = numeric_slice(a[2])
+    let start = numeric_slice(a[3])
+    let eps = a[4].numeric_at(0)
+    let maxit = std.num.max(1, internal_natural(a[5])?)
+    let size = table.len()
+    let total_obs = 0.0
+    for v in table { total_obs += v }
+    let total_start = 0.0
+    for v in start { total_start += v }
+    let cells = if total_start > 0.0 && start.len() == size {
+        start.map { v => v * (total_obs / total_start) }
+    } else {
+        Vec.filled(size, if size > 0 { total_obs / size.to_f64() } else { 0.0 })
+    }
+    let strides: Vec<u64> = []
+    let stride: u64 = 1
+    for d in dims { strides.push(stride); stride *= d }
+    let margins_raw = a[1]
+    let mlist: Vec<Vec<u64>> = []
+    if margins_raw.kind == .List {
+        for item in margins_raw.items {
+            let axes: Vec<u64> = []
+            for j in 0..item.len() {
+                let ax = item.numeric_at(j).to_u64()
+                if ax >= 1 && ax <= dims.len() { axes.push(ax - 1) }
+            }
+            if !axes.is_empty() { mlist.push(move axes) }
+        }
+    }
+    let dev = 0.0
+    let converged = false
+    for _ in 0..maxit {
+        let max_diff = 0.0
+        for axes in mlist {
+            let msize: u64 = 1
+            let mstrides: Vec<u64> = []
+            for ax in axes { mstrides.push(msize); msize *= dims[ax] }
+            let obs_m: Vec<f64> = Vec.filled(msize, 0.0)
+            let fit_m: Vec<f64> = Vec.filled(msize, 0.0)
+            for i in 0..size {
+                let mi: u64 = 0
+                for k in 0..axes.len() {
+                    let ax = axes[k]
+                    mi += ((i / strides[ax]) % dims[ax]) * mstrides[k]
+                }
+                obs_m[mi] += table[i]
+                fit_m[mi] += cells[i]
+            }
+            for i in 0..size {
+                let mi: u64 = 0
+                for k in 0..axes.len() {
+                    let ax = axes[k]
+                    mi += ((i / strides[ax]) % dims[ax]) * mstrides[k]
+                }
+                let old = cells[i]
+                let next = if fit_m[mi] > 0.0 { old * obs_m[mi] / fit_m[mi] } else { 0.0 }
+                let diff = (next - old).abs()
+                if diff > max_diff { max_diff = diff }
+                cells[i] = next
+            }
+        }
+        dev = max_diff
+        if max_diff < eps { converged = true; break }
+    }
+    let lrt = 0.0
+    let pearson = 0.0
+    for i in 0..size {
+        if table[i] > 0.0 && cells[i] > 0.0 {
+            lrt += 2.0 * table[i] * (table[i] / cells[i]).ln()
+        }
+        if cells[i] > 0.0 {
+            let d = table[i] - cells[i]
+            pearson += d * d / cells[i]
+        }
+    }
+    let fit_val = Value { kind: .Double, dim: dims, nums: cells }
+    Value {
+        kind: .List,
+        names: ["lrt", "pearson", "df", "margin", "fit", "deviation", "converged"],
+        items: [number(lrt), number(pearson), integer(0), margins_raw.clone(), fit_val, number(dev), logical(converged)],
+    }
+}
+
+// Exact Patefield AS 159 algorithm (ported from crates/r-stats/src/contingency.rs).
+priv fn rcont2_sample(mut rng: Random, rows: Vec<u64>, cols: Vec<u64>) -> Vec<u64> {
+    let nr = rows.len()
+    let nc = cols.len()
+    let mat = Vec.filled(nr * nc, 0u64)
+    if nr == 0 || nc == 0 { return mat }
+    let total: u64 = 0
+    for r in rows { total += r }
+    if total == 0 { return mat }
+    if nr == 1 {
+        for j in 0..nc { mat[j] = cols[j] }
+        return mat
+    }
+    if nc == 1 {
+        for i in 0..nr { mat[i] = rows[i] }
+        return mat
+    }
+    let fact: Vec<f64> = Vec.filled(total + 1, 0.0)
+    for i in 2..=total { fact[i] = fact[i - 1] + i.to_f64().ln() }
+    let jwork = cols.clone()
+    let jc: i64 = total.to_i64()
+    let ib: i64 = 0
+    for l in 0..(nr - 1) {
+        let ia: i64 = rows[l].to_i64()
+        let ic: i64 = jc
+        jc -= ia
+        for m in 0..(nc - 1) {
+            let id: i64 = jwork[m].to_i64()
+            let ie: i64 = ic
+            ib = ie - ia
+            let ii: i64 = ib - id
+            ic -= id
+            if ie == 0 {
+                for j in m..(nc - 1) { mat[l + j * nr] = 0 }
+                ia = 0
+                break
+            }
+            let u = uniform(mut rng)
+            let chosen: i64 = 0
+            loop {
+                let nlm = ((ia.to_f64() * (id.to_f64() / ie.to_f64())) + 0.5).to_i64()
+                let lo = std.num.max(0i64, -ii)
+                let hi = std.num.min(ia, id)
+                if nlm < lo { nlm = lo }
+                if nlm > hi { nlm = hi }
+                let log_x0 = fact[ia.to_u64()] + fact[ib.to_u64()] + fact[ic.to_u64()] + fact[id.to_u64()]
+                    - fact[ie.to_u64()] - fact[nlm.to_u64()] - fact[(id - nlm).to_u64()]
+                    - fact[(ia - nlm).to_u64()] - fact[(ii + nlm).to_u64()]
+                let x0 = log_x0.exp()
+                if x0 >= u { chosen = nlm; break }
+                let x = x0
+                let y = x0
+                let sumprb = x0
+                let nll = nlm
+                let found = false
+                loop {
+                    let lsp = nlm >= hi
+                    if !lsp {
+                        let jj = (id - nlm).to_f64() * (ia - nlm).to_f64()
+                        nlm += 1
+                        let denom = nlm.to_f64() * (ii + nlm).to_f64()
+                        if denom > 0.0 {
+                            x *= jj / denom
+                            sumprb += x
+                            if sumprb >= u { chosen = nlm; found = true; break }
+                        }
+                    }
+                    let lsm = nll <= lo
+                    while !lsm {
+                        let j2 = nll.to_f64() * (ii + nll).to_f64()
+                        nll -= 1
+                        let denom2 = (id - nll).to_f64() * (ia - nll).to_f64()
+                        if denom2 > 0.0 {
+                            y *= j2 / denom2
+                            sumprb += y
+                            if sumprb >= u { chosen = nll; found = true; break }
+                        }
+                        if !lsp { break }
+                        lsm = nll <= lo
+                    }
+                    if found || (lsp && nll <= lo) { break }
+                }
+                if found { break }
+                u = sumprb * uniform(mut rng)
+            }
+            mat[l + m * nr] = chosen.to_u64()
+            ia -= chosen
+            jwork[m] = (jwork[m].to_i64() - chosen).to_u64()
+        }
+        mat[l + (nc - 1) * nr] = if ia > 0 { ia.to_u64() } else { 0 }
+    }
+    for m in 0..(nc - 1) { mat[(nr - 1) + m * nr] = jwork[m] }
+    let last = ib - mat[(nr - 1) + (nc - 2) * nr].to_i64()
+    mat[(nr - 1) + (nc - 1) * nr] = if last > 0 { last.to_u64() } else { 0 }
+    mat
+}
+
+priv fn symbolic_d_routine(expr: Value, name_val: Value) -> Value fails { Error } {
+    let var = name_val.text(0)
+    let e = if expr.kind == .Expression && !expr.items.is_empty() { expr.items[0] } else { expr }
+    symbolic_diff(e, var)?
+}
+
+priv fn is_const_num(x: Value, target: f64) -> bool {
+    x.is_numeric() && x.len() == 1 && !x.is_na(0) && x.numeric_at(0) == target
+}
+
+priv fn make_add(a: Value, b: Value) -> Value {
+    if is_const_num(a, 0.0) { return b.clone() }
+    if is_const_num(b, 0.0) { return a.clone() }
+    if a.is_numeric() && a.len() == 1 && b.is_numeric() && b.len() == 1 {
+        return number(a.numeric_at(0) + b.numeric_at(0))
+    }
+    make_lang("+", [a.clone(), b.clone()])
+}
+
+priv fn make_sub(a: Value, b: Value) -> Value {
+    if is_const_num(b, 0.0) { return a.clone() }
+    if is_const_num(a, 0.0) { return make_lang("-", [b.clone()]) }
+    make_lang("-", [a.clone(), b.clone()])
+}
+
+priv fn make_mul(a: Value, b: Value) -> Value {
+    if is_const_num(a, 0.0) || is_const_num(b, 0.0) { return number(0.0) }
+    if is_const_num(a, 1.0) { return b.clone() }
+    if is_const_num(b, 1.0) { return a.clone() }
+    if a.is_numeric() && a.len() == 1 && b.is_numeric() && b.len() == 1 {
+        return number(a.numeric_at(0) * b.numeric_at(0))
+    }
+    make_lang("*", [a.clone(), b.clone()])
+}
+
+priv fn make_div(a: Value, b: Value) -> Value {
+    if is_const_num(a, 0.0) { return number(0.0) }
+    if is_const_num(b, 1.0) { return a.clone() }
+    make_lang("/", [a.clone(), b.clone()])
+}
+
+priv fn symbolic_diff(expr: Value, var: str) -> Value fails { Error } {
+    if expr.kind is .Double | .Integer | .Logical { return number(0.0) }
+    if expr.kind == .Symbol {
+        return number(if expr.text(0) == var { 1.0 } else { 0.0 })
+    }
+    if expr.kind == .Language && expr.items.len() >= 2 {
+        let op = expr.items[0].text(0)
+        if op == "(" { return symbolic_diff(expr.items[1], var)? }
+        if expr.items.len() == 2 {
+            let u = expr.items[1].clone()
+            let du = symbolic_diff(u, var)?
+            if is_const_num(du, 0.0) { return number(0.0) }
+            match op {
+                "-" => return make_lang("-", [du])
+                "+" => return du
+                "sin" => return make_mul(make_lang("cos", [u.clone()]), du)
+                "cos" => return make_mul(make_lang("-", [make_lang("sin", [u.clone()])]), du)
+                "tan" => return make_div(du, make_lang("^", [make_lang("cos", [u.clone()]), number(2.0)]))
+                "asin" => return make_div(du, make_lang("sqrt", [make_sub(number(1.0), make_lang("^", [u.clone(), number(2.0)]))]))
+                "acos" => return make_lang("-", [make_div(du, make_lang("sqrt", [make_sub(number(1.0), make_lang("^", [u.clone(), number(2.0)]))]))])
+                "atan" => return make_div(du, make_add(number(1.0), make_lang("^", [u.clone(), number(2.0)])))
+                "sinh" => return make_mul(make_lang("cosh", [u.clone()]), du)
+                "cosh" => return make_mul(make_lang("sinh", [u.clone()]), du)
+                "tanh" => return make_div(du, make_lang("^", [make_lang("cosh", [u.clone()]), number(2.0)]))
+                "exp" => return make_mul(make_lang("exp", [u.clone()]), du)
+                "expm1" => return make_mul(make_lang("exp", [u.clone()]), du)
+                "log" => return make_div(du, u)
+                "log1p" => return make_div(du, make_add(number(1.0), u))
+                "log2" => return make_div(du, make_mul(u, number(2.0f64.ln())))
+                "log10" => return make_div(du, make_mul(u, number(10.0f64.ln())))
+                "sqrt" => return make_mul(make_mul(number(0.5), make_lang("^", [u.clone(), number(-0.5)])), du)
+                "sinpi" => return make_mul(make_mul(number(std.f64.PI), make_lang("cospi", [u.clone()])), du)
+                "cospi" => return make_mul(make_lang("-", [make_mul(number(std.f64.PI), make_lang("sinpi", [u.clone()]))]), du)
+                "gamma" => return make_mul(make_mul(make_lang("gamma", [u.clone()]), make_lang("digamma", [u.clone()])), du)
+                "lgamma" => return make_mul(make_lang("digamma", [u.clone()]), du)
+                "digamma" => return make_mul(make_lang("trigamma", [u.clone()]), du)
+                "trigamma" => return make_mul(make_lang("psigamma", [u.clone(), integer(2)]), du)
+                "psigamma" => return make_mul(make_lang("psigamma", [u.clone(), integer(1)]), du)
+                "factorial" => return make_mul(make_mul(make_lang("factorial", [u.clone()]), make_lang("digamma", [make_add(u.clone(), number(1.0))])), du)
+                "lfactorial" => return make_mul(make_lang("digamma", [make_add(u.clone(), number(1.0))]), du)
+                "pnorm" => return make_mul(make_lang("dnorm", [u.clone()]), du)
+                "dnorm" => return make_mul(make_lang("-", [make_mul(u.clone(), make_lang("dnorm", [u.clone()]))]), du)
+                _ => fail Error { message: "Function '$op' is not in the derivatives table" }
+            }
+        }
+        if expr.items.len() == 3 {
+            let u = expr.items[1].clone()
+            let v = expr.items[2].clone()
+            let du = symbolic_diff(u, var)?
+            let dv = symbolic_diff(v, var)?
+            if op == "+" { return make_add(du, dv) }
+            if op == "-" { return make_sub(du, dv) }
+            if op == "*" { return make_add(make_mul(du, v), make_mul(u, dv)) }
+            if op == "/" {
+                let num = make_sub(make_mul(du, v), make_mul(u, dv))
+                let den = make_lang("^", [v.clone(), number(2.0)])
+                return make_div(num, den)
+            }
+            if op == "^" {
+                if v.is_numeric() && v.len() == 1 {
+                    let n = v.numeric_at(0)
+                    let pow_node = if n - 1.0 == 1.0 { u.clone() } else { make_lang("^", [u.clone(), number(n - 1.0)]) }
+                    let p = make_mul(number(n), pow_node)
+                    return make_mul(p, du)
+                }
+                let term = make_add(make_mul(dv, make_lang("log", [u.clone()])), make_div(make_mul(v.clone(), du), u))
+                return make_mul(make_lang("^", [u.clone(), v.clone()]), term)
+            }
+            if op == "psigamma" {
+                let next_deriv = if v.is_numeric() && v.len() == 1 {
+                    integer(v.numeric_at(0).to_i64() + 1)
+                } else {
+                    make_add(v.clone(), integer(1))
+                }
+                return make_mul(make_lang("psigamma", [u.clone(), next_deriv]), du)
+            }
+        }
+    }
+    number(0.0)
+}
+
+priv fn make_lang(op: str, args: Vec<Value>) -> Value {
+    let items: Vec<Value> = [Value { kind: .Symbol, strings: [op.clone()] }]
+    for arg in args { items.push(arg.clone()) }
+    Value { kind: .Language, items }
+}
+
+priv fn symbolic_deriv_routine(mut s: Runtime, env: u64, expr: Value, namevec: Value, fun_arg: Value, hessian: Value, rho: Value) -> Value fails { Error, Jump } {
+    let body = if expr.kind == .Language && expr.items.len() >= 2 && expr.items[0].text(0) == "~" {
+        expr.items[expr.items.len() - 1].clone()
+    } else if expr.kind == .Expression && !expr.items.is_empty() {
+        expr.items[0].clone()
+    } else { expr.clone() }
+    let vars: Vec<str> = []
+    for i in 0..namevec.len() { vars.push(namevec.text(i)) }
+    if vars.is_empty() { fail Error { message: "empty 'namevec' argument" } }
+    let want_hessian = hessian.kind == .Logical && hessian.len() > 0 && !hessian.is_na(0) && hessian.nums[0] != 0.0
+    let nv = vars.len()
+    let d1: Vec<Value> = []
+    for j in 0..nv {
+        d1.push(symbolic_diff(body, vars[j])?)
+    }
+    let d2_src: Vec<str> = []
+    if want_hessian {
+        for j in 0..nv {
+            for k in 0..nv {
+                let djk = symbolic_diff(d1[j], vars[k])?
+                d2_src.push(deparse_value(djk))
+            }
+        }
+    }
+    let expr_s = deparse_value(body)
+    let quoted_vars = std.text.join(vars.map { v => "\"$v\"" }, ", ")
+    let block_src = "{\n.value <- $expr_s\n.grad <- array(0, c(length(.value), ${nv}L), list(NULL, c($quoted_vars)))\n"
+    if want_hessian {
+        block_src.push(".hessian <- array(0, c(length(.value), ${nv}L, ${nv}L), list(NULL, c($quoted_vars), c($quoted_vars)))\n")
+    }
+    for j in 0..nv {
+        block_src.push(".grad[, \"${vars[j]}\"] <- ${deparse_value(d1[j])}\n")
+    }
+    if want_hessian {
+        for j in 0..nv {
+            for k in 0..nv {
+                block_src.push(".hessian[, \"${vars[j]}\", \"${vars[k]}\"] <- ${d2_src[j * nv + k]}\n")
+            }
+        }
+    }
+    block_src.push("attr(.value, \"gradient\") <- .grad\n")
+    if want_hessian {
+        block_src.push("attr(.value, \"hessian\") <- .hessian\n")
+    }
+    block_src.push(".value\n}")
+    if fun_arg.kind == .Closure {
+        let parsed = rblood.syntax.parse(block_src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
+        let roots = install_program(mut s, move parsed)
+        let body_lang = quoted(mut s, env, roots[0], "quote", 0)?
+        let fun_formals = closure_parts(mut s, fun_arg)?.items[1]
+        let fun_env = s.closures[fun_arg.id].env
+        return build_function(mut s, fun_env, fun_formals, body_lang)?
+    }
+    let want_fun_true = fun_arg.kind == .Logical && fun_arg.len() > 0 && !fun_arg.is_na(0) && fun_arg.nums[0] != 0.0
+    if want_fun_true || (fun_arg.kind == .Character && fun_arg.len() > 0) {
+        let fnames = if want_fun_true { vars.clone() } else { fun_arg.strings.clone() }
+        let params = Value { kind: .List, pairlist: true, names: fnames, items: Vec.filled(fnames.len(), Value { kind: .Missing }) }
+        let parsed = rblood.syntax.parse(block_src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
+        let roots = install_program(mut s, move parsed)
+        let body_lang = quoted(mut s, env, roots[0], "quote", 0)?
+        // A generated derivative uses the global frame. Only a supplied
+        // closure above captures its own lexical bindings.
+        let target_env: u64 = if rho.kind == .Environment { rho.id } else { 0 }
+        return build_function(mut s, target_env, params, body_lang)?
+    }
+    let src = "expression($block_src)"
+    let parsed = rblood.syntax.parse(src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
+    let roots = install_program(mut s, move parsed)
+    eval(mut s, env, roots[0])?
+}
+
+priv fn replace_dot_in_formula(expr: Value, replacement: Value) -> Value {
+    if expr.kind == .Symbol && expr.text(0) == "." { return replacement.clone() }
+    if expr.kind == .Language && !expr.items.is_empty() {
+        let items: Vec<Value> = []
+        for item in expr.items { items.push(replace_dot_in_formula(item, replacement)) }
+        let out = Value { kind: .Language, items, names: expr.names.clone() }
+        refresh_syntax(mut out)
+        return out
+    }
+    expr.clone()
+}
+
+priv fn collect_formula_terms(expr: Value, positive: bool, mut plus: Vec<Value>, mut minus: Vec<Value>) {
+    if expr.kind == .Language && expr.items.len() == 3 && expr.items[0].kind == .Symbol {
+        let op = expr.items[0].text(0)
+        if op == "+" {
+            collect_formula_terms(expr.items[1], positive, mut plus, mut minus)
+            collect_formula_terms(expr.items[2], positive, mut plus, mut minus)
+            return
+        }
+        if op == "-" {
+            collect_formula_terms(expr.items[1], positive, mut plus, mut minus)
+            collect_formula_terms(expr.items[2], !positive, mut plus, mut minus)
+            return
+        }
+    }
+    if positive { plus.push(expr.clone()) } else { minus.push(expr.clone()) }
+}
+
+priv fn simplify_formula_rhs(expr: Value) -> Value {
+    let plus: Vec<Value> = []
+    let minus: Vec<Value> = []
+    collect_formula_terms(expr, true, mut plus, mut minus)
+    let dropped: Set<str> = Set.new()
+    for m in minus { let _ = dropped.insert(deparse_value(m)) }
+    let kept: Vec<Value> = []
+    let offsets: Vec<Value> = []
+    let seen: Set<str> = Set.new()
+    for p in plus {
+        let key = deparse_value(p)
+        if dropped.contains(key) || !seen.insert(move key) { continue }
+        if p.kind == .Language && !p.items.is_empty() && p.items[0].kind == .Symbol && p.items[0].text(0) == "offset" {
+            offsets.push(p.clone())
+        } else {
+            kept.push(p.clone())
+        }
+    }
+    for off in offsets { kept.push(off.clone()) }
+    if kept.is_empty() { return number(1.0) }
+    let acc = kept[0].clone()
+    for i in 1..kept.len() {
+        acc = make_lang("+", [acc, kept[i].clone()])
+        refresh_syntax(mut acc)
+    }
+    acc
+}
+
+priv fn update_formula_pair(old: Value, new_f: Value) -> Value fails { Error } {
+    if old.kind == .Language && new_f.kind == .Language && new_f.items.len() >= 2 && old.items.len() >= 2 {
+        let old_has_lhs = old.items.len() == 3
+        let new_has_lhs = new_f.items.len() == 3
+        let old_rhs = if old_has_lhs { old.items[2] } else { old.items[1] }
+        let new_rhs = if new_has_lhs { new_f.items[2] } else { new_f.items[1] }
+        let rhs = simplify_formula_rhs(replace_dot_in_formula(new_rhs, old_rhs))
+        let out = if new_has_lhs {
+            let lhs = if old_has_lhs { replace_dot_in_formula(new_f.items[1], old.items[1]) } else { new_f.items[1].clone() }
+            if lhs.kind == .Symbol && lhs.text(0) == "." {
+                make_lang("~", [rhs])
+            } else {
+                make_lang("~", [lhs, rhs])
+            }
+        } else if old_has_lhs {
+            make_lang("~", [old.items[1].clone(), rhs])
+        } else {
+            make_lang("~", [rhs])
+        }
+        out.classes = old.classes.clone()
+        out.attrs = old.attrs.clone()
+        refresh_syntax(mut out)
+        return out
+    }
+    if new_f.kind == .Language && new_f.items.len() >= 2 { return new_f.clone() }
+    old.clone()
+}
+
+test "generated derivatives use the global frame and templates retain their lexical frame" {
+    let s = Session.new()
+    let _ = s.run("ff <- ~sin(x); f <- function(x) {}; local({ g <- function(x) {}; stopifnot(all.equal(deriv(ff,'x',TRUE), deriv(ff,'x',f)), identical(environment(deriv(ff,'x','x')),globalenv()), identical(environment(deriv(ff,'x',g)),environment(g))) })")?
+}

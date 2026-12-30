@@ -1,0 +1,631 @@
+namespace rblood
+
+// Neumaier compensation retains a small residual even when the running sum
+// is cancelled by the next observation. Infinite totals use IEEE addition.
+@derive(Copy)
+priv struct Accumulator { total: f64 = 0.0, correction: f64 = 0.0 }
+
+priv fn accumulate_number(mut s: Accumulator, x: f64) {
+    let next = s.total + x
+    if next.is_finite() {
+        s.correction += if s.total.abs() >= x.abs() { (s.total - next) + x } else { (x - next) + s.total }
+    }
+    s.total = next
+}
+
+priv fn accumulated_number(s: Accumulator) -> f64 { s.total + s.correction }
+
+// Summary.data.frame reduces across the whole matrix, while Math
+// group generics apply independently to the columns.
+priv fn summary_matrix_args(args: Vec<Value>) -> Option<Vec<Value>> fails { Error } {
+    let values: Vec<Value> = []
+    for i in 0..args.len() {
+        if !args[i].classes.contains("data.frame") { continue }
+        let x = as_data_matrix(args[i])?
+        if !x.is_numeric() && x.kind!=.Complex {
+            fail Error { message:"only defined on a data frame with all numeric-alike variables" }
+        }
+        if values.is_empty() { values=args.clone() }
+        values[i]=move x
+    }
+    if values.is_empty() { .None } else { .Some(move values) }
+}
+
+priv fn math_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if (name is "sum" | "prod" | "all" | "any" | "cov" | "cor" | "var") && summary_matrix_args(args)? is .Some(values) {
+        return math_summary(name,values,names)?
+    }
+    if (name is "cumsum" | "cumprod" | "cummin" | "cummax") && !args.is_empty() && args[0].classes.contains("data.frame") {
+        let frame = args[0].clone()
+        for i in 0..frame.items.len() {
+            let col=frame.items[i]
+            if (!col.is_numeric() && col.kind!=.Complex) || col.classes.contains("factor") {
+                fail Error { message:"non-numeric-alike variable(s) in data frame" }
+            }
+            frame.items[i]=math_summary(name,[col.clone()],[""])?
+        }
+        return frame
+    }
+    let na_position: u64 = match name {
+        "sd" | "median" | "median.default" | "IQR" => 1
+        "mean" | "mean.default" | "quantile" | "quantile.default" | "weighted.mean" | "var" => 2
+        _ => std.u64.MAX
+    }
+    let remove = math_arg(args, names, "na.rm", na_position, 0.0)? != 0.0
+    match name {
+        "sum" | "prod" | "any" | "all" => return math_reduce(name, args, names, remove)?
+        "min" | "max" | "range" | "pmin" | "pmax" => return extremes(name, args, names, remove)?
+        _ => {}
+    }
+    let .Some(k) = argument(names, "x", 0) else { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let x = if args[k].kind == .Character && (name is "which.min" | "which.max" | "cumsum" | "cumprod" | "cummin" | "cummax") {
+        coerce_vector(args[k], .Double)
+    } else { args[k].clone() }
+    if name is "quantile" | "quantile.default" && x.classes.contains("POSIXlt") { x = cal_atomic(x) }
+    if x.kind==.Complex && (name is "mean" | "mean.default") {
+        // mean.default discards missing elements before checking whether
+        // a non-empty complex sample would need trimming.
+        if math_arg(args,names,"trim",1,0.0)? > 0.0 {
+            for i in 0..x.len() {
+                if !remove || !(x.is_na(i) || x.is_nan(i)) {
+                    fail Error {message:"trimmed means are not defined for complex data"}
+                }
+            }
+        }
+        return complex_summary(x,remove,true)?
+    }
+    if !x.is_numeric() && x.kind != .Null && !(x.kind == .Complex && (name is "cumsum" | "cumprod")) {
+        fail Error { message: "argument must be numeric" }
+    }
+    match name {
+        "which" | "which.min" | "which.max" => math_which(name, x)?
+        "cumvar" => cumulative_variance(x)
+        "cumsum" | "cumprod" | "cummin" | "cummax" => cumulative(name, x)
+        "diff" => differences(x, args, names)?
+        "cor" | "cov" | "var" | "sd" => moments(name, x, args, names, remove)?
+        "weighted.mean" => weighted_mean(x, args, names, remove)?
+        _ => ordered_summary(name, x, args, names, remove)?
+    }
+}
+
+priv fn complex_summary(x: Value, remove: bool, mean: bool) -> Value fails { Error } {
+    let total = math_reduce("sum",[x.clone()],[""],remove)?
+    if !mean { return total }
+    let count: u64 = 0
+    for j in 0..x.len() { if !remove || !(x.is_na(j) || x.is_nan(j)) { count+=1 } }
+    if !is_na_real(total.nums[0]) { total.nums[0] /= count.to_f64() }
+    if !is_na_real(total.imag[0]) { total.imag[0] /= count.to_f64() }
+    total
+}
+
+priv fn math_reduce(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    let boolean = name == "any" || name == "all"
+    let decisive = name == "any"
+    let kind: Type = if boolean { .Logical } else if name == "prod" { .Double } else { .Integer }
+    for i in 0..args.len() {
+        if names[i] == "na.rm" { continue }
+        let x = args[i]
+        if boolean {
+            if x.kind is .Environment { continue }
+            if x.kind is .Closure | .Builtin | .ExternalPtr | .WeakRef {
+                fail Error { message: "cannot coerce type '${storage_name(x.kind)}' to vector of type 'logical'" }
+            }
+            if x.kind is .Symbol | .Language {
+                fail Error { message: "'${storage_name(x.kind)}' object cannot be coerced to type 'logical'" }
+            }
+            if x.kind == .Expression {
+                fail Error { message: "'list' object cannot be coerced to type 'logical'" }
+            }
+        } else if !x.is_numeric() && !(x.kind is .Null | .Complex) {
+            fail Error { message: "invalid 'type' (${storage_name(x.kind)}) of argument" }
+        }
+        if !boolean { kind = common_type(kind, x.kind) }
+    }
+    let sum = Accumulator {}
+    let imag = Accumulator {}
+    let real_product: f64 = 1.0
+    let imag_product: f64 = 0.0
+    let unknown = false
+    let partial_re = false
+    let partial_im = false
+    for i in 0..args.len() {
+        if names[i] == "na.rm" { continue }
+        if boolean && args[i].kind == .Environment { continue }
+        let x = if boolean && args[i].kind == .Character { coerce_vector(args[i], .Logical) }
+            else if boolean && args[i].kind == .List {
+                let lv = Value { kind: .Logical }
+                for item in args[i].items {
+                    if item.len() != 1 || !(item.is_numeric() || item.kind is .Character | .Raw | .Complex) {
+                        fail Error { message: "'list' object cannot be coerced to type 'logical'" }
+                    }
+                    let c = coerce_vector(item, .Logical)
+                    append_element(mut lv, c, 0)
+                }
+                lv
+            } else { args[i].clone() }
+        for j in 0..x.len() {
+            if x.kind==.Complex && x.is_na(j) && !remove && name=="sum" {
+                let real_na = is_na_real(x.nums[j])
+                let imag_na = is_na_real(x.imag[j])
+                if real_na || imag_na {
+                    partial_re = partial_re || real_na
+                    partial_im = partial_im || imag_na
+                    if !real_na { accumulate_number(mut sum,x.nums[j]) }
+                    if !imag_na { accumulate_number(mut imag,x.imag[j]) }
+                    continue
+                }
+            }
+            if x.is_na(j) || (x.is_nan(j) && (boolean || remove)) {
+                if !remove { unknown = true }
+                continue
+            }
+            let v = x.nums[j]
+            let im = if x.kind == .Complex { x.imag[j] } else { 0.0 }
+            if boolean {
+                if (v != 0.0 || im != 0.0) == decisive { return logical(decisive) }
+            } else if name == "sum" {
+                accumulate_number(mut sum, v)
+                if kind == .Complex { accumulate_number(mut imag, im) }
+            } else if kind == .Complex {
+                let re = real_product * v - imag_product * im
+                imag_product = real_product * im + imag_product * v
+                real_product = re
+            } else {
+                real_product *= v
+            }
+        }
+    }
+    if unknown { return missing(kind) }
+    if partial_re || partial_im {
+        let na = std.f64.from_bits(NA_REAL_BITS)
+        return Value { kind:.Complex,na:[true],nums:[if partial_re { na } else { accumulated_number(sum) }],
+            imag:[if partial_im { na } else { accumulated_number(imag) }] }
+    }
+    if boolean { return logical(!decisive) }
+    let result = if name == "sum" { accumulated_number(sum) } else { real_product }
+    if kind == .Complex {
+        return Value { kind, nums: [result], imag: [if name == "sum" { accumulated_number(imag) } else { imag_product }] }
+    }
+    if kind == .Integer && fits_integer(result) { integer(result.to_i64()) } else { number(result) }
+}
+
+priv fn extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    let empty_result = false
+    checked_extremes(name,args,names,remove,mut empty_result)?
+}
+
+// Report an empty reduction separately from its value. Inf, -Inf and NA
+// can all be legitimate nonempty results.
+priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: bool, mut empty_result: bool) -> Value fails { Error } {
+    let parallel = name == "pmin" || name == "pmax"
+    if !parallel && summary_matrix_args(args)? is .Some(values) {
+        return checked_extremes(name,values,names,remove,mut empty_result)?
+    }
+    let finite = name == "range" && math_flag(args, names, "finite", false)?
+    let kind: Type = .Integer
+    let n: u64 = 0
+    let empty = false
+    let slots: Vec<u64> = []
+    let has_ordered = false
+    let ref_ord_slot: u64 = 0
+    let has_posixlt = false
+    for i in 0..args.len() {
+        if names[i] == "na.rm" || (name == "range" && names[i] == "finite") { continue }
+        let x = args[i]
+        if parallel && x.classes.contains("POSIXlt") {
+            has_posixlt = true
+            let lx = cal_lt_length(x)
+            n = std.num.max(n, lx)
+            empty = empty || lx == 0
+            slots.push(i)
+            continue
+        }
+        if parallel && x.classes.contains("ordered") {
+            if !has_ordered { ref_ord_slot = i; has_ordered = true }
+            n = std.num.max(n, x.len())
+            empty = empty || x.len() == 0
+            slots.push(i)
+            continue
+        }
+        if parallel && x.classes.contains("data.frame") {
+            slots.push(i)
+            continue
+        }
+        if !x.is_numeric() && !(x.kind is .Null | .Character) { fail Error { message: "invalid type of argument" } }
+        kind = common_type(kind, x.kind)
+        n = std.num.max(n, x.len())
+        empty = empty || x.len() == 0
+        slots.push(i)
+    }
+    if parallel && slots.is_empty() { fail Error { message: "no arguments" } }
+    // pmin and pmax retain the first duration's units. Normalize each
+    // other duration once before comparisons and NA replacement.
+    if parallel && args[slots[0]].classes.contains("difftime") {
+        let unit = cal_attr(args[slots[0]],"units","secs")
+        let converted: Vec<Value> = []
+        for k in slots {
+            if unit!="auto" && args[k].classes.contains("difftime") && cal_attr(args[k],"units","secs")!=unit {
+                if converted.is_empty() { converted=args.clone() }
+                converted[k]=cal_duration_value(args[k],unit)?
+            }
+        }
+        if !converted.is_empty() { return checked_extremes(name,converted,names,remove,mut empty_result)? }
+    }
+    if parallel && args[slots[0]].classes.contains("data.frame") {
+        let df0 = args[slots[0]]
+        let nrows = frame_rows(df0)
+        let ncols = df0.items.len()
+        let all_tabular = true
+        for k in slots {
+            let ak = args[k]
+            if !(ak.classes.contains("data.frame") || (ak.dim.len() == 2 && ak.dim[1] == ncols)) {
+                all_tabular = false
+                break
+            }
+        }
+        if all_tabular {
+            let out_df = Value { kind: .List, classes: df0.classes.clone(), names: df0.names.clone(), attrs: df0.attrs.clone() }
+            for c in 0..ncols {
+                let col_args: Vec<Value> = []
+                let col_names: Vec<str> = []
+                for k in slots {
+                    let ak = args[k]
+                    if ak.classes.contains("data.frame") {
+                        if c >= ak.items.len() { fail Error { message: "incompatible data frames" } }
+                        col_args.push(ak.items[c].clone())
+                    } else {
+                        let sub_idx = Vec.from_fn(nrows) { r => r + c * nrows }
+                        col_args.push(gather(ak, sub_idx, false))
+                    }
+                    col_names.push("")
+                }
+                out_df.items.push(extremes(name, col_args, col_names, remove)?)
+            }
+            return out_df
+        }
+        // GNU R pmax.R semantics for data.frame vs vector/scalar:
+        // collect positions where (mmm < each) is TRUE and fill sequentially from each[m] (NA if m >= len).
+        let maximum = name == "pmax"
+        let out_df = df0.clone()
+        for si in 1..slots.len() {
+            let each = args[slots[si]]
+            let elen = each.len()
+            if elen == 0 { continue }
+            for c in 0..ncols {
+                let col = out_df.items[c].clone()
+                if col.kind != .Double && each.is_numeric() { col = coerce_vector(col, .Double) }
+                for r in 0..nrows {
+                    let a_na = col.is_na(r)
+                    let j = (r + c * nrows) % elen
+                    let b_na = each.is_na(j)
+                    if !a_na && !b_na {
+                        let av = col.numeric_at(r)
+                        let bv = each.numeric_at(j)
+                        if (bv > av) == maximum {
+                            let cell_idx = r + c * nrows
+                            if cell_idx < elen && !each.is_na(cell_idx) {
+                                col.nums[r] = each.numeric_at(cell_idx)
+                            } else {
+                                col.mark_na(r)
+                            }
+                        }
+                    } else if a_na && !b_na && remove {
+                        col.nums[r] = each.numeric_at(j)
+                        if r < col.na.len() { col.na[r] = false }
+                    } else if !a_na && b_na && !remove {
+                        col.mark_na(r)
+                    }
+                }
+                out_df.items[c] = move col
+            }
+        }
+        return out_df
+    }
+    if parallel && has_ordered {
+        let ref_f = args[ref_ord_slot]
+        let levs = ref_f.levels.clone()
+        for k in slots {
+            if args[k].classes.contains("ordered") && args[k].levels != levs {
+                fail Error { message: "level sets of factors are different" }
+            }
+        }
+        if empty {
+            return Value { kind: .Integer, classes: ref_f.classes.clone(), levels: levs }
+        }
+        let maximum = name == "pmax"
+        let first = args[slots[0]]
+        let mmm = Value { kind: .Integer, classes: ref_f.classes.clone(), levels: levs.clone(), nums: Vec.with_capacity(n) }
+        if first.len() == n {
+            mmm.names = first.names.clone()
+            mmm.name_na = first.name_na.clone()
+        }
+        for i in 0..n {
+            let j = i % first.len()
+            if first.is_na(j) { append_na(mut mmm) }
+            else if first.classes.contains("ordered") { mmm.nums.push(first.nums[j]) }
+            else {
+                let li = name_index(levs, factor_label(first, j), false)
+                if li < levs.len() { mmm.nums.push((li + 1).to_f64()) } else { append_na(mut mmm) }
+            }
+        }
+        for si in 1..slots.len() {
+            let each = args[slots[si]]
+            for i in 0..n {
+                let j = i % each.len()
+                let a_na = mmm.is_na(i)
+                let a_code = mmm.nums[i]
+                let b_na = each.is_na(j)
+                let b_matched = false
+                let b_code: f64 = 0.0
+                if !b_na {
+                    if each.classes.contains("ordered") {
+                        b_code = each.nums[j]
+                        b_matched = true
+                    } else {
+                        let li = name_index(levs, factor_label(each, j), false)
+                        if li < levs.len() {
+                            b_code = (li + 1).to_f64()
+                            b_matched = true
+                        }
+                    }
+                }
+                if a_na && !b_na {
+                    if remove && b_matched {
+                        mmm.nums[i] = b_code
+                        if i < mmm.na.len() { mmm.na[i] = false }
+                    }
+                } else if !a_na && b_na {
+                    if !remove { mmm.mark_na(i) }
+                } else if !a_na && !b_na && b_matched {
+                    if (b_code > a_code) == maximum { mmm.nums[i] = b_code }
+                }
+            }
+        }
+        return mmm
+    }
+    if parallel && has_posixlt {
+        let x0 = args[slots[0]]
+        let tz = cal_attr(x0, "tzone", "")
+        let tz_eff = if tz.is_empty() { "UTC" } else { tz }
+        let ct_args: Vec<Value> = []
+        let ct_names: Vec<str> = []
+        for k in slots {
+            if args[k].classes.contains("POSIXlt") {
+                ct_args.push(cal_from_lt(args[k], cal_attr(args[k], "tzone", tz_eff)))
+            } else {
+                ct_args.push(args[k].clone())
+            }
+            ct_names.push("")
+        }
+        let ct_res = checked_extremes(name, ct_args, ct_names, remove, mut empty_result)?
+        let lt_res = cal_to_lt(ct_res, tz_eff)
+        if x0.attrs.lookup("tzone") is .Some(tz_attr) {
+            lt_res.attrs.insert("tzone", tz_attr)
+        }
+        return lt_res
+    }
+    if parallel && empty {
+        if args[slots[0]].len() == 0 && !args[slots[0]].classes.is_empty() {
+            return args[slots[0]].clone()
+        }
+        return Value { kind }
+    }
+    let out = Value { kind }
+    if parallel {
+        let x0 = args[slots[0]]
+        if x0.len() == n {
+            out.names = x0.names.clone()
+            out.dim = x0.dim.clone()
+            out.attrs = x0.attrs.clone()
+        }
+        if x0.classes.contains("POSIXct") || x0.classes.contains("Date") || x0.classes.contains("difftime") {
+            out.classes = x0.classes.clone()
+            if x0.attrs.lookup("tzone") is .Some(tz) { out.attrs.insert("tzone", tz) }
+            if x0.attrs.lookup("units") is .Some(u) { out.attrs.insert("units", u) }
+        }
+    }
+    let m: u64 = if parallel { n } else if name == "range" { 2 } else { 1 }
+    for i in 0..m {
+        let maximum = name == "max" || name == "pmax" || (name == "range" && i == 1)
+        let seen = false
+        let na = false
+        let nan = false
+        let best = if maximum { std.f64.NEG_INFINITY } else { std.f64.INFINITY }
+        let label = ""
+        for k in slots {
+            let x = args[k]
+            let len = if parallel { 1 } else { x.len() }
+            for j in 0..len {
+                let ix = if parallel { i % x.len() } else { j }
+                if x.is_na(ix) { na = true; continue }
+                if kind == .Character {
+                    let s = if x.kind == .Logical {
+                        if x.nums[ix] != 0.0 { "1" } else { "0" }
+                    } else { x.text(ix) }
+                    if !seen || (s > label) == maximum { label = s }
+                } else {
+                    let v = x.nums[ix]
+                    if v.is_nan() { nan = true; continue }
+                    if finite && !v.is_finite() { continue }
+                    if !seen || (v > best) == maximum { best = v }
+                }
+                seen = true
+            }
+        }
+        let propagate = !(remove || finite) || (parallel && !seen)
+        if !parallel && !seen && !(propagate && (na || nan)) { empty_result = true }
+        if (na && propagate) || (kind == .Character && !seen) {
+            append_na(mut out)
+        } else if kind == .Character {
+            out.strings.push(label)
+        } else if nan && propagate {
+            out.nums.push(std.f64.NAN)
+        } else {
+            if !seen { out.kind = .Double }
+            out.nums.push(best)
+        }
+    }
+    if !parallel && !slots.is_empty() && args[slots[0]].classes.contains("ordered") {
+        let first=args[slots[0]]
+        for j in slots {
+            if !args[j].classes.contains("ordered") || first.levels!=args[j].levels {
+                fail Error {message:"'ordered' factors must have the same levels"}
+            }
+        }
+        if out.kind==.Integer {
+            out.classes=first.classes.clone()
+            out.levels=first.levels.clone()
+            out.level_raw=first.level_raw.clone()
+        }
+    }
+    out
+}
+
+priv fn math_which(name: str, x: Value) -> Value fails { Error } {
+    if name == "which" && x.kind != .Logical { fail Error { message: "argument to 'which' is not logical" } }
+    let out = Value { kind: .Integer }
+    let best = x.len()
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) { continue }
+        if name == "which" {
+            if x.nums[i] != 0.0 {
+                out.nums.push((i + 1).to_f64())
+                if i < x.names.len() { out.names.push(x.names[i].clone()) }
+            }
+        } else if best == x.len() || (name == "which.min" && x.nums[i] < x.nums[best]) || (name == "which.max" && x.nums[i] > x.nums[best]) {
+            best = i
+        }
+    }
+    if best < x.len() {
+        out.nums.push((best + 1).to_f64())
+        if best < x.names.len() { out.names.push(x.names[best].clone()) }
+    }
+    out
+}
+
+// Update the sample variance in one pass without subtracting squared sums.
+priv fn cumulative_variance(x: Value) -> Value {
+    let out = Value { kind: .Double, names: x.names.clone(), nums: Vec.with_capacity(x.len()) }
+    let mean = 0.0
+    let squares = Accumulator {}
+    let missing = false
+    for i in 0..x.len() {
+        missing = missing || x.is_na(i)
+        if missing { append_na(mut out); continue }
+        let delta = x.nums[i] - mean
+        mean += delta / (i+1).to_f64()
+        if i == 0 { append_na(mut out); continue }
+        accumulate_number(mut squares, delta * (x.nums[i] - mean))
+        math_push(mut out, accumulated_number(squares) / i.to_f64(), false)
+    }
+    out
+}
+
+priv fn cumulative(name: str, x: Value) -> Value {
+    if x.kind == .Complex {
+        let out = Value { kind: .Complex, names: x.names.clone(), nums: Vec.with_capacity(x.len()), imag: Vec.with_capacity(x.len()) }
+        let re: f64 = if name == "cumprod" { 1.0 } else { 0.0 }
+        let im: f64 = 0.0
+        let na = false
+        for i in 0..x.len() {
+            if x.is_na(i) && (name=="cumprod" || !(is_na_real(x.nums[i]) || is_na_real(x.imag[i]))) { na = true }
+            if na { append_na(mut out); continue }
+            let xr = x.nums[i]
+            let xi = x.imag[i]
+            if name == "cumprod" {
+                let nr = re * xr - im * xi
+                let ni = re * xi + im * xr
+                re = nr; im = ni
+            } else {
+                if !is_na_real(re) { re = if is_na_real(xr) { xr } else { re+xr } }
+                if !is_na_real(im) { im = if is_na_real(xi) { xi } else { im+xi } }
+                if is_na_real(re) || is_na_real(im) { out.mark_na(i) }
+            }
+            out.nums.push(re)
+            out.imag.push(im)
+        }
+        return out
+    }
+    let kind: Type = if name == "cumprod" || x.kind == .Double { .Double } else { .Integer }
+    let out = Value { kind, names: x.names.clone(), nums: Vec.with_capacity(x.len()) }
+    let state: f64 = match name { "cumprod" => 1.0, "cummin" => std.f64.INFINITY, "cummax" => std.f64.NEG_INFINITY, _ => 0.0 }
+    let sum = Accumulator {}
+    let na = false
+    for i in 0..x.len() {
+        let n = x.nums[i]
+        state = match name {
+            "cumprod" => state * n
+            "cummin" => state.minimum(n)
+            "cummax" => state.maximum(n)
+            _ => { accumulate_number(mut sum, n); accumulated_number(sum) }
+        }
+        na = na || x.is_na(i) || (kind == .Integer && !fits_integer(state))
+        math_push(mut out, state, na)
+    }
+    out
+}
+
+priv fn diff_order_arg(args: Vec<Value>, names: Vec<str>) -> f64 fails { Error } {
+    if argument(names, "differences", std.u64.MAX) is .Some(i) {
+        let v = args[i]
+        if !v.is_numeric() || v.len() != 1 || v.is_na(0) { fail Error { message: "'lag' and 'differences' must be integers >= 1" } }
+        return v.numeric_at(0)
+    }
+    for i in 0..names.len() {
+        let tag = names[i]
+        if !tag.is_empty() && "differences".starts_with(tag) && i < args.len() {
+            let v = args[i]
+            if !v.is_numeric() || v.len() != 1 || v.is_na(0) { fail Error { message: "invalid 'differences' argument" } }
+            return v.numeric_at(0)
+        }
+    }
+    math_arg(args, names, "differences", 2, 1.0)?
+}
+
+priv fn differences(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let lag = checked_count(math_arg(args, names, "lag", 1, 1.0)?)?
+    let order = checked_count(diff_order_arg(args, names)?)?
+    if lag == 0 || order == 0 { fail Error { message: "'lag' and 'differences' must be integers >= 1" } }
+    let kind: Type = if x.kind == .Double { .Double } else { .Integer }
+    if x.dim.len()==2 {
+        let nr=x.dim[0]
+        let nc=x.dim[1]
+        let rows=if lag*order>=nr { 0u64 } else { nr-lag*order }
+        if rows==0 {
+            let empty=matrix_subset(x,Value { kind:.Integer },Value { kind:.Missing },false)?
+            return math_operator("-",[empty.clone(),empty])?
+        }
+        let out=Value { kind,dim:[rows,nc] }
+        if rows>0 {
+            for col in 0..nc {
+                let part=gather(x,Vec.from_fn(nr) { i => col*nr+i },false)
+                let diff=differences(part,args,names)?
+                for row in 0..rows { append_element(mut out,diff,row) }
+            }
+        }
+        if x.attrs.lookup("dimnames") is .Some(dn) && dn.items.len()==2 {
+            if dn.items[0].kind!=.Null {
+                let rn=gather(dn.items[0],Vec.from_fn(rows) { i => nr-rows+i },false)
+                dn.items[0]=move rn
+            }
+            out.attrs.insert("dimnames",move dn)
+        }
+        return out
+    }
+    if lag * order >= x.len() { return Value { kind } }
+    let v = x.clone()
+    for _ in 0..order {
+        let out = Value { kind }
+        for j in lag..v.len() {
+            math_push(mut out, v.nums[j] - v.nums[j-lag], v.is_na(j) || v.is_na(j-lag))
+            if j < v.names.len() { out.names.push(v.names[j].clone()) }
+        }
+        v = out
+    }
+    v
+}
+
+test "complex mean rejects trimming after removing missing values" {
+    let s=Session.new()
+    let _ = s.run("z <- c(1+2i,2+3i);stopifnot(identical(mean(z),1.5+2.5i),inherits(try(mean(z,trim=.1),silent=TRUE),'try-error'),is.nan(mean(NA_complex_,trim=.1,na.rm=TRUE)))")?
+}

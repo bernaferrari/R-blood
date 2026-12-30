@@ -1,0 +1,560 @@
+namespace rblood
+
+priv fn with_context(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    match name {
+        "withVisible" => {
+            let index = handler_expr(call)?
+            let value = eval(mut s,env,call.args[index])?
+            let visible = s.visible
+            s.visible = true
+            Value { kind: .List,names: ["value","visible"],items: [value,logical(visible)] }
+        }
+        "withAutoprint" => {
+            let select = handler_expr(call)?
+            let prompt = (s.options.lookup("prompt") ?? string("> ")).text(0)
+            let expr_id = call.args[select]
+            let node = s.code[expr_id].clone()
+            let stmts: Vec<u64> = if node.kind == .Call && !node.args.is_empty() && s.code[node.args[0]].text == "{" {
+                let list: Vec<u64> = []
+                for i in 1..node.args.len() { list.push(node.args[i]) }
+                list
+            } else { [expr_id] }
+            let last = Value {}
+            let last_vis = false
+            for sid in stmts {
+                let q = quoted(mut s, env, sid, "quote", 0)?
+                emit_output(mut s, "$prompt${deparse_value(q)}\n")?
+                last = eval(mut s, env, sid)?
+                last_vis = s.visible
+                if last_vis { emit_output(mut s, render(last))? }
+            }
+            s.visible = false
+            Value { kind: .List, names: ["value", "visible"], items: [last, logical(last_vis)] }
+        }
+        "capture.output" => capture_output(mut s,env,call)?
+        "suppressMessages" | "suppressWarnings" | "suppressPackageStartupMessages" =>
+            suppress_condition(mut s,env,call,name)?
+        "try" => try_expression(mut s,env,call)?
+        "tryCatch" => try_catch(mut s,env,call)?
+        "suspendInterrupts" | "allowInterrupts" => {
+            let previous = s.interrupts_suspended
+            defer { s.interrupts_suspended = previous }
+            s.interrupts_suspended = name == "suspendInterrupts"
+            eval(mut s,env,call.args[1])?
+        }
+        "stopifnot" => stop_if_not(mut s,env,call)?
+        _ => fail Error { message: "unknown evaluation context '$name'" }
+    }
+}
+
+priv fn first_line_abbrev(text: str) -> str {
+    let nl = text.find("\n") catch { std.NotFound { .. } => text.len() }
+    if nl < text.len() { return "${text[0..nl]} ...." }
+    text.clone()
+}
+
+priv fn assert_call_logical(mut s: Runtime, x: Value, label: str, id: Option<u64>, source: str) fails { Error } {
+    let ok = x.kind == .Logical
+    if ok {
+        for i in 0..x.len() {
+            if x.is_na(i) || x.nums[i] == 0.0 { ok = false; break }
+        }
+    }
+    if ok { return }
+    if label.is_empty() && x.kind == .Character && id is .Some(cid) && cid < s.code.len() {
+        let node = s.code[cid]
+        if node.kind == .Call && !node.args.is_empty() && s.code[node.args[0]].kind == .Symbol &&
+            s.code[node.args[0]].text.starts_with("all.equal") {
+            let u_args: Vec<u64> = []
+            if node.args.len() == 3 {
+                u_args.push(node.args[1])
+                u_args.push(node.args[2])
+            } else {
+                for k in 1..node.args.len() {
+                    if (node.names.get_cloned(k - 1) ?? "").is_empty() {
+                        u_args.push(node.args[k])
+                    }
+                }
+            }
+            if u_args.len() == 2 {
+                let d1 = first_line_abbrev(syntax_text(s, u_args[0], 0))
+                let d2 = first_line_abbrev(syntax_text(s, u_args[1], 0))
+                let parts: Vec<str> = []
+                let lim = std.num.min(x.len(), 3)
+                for k in 0..lim {
+                    parts.push(if x.is_na(k) { "NA" } else { x.text(k) })
+                }
+                if x.len() > 3 { parts.push("....") }
+                let abbrev = std.text.join(parts, "\n  ")
+                fail Error { message: "$d1 and $d2 are not equal:\n  $abbrev" }
+            }
+        }
+    }
+    assert_logical(mut s,x, label, source)?
+}
+
+priv fn assert_logical(mut s: Runtime,x: Value, label: str, source: str) fails { Error } {
+    let ok = x.kind == .Logical
+    if ok {
+        for i in 0..x.len() {
+            if x.is_na(i) || x.nums[i] == 0.0 { ok = false; break }
+        }
+    }
+    if ok { return }
+    let message = if !label.is_empty() { label.clone() }
+        else {
+            let template=translate_message(mut s,"R-base","%s is not TRUE","%s are not all TRUE",x.len().to_f64(),false)
+            template.replace("%s",source)
+        }
+    fail Error { message }
+}
+
+priv fn assertion_scope(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> u64 fails { Error, Jump } {
+    let .Some(i) = argument(call.names,"local",std.u64.MAX) else { return env }
+    let scope = eval(mut s,env,call.args[i+1])?
+    if scope.kind == .Environment && scope.id < s.frames.len() { return scope.id }
+    if scope.kind == .Logical && scope.len() == 1 && !scope.is_na(0) {
+        if scope.nums[0] == 0.0 { return 0 }
+        return env
+    }
+    fail Error { message: "'local' must be TRUE, FALSE or an environment" }
+}
+
+// stopifnot forces one expression at a time. A later expression may have
+// side effects or signal a different condition, so it must stay lazy.
+priv fn stop_if_not(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let exprs = argument(call.names,"exprs",std.u64.MAX)
+    let object = argument(call.names,"exprObject",std.u64.MAX)
+    if exprs.is_some() || object.is_some() {
+        let count = if call.names.contains("local") { 2u64 } else { 1u64 }
+        if call.names.len() != count { fail Error { message: "Only one of 'exprs', 'exprObject' or expressions, not more" } }
+        let scope = assertion_scope(mut s,env,call)?
+        if exprs is .Some(i) {
+            let id = call.args[i+1]
+            let node = s.code[id].clone()
+            if node.kind == .Call && !node.args.is_empty() && s.code[node.args[0]].text == "{" {
+                for j in 1..node.args.len() {
+                    let x = eval(mut s,scope,node.args[j])?
+                    let source=syntax_text(s,node.args[j],0)
+                    assert_call_logical(mut s,x,"",.Some(node.args[j]),source)?
+                }
+            } else {
+                let x = eval(mut s,scope,id)?
+                let source=syntax_text(s,id,0)
+                assert_call_logical(mut s,x,"",.Some(id),source)?
+            }
+        } else if object is .Some(i) {
+            let x = eval(mut s,env,call.args[i+1])?
+            if x.kind is .Expression | .List {
+                for part in x.items {
+                    let value=eval_language(mut s,scope,part)?
+                    assert_logical(mut s,value,"",deparse_value(part))?
+                }
+            } else {
+                let value=eval_language(mut s,scope,x)?
+                assert_logical(mut s,value,"",deparse_value(x))?
+            }
+        }
+    } else {
+        for i in 1..call.args.len() {
+            let label = call.names[i-1]
+            if label == "local" { continue }
+            let id = call.args[i]
+            if s.code[id].kind == .Symbol && s.code[id].text == "..." {
+                let scope = dots_frame(s,env)?
+                let dots = s.frames[scope].dots.clone()
+                for item in dots {
+                    let p = s.promises[item.promise]
+                    let pid: Option<u64> = if p.result.is_none() && p.node < s.code.len() { .Some(p.node) } else { .None }
+                    let source = if pid is .Some(pn) { syntax_text(s,pn,0) } else { "..." }
+                    let x = force_promise(mut s,item.promise,item.name,env)?
+                    assert_call_logical(mut s,x,item.name,pid,source)?
+                }
+            } else {
+                let x = eval(mut s,env,id)?
+                let source=syntax_text(s,id,0)
+                assert_call_logical(mut s,x,label,.Some(id),source)?
+            }
+        }
+    }
+    s.visible = false
+    Value {}
+}
+
+priv fn print_values_opts(args: Vec<Value>, names: Vec<str>, separator: str, digits: u64, penalty: i32) -> str fails { Error } {
+    let parts: Vec<str> = []
+    let sep = separator.clone()
+    for i in 0..args.len() {
+        let name = names.get_cloned(i) ?? ""
+        if name == "sep" { sep = args[i].text(0); continue }
+        if name is "file" | "append" | "fill" | "labels" | "use.names" { continue }
+        if args[i].kind is .List | .Environment | .Closure | .Builtin {
+            let tname = if args[i].kind == .Builtin && primitive_special(args[i].strings.get_cloned(0) ?? "") {
+                "special"
+            } else { storage_name(args[i].kind) }
+            fail Error { message: "argument ${i+1} (type '$tname') cannot be handled by 'cat'" }
+        }
+        for j in 0..args[i].len() {
+            let v = args[i]
+            if v.is_na(j) { parts.push("NA") }
+            else if v.kind == .Double { parts.push(decimal_penalty(v.numeric_at(j), digits, penalty)) }
+            else if v.kind == .Complex {
+                let sign = if v.imag[j] < 0.0 { "" } else { "+" }
+                parts.push("${decimal_penalty(v.nums[j], digits, penalty)}$sign${decimal_penalty(v.imag[j], digits, penalty)}i")
+            } else { parts.push(v.text(j)) }
+        }
+    }
+    let joined = std.text.join(parts,sep)
+    if !parts.is_empty() && sep.contains("\n") { "$joined\n" } else { joined }
+}
+
+priv fn print_values(args: Vec<Value>, names: Vec<str>, separator: str) -> str fails { Error } {
+    print_values_opts(args, names, separator, 7, 0)?
+}
+
+priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    s.visible = false
+    match name {
+        "cat" => {
+            let d = (s.options.lookup("digits") ?? integer(7)).numeric_at(0).clamp(1.0, 22.0).to_u64()
+            let scipen = (s.options.lookup("scipen") ?? integer(0)).numeric_at(0).round_ties_even().to_i32()
+            let sep = " "
+            for i in 0..args.len() {
+                if (names.get_cloned(i) ?? "") == "sep" { sep = args[i].text(0) }
+            }
+            let path = io_string(args,names,"file",std.u64.MAX,"")
+            let append_now = io_flag(args,names,"append",std.u64.MAX,false)
+            let conn: Option<Value> = if argument(names,"file",std.u64.MAX) is .Some(ci) && args[ci].classes.contains("connection") {
+                .Some(args[ci].clone())
+            } else { .None }
+            let wrote_any = false
+            let emitted_any = false
+            let iobj: u64 = 0
+            for i in 0..args.len() {
+                let nm = names.get_cloned(i) ?? ""
+                if nm is "sep" | "file" | "append" | "fill" | "labels" | "use.names" { continue }
+                if iobj > 0 && args[i].kind != .Null {
+                    if conn is .Some(c) { stream_write(mut s, c, sep)? }
+                    else if path.is_empty() { emit_output(mut s, sep)? }
+                    else { file_cat(mut s.heap.files, path, sep, append_now)?; append_now = true; wrote_any = true }
+                }
+                let obj_len: u64 = if args[i].kind == .Environment {
+                    if args[i].id < s.frames.len() { s.frames[args[i].id].locals.len() } else { 0u64 }
+                } else if args[i].kind is .Closure | .Builtin { 1u64 }
+                else { args[i].len() }
+                if obj_len > 0 {
+                    if args[i].kind is .List | .Environment | .Closure | .Builtin {
+                        let tname = if args[i].kind == .Builtin && primitive_special(args[i].strings.get_cloned(0) ?? "") {
+                            "special"
+                        } else { storage_name(args[i].kind) }
+                        fail Error { message: "argument ${i+1} (type '$tname') cannot be handled by 'cat'" }
+                    }
+                    let v = args[i]
+                    for j in 0..v.len() {
+                        let piece = if j > 0 { sep.clone() } else { "" }
+                        if v.is_na(j) { piece.push("NA") }
+                        else if v.kind == .Double { piece.push(decimal_penalty(v.numeric_at(j), d, scipen)) }
+                        else if v.kind == .Complex {
+                            let sign = if v.imag[j] < 0.0 { "" } else { "+" }
+                            piece.push("${decimal_penalty(v.nums[j], d, scipen)}$sign${decimal_penalty(v.imag[j], d, scipen)}i")
+                        } else { piece.push(v.text(j)) }
+                        if conn is .Some(c) { stream_write(mut s, c, piece)? }
+                        else if path.is_empty() { emit_output(mut s, piece)? }
+                        else { file_cat(mut s.heap.files, path, piece, append_now)?; append_now = true; wrote_any = true }
+                        emitted_any = true
+                    }
+                }
+                iobj += 1
+            }
+            if emitted_any && sep.contains("\n") {
+                if conn is .Some(c) { stream_write(mut s, c, "\n")? }
+                else if path.is_empty() { emit_output(mut s, "\n")? }
+                else { file_cat(mut s.heap.files, path, "\n", append_now)?; wrote_any = true }
+            }
+            if !wrote_any && conn.is_none() && !path.is_empty() && !append_now {
+                file_cat(mut s.heap.files, path, "", false)?
+            }
+        }
+        "print" | "print.default" | "print.function" => {
+            if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+            let .Some(x_idx) = print_target_index(names, args.len()) else { fail Error { message: "argument \"x\" is missing, with no default" } }
+            if name == "print" && args[x_idx].classes.contains("condition") { write_condition(mut s,env,args[x_idx])? }
+            else if name == "print" && args[x_idx].classes.contains("by") {
+                let obj = args[x_idx]
+                let dn = obj.attrs.lookup("dimnames") ?? Value {}
+                let gname = if dn.kind == .List && !dn.names.is_empty() && !dn.names[0].is_empty() { dn.names[0].clone() } else { "INDICES" }
+                let glabels = if dn.kind == .List && !dn.items.is_empty() { dn.items[0].strings.clone() } else { [] }
+                let w = (s.options.lookup("width") ?? integer(80)).numeric_at(0).clamp(20.0, 200.0).to_u64()
+                let sep = "-".repeat(std.num.min(60, if w > 18 { w - 18 } else { 20 }))
+                let out = ""
+                let n = if obj.kind == .List { obj.items.len() } else { obj.len() }
+                for i in 0..n {
+                    if i > 0 { out.push("$sep\n") }
+                    let lbl = glabels.get_cloned(i) ?? "${i + 1}"
+                    out.push("$gname: $lbl\n")
+                    let item = if obj.kind == .List { obj.items[i].clone() } else { obj.at(i) }
+                    print_value(mut out, item, "", PrintOptions { digits: 7 })
+                }
+                emit_output(mut s, out)?
+            }
+            else if name == "print" && args[x_idx].classes.contains("summary.aov") {
+                let obj = args[x_idx]
+                let out = ""
+                if !obj.items.is_empty() {
+                    let tbl = obj.items[0]
+                    let rn = tbl.attrs.lookup("row.names") ?? Value {}
+                    out.push("            Df Sum Sq Mean Sq F value Pr(>F)\n")
+                    for r in 0..frame_rows(tbl) {
+                        let rname = rn.text(r)
+                        let pad = " ".repeat(if rname.len() < 11 { 11 - rname.len() } else { 1 })
+                        out.push("$rname$pad")
+                        for c in 0..tbl.items.len() {
+                            let col = tbl.items[c]
+                            if col.is_na(r) {
+                                out.push("      ")
+                            } else {
+                                let v = col.numeric_at(r)
+                                if c == 0 {
+                                    let t = "${v.round_ties_even().to_i64()}"
+                                    out.push(" ${" ".repeat(if t.len() < 2 { 2 - t.len() } else { 0 })}$t")
+                                } else if c == 1 {
+                                    let t = decimal(v, 5)
+                                    out.push(" ${" ".repeat(if t.len() < 6 { 6 - t.len() } else { 0 })}$t")
+                                } else if c == 2 {
+                                    let t = decimal(v, 5)
+                                    out.push(" ${" ".repeat(if t.len() < 7 { 7 - t.len() } else { 0 })}$t")
+                                } else if c == 3 {
+                                    let t = std.text.fmt_f64_fixed_ties_even(v, 3)
+                                    out.push(" ${" ".repeat(if t.len() < 7 { 7 - t.len() } else { 0 })}$t")
+                                } else if c == 4 {
+                                    let t = std.text.fmt_f64_fixed_ties_even(v, 4)
+                                    let stars = if v < 0.001 { " ***" } else if v < 0.01 { " **" } else if v < 0.05 { " *" } else if v < 0.1 { " ." } else { "" }
+                                    out.push(" ${" ".repeat(if t.len() < 6 { 6 - t.len() } else { 0 })}$t$stars")
+                                } else { out.push(" ${decimal(v, 5)}") }
+                            }
+                        }
+                        out.push("\n")
+                    }
+                    out.push("---\nSignif. codes:  0 ‘***’ 0.001 ‘**’ 0.01 ‘*’ 0.05 ‘.’ 0.1 ‘ ’ 1\n")
+                }
+                emit_output(mut s, out)?
+            }
+            else if name == "print" && args[x_idx].classes.contains("htest") {
+                let obj = args[x_idx]
+                let mi = name_index(obj.names, "method", false)
+                let method = if mi != NA_INDEX { obj.items[mi].text(0) } else { "" }
+                let di = name_index(obj.names, "data.name", false)
+                let dname = if di != NA_INDEX { obj.items[di].text(0) } else { "" }
+                let out = if method.len() > 55 && method.ends_with(" correction") {
+                    "\n\t${method[0..(method.len() - 11)]}\n\tcorrection\n\ndata:  $dname\n"
+                } else {
+                    "\n\t$method\n\ndata:  $dname\n"
+                }
+                let parts: Vec<str> = []
+                let si = name_index(obj.names, "statistic", false)
+                if si != NA_INDEX && obj.items[si].len() > 0 {
+                    let st = obj.items[si]
+                    let sname = st.names.get_cloned(0) ?? "statistic"
+                    parts.push("$sname = ${decimal(st.numeric_at(0), 5)}")
+                }
+                let pi = name_index(obj.names, "parameter", false)
+                if pi != NA_INDEX && obj.items[pi].len() > 0 {
+                    let pa = obj.items[pi]
+                    let pname = pa.names.get_cloned(0) ?? "df"
+                    parts.push("$pname = ${decimal(pa.numeric_at(0), 5)}")
+                }
+                let pvi = name_index(obj.names, "p.value", false)
+                if pvi != NA_INDEX && obj.items[pvi].len() > 0 {
+                    let pv = obj.items[pvi].numeric_at(0)
+                    let ptxt = if pv < 2.2e-16 { "< 2.2e-16" } else { decimal(pv, 4) }
+                    parts.push("p-value = $ptxt")
+                }
+                out.push("${std.text.join(parts, ", ")}\n")
+                let ai = name_index(obj.names, "alternative", false)
+                let ni = name_index(obj.names, "null.value", false)
+                if ai != NA_INDEX && obj.items[ai].len() > 0 {
+                    let alt = obj.items[ai].text(0)
+                    if ni != NA_INDEX && obj.items[ni].len() == 1 {
+                        let nv = obj.items[ni]
+                        let nlabel = nv.names.get_cloned(0) ?? "value"
+                        let op = match alt { "two.sided" => "is not equal to", "less" => "is less than", _ => "is greater than" }
+                        out.push("alternative hypothesis: true $nlabel $op ${decimal(nv.numeric_at(0), 5)}\n")
+                    } else {
+                        out.push("alternative hypothesis: $alt\n")
+                    }
+                }
+                let ci = name_index(obj.names, "conf.int", false)
+                if ci != NA_INDEX && obj.items[ci].len() == 2 {
+                    let cval = obj.items[ci]
+                    let lvl = (cval.attrs.lookup("conf.level") ?? number(0.95)).numeric_at(0) * 100.0
+                    let lo = std.text.fmt_f64_fixed_ties_even(cval.numeric_at(0), 6)
+                    let hi = std.text.fmt_f64_fixed_ties_even(cval.numeric_at(1), 6)
+                    if cval.numeric_at(0).abs() < 1.0 && cval.numeric_at(1).abs() < 1.0 {
+                        lo = std.text.fmt_f64_fixed_ties_even(cval.numeric_at(0), 7)
+                        hi = std.text.fmt_f64_fixed_ties_even(cval.numeric_at(1), 7)
+                    }
+                    let cw = std.num.max(lo.len(), hi.len())
+                    let pl = " ".repeat(cw - lo.len())
+                    let ph = " ".repeat(cw - hi.len())
+                    out.push("${decimal(lvl, 3)} percent confidence interval:\n $pl$lo $ph$hi\n")
+                }
+                let ei = name_index(obj.names, "estimate", false)
+                if ei != NA_INDEX && obj.items[ei].len() > 0 {
+                    let ev = obj.items[ei]
+                    out.push("sample estimates:\n")
+                    print_value(mut out, ev, "", PrintOptions { digits: 7 })
+                }
+                out.push("\n")
+                emit_output(mut s, out)?
+            }
+            else if name == "print" && args[x_idx].classes.contains("stepfun") {
+                let obj = args[x_idx]
+                let call_val = obj.attrs.lookup("call") ?? Value {}
+                let call_txt = if call_val.kind != .Null { deparse_value(call_val) } else { "" }
+                let out = "Step function\n"
+                if !call_txt.is_empty() { out.push("Call: $call_txt\n") }
+                let env_id = s.closures[obj.id].env
+                if env_id < s.frames.len() {
+                    let xv = plain_binding(s, env_id, "x") ?? Value {}
+                    let yv = plain_binding(s, env_id, "y") ?? Value {}
+                    let nx = xv.len()
+                    let ny = yv.len()
+                    if nx > 0 {
+                        let xs: Vec<str> = []
+                        for i in 0..std.num.min(6, nx) {
+                            let d = decimal(xv.numeric_at(i), 6)
+                            let p = if d.len() < 6 { " ".repeat(6 - d.len()) } else { "" }
+                            xs.push("$p$d")
+                        }
+                        out.push(" x[1:$nx] = ${std.text.join(xs, ", ")}\n")
+                    }
+                    if ny > 0 {
+                        let ys: Vec<str> = []
+                        for i in 0..std.num.min(6, ny) {
+                            let d = decimal(yv.numeric_at(i), 6)
+                            let p = if d.len() < 6 { " ".repeat(6 - d.len()) } else { "" }
+                            ys.push("$p$d")
+                        }
+                        out.push("$ny plateau levels = ${std.text.join(ys, ", ")}\n")
+                    }
+                }
+                emit_output(mut s, out)?
+            }
+            else if name == "print" && args[x_idx].classes.contains("warnings") { emit_output(mut s,format_warnings(args[x_idx]))? }
+            else if name == "print" && args[x_idx].classes.contains("summary.warnings") {
+                let _ = condition_builtin(mut s, env, "print.summary.warnings", args, names)?
+            }
+            else if name == "print" && args[x_idx].classes.contains("restart") { emit_output(mut s,restart_text(args[x_idx]))? }
+            else {
+                let options = print_config(args,names,session_print_options(s))?
+                let extra_args: Vec<Value> = []
+                let extra_names: Vec<str> = []
+                for k in 0..args.len() {
+                    if k == x_idx { continue }
+                    extra_args.push(args[k].clone())
+                    extra_names.push(names.get_cloned(k) ?? "")
+                }
+                display_value_args(mut s,env,args[x_idx],"",options,0,extra_args,extra_names)?
+            }
+            return args[x_idx].clone()
+        }
+        "write" => {
+            if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+            let x = args[0]
+            let file_idx = argument(names, "file", 1)
+            let conn: Option<Value> = if file_idx is .Some(ci) && args[ci].classes.contains("connection") {
+                .Some(args[ci].clone())
+            } else { .None }
+            let path = if conn.is_some() { "" } else { io_string(args, names, "file", 1, "data") }
+            let default_cols: f64 = if x.kind == .Character { 1.0 } else { 5.0 }
+            let ncols_raw = io_number(args, names, "ncolumns", 2, default_cols)
+            let ncols: u64 = if ncols_raw.is_finite() && ncols_raw >= 1.0 { ncols_raw.to_u64() } else { 1 }
+            let append_now = io_flag(args, names, "append", 3, false)
+            let sep = io_string(args, names, "sep", 4, " ")
+            let d = (s.options.lookup("digits") ?? integer(7)).numeric_at(0).clamp(1.0, 22.0).to_u64()
+            let scipen = (s.options.lookup("scipen") ?? integer(0)).numeric_at(0).round_ties_even().to_i32()
+            let text = ""
+            let n = x.len()
+            for j in 0..n {
+                if j > 0 {
+                    if j % ncols == 0 { text.push("\n") } else { text.push(sep.clone()) }
+                }
+                if x.is_na(j) { text.push("NA") }
+                else if x.kind == .Double { text.push(decimal_penalty(x.numeric_at(j), d, scipen)) }
+                else if x.kind == .Complex {
+                    let sign = if x.imag[j] < 0.0 { "" } else { "+" }
+                    text.push("${decimal_penalty(x.nums[j], d, scipen)}$sign${decimal_penalty(x.imag[j], d, scipen)}i")
+                } else { text.push(x.text(j)) }
+            }
+            if n > 0 { text.push("\n") }
+            if conn is .Some(c) { stream_write(mut s, c, text)? }
+            else if path.is_empty() { emit_output(mut s, text)? }
+            else { file_cat(mut s.heap.files, path, text, append_now)? }
+        }
+        "invisible" => if !args.is_empty() { return args[0].clone() }
+        "stop" | "message" | "warning" => return signal_output(mut s,env,name,args,names)?
+        "stopifnot" => {
+            for i in 0..args.len() { assert_logical(mut s,args[i],names.get_cloned(i) ?? "",deparse_value(args[i]))? }
+        }
+        _ => fail Error { message: "unknown output primitive '$name'" }
+    }
+    Value {}
+}
+
+// Match arguments without evaluating the expression being registered. An
+// on.exit evaluated by a promise attaches to its own closure activation.
+priv fn register_exit(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let slots = syntax_slots(s,call,["expr","add","after"])?
+    let add = if slots[1] is .Some(i) && s.code[call.args[i+1]].kind != .Missing {
+        lookup_flag(eval(mut s,env,call.args[i+1])?,"add",false)?
+    } else { false }
+    let after = if slots[2] is .Some(i) && s.code[call.args[i+1]].kind != .Missing {
+        lookup_flag(eval(mut s,env,call.args[i+1])?,"lifo",false)?
+    } else { true }
+    s.visible = false
+    let pos = stack_position(s,env,s.stack.len())
+    if pos == 0 { return Value {} }
+    let frame = s.stack[pos-1]
+    let cursor = s.frames[frame].exit_cursor
+    // A running handler can change the list seen by sys.on.exit(). Keep
+    // the original traversal until a transfer actually interrupts it.
+    if cursor > 0 && s.frames[frame].suspended_exits.is_empty() {
+        s.frames[frame].suspended_exits = s.frames[frame].exits.clone()
+    }
+    if !add { s.frames[frame].exits.truncate(cursor) }
+    let .Some(i) = slots[0] else { return Value {} }
+    let expr = call.args[i+1]
+    let node = s.code[expr]
+    if node.kind == .Missing || (!add && node.kind == .Symbol && node.text == "NULL") { return Value {} }
+    if after { s.frames[frame].exits.push(expr) }
+    else {
+        s.frames[frame].exits.insert(cursor,expr) catch {
+            std.NotFound { .. } => fail stale_sexp()
+        }
+    }
+    Value {}
+}
+
+priv fn current_exits(mut s: Runtime, env: u64) -> Value fails { Error, Jump } {
+    let pos = stack_position(s,env,s.stack.len())
+    if pos == 0 { return Value {} }
+    let frame = s.frames[s.stack[pos-1]]
+    let exits = frame.exits.slice(frame.exit_cursor,frame.exits.len())
+    if exits.is_empty() { return Value {} }
+    if exits.len() == 1 { return quoted(mut s,env,exits[0],"quote",0)? }
+    let items: Vec<Value> = [symbol("{")]
+    for id in exits { items.push(quoted(mut s,env,id,"quote",0)?) }
+    as_call(move items,[])?
+}
+
+priv fn exit_result(s: Runtime, args: Vec<Value>) -> Value {
+    let i = s.stack.len()
+    while i > 0 {
+        i -= 1
+        if s.frames[s.stack[i]].return_value is .Some(result) {
+            if result.kind == .Missing { break }
+            return result.clone()
+        }
+    }
+    args.get_cloned(0) ?? Value {}
+}

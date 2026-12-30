@@ -1,0 +1,937 @@
+namespace rblood
+
+priv struct PackageNamespace {
+    name: str
+    root: str
+    scope: u64
+    imports: u64
+    exports: u64
+    version: str
+    symbols: Vec<str> = []
+    dependencies: Vec<str> = []
+    depends: Vec<str> = []
+    methods: Map<str,Value> = Map.new()
+    formal_generics: Map<str,Value> = Map.new()
+    standard: bool = false
+    imported: Map<str,Value> = Map.new()
+    import_order: Vec<str> = []
+    directives: Vec<PackageMethod> = []
+    metadata: Option<u64> = .None
+    method_table: Option<u64> = .None
+    lazy_data: Option<u64> = .None
+}
+
+priv struct PackageRegistry {
+    initialized: bool = false
+    registry: Option<u64> = .None
+    databases: Vec<LazyDatabase> = []
+    records: Vec<PackageRecord> = []
+    callbacks: Map<str,Vec<Value>> = Map.new()
+    methods: Map<str,Value> = Map.new()
+    exec_hooks: Map<u64,u64> = Map.new()
+    loaded: Map<str,PackageNamespace> = Map.new()
+    loading: Set<str> = Set.new()
+    attaching: Set<str> = Set.new()
+    order: Vec<str> = []
+}
+
+// Lookup is independent of the search path. Unloading the most recently
+// registered implementation naturally exposes the earlier method again.
+priv fn package_method(s: Runtime, key: str) -> Option<Value> {
+    if s.packages.methods.lookup(key) is .Some(method) { return .Some(method.clone()) }
+    let i = s.packages.order.len()
+    while i > 0 {
+        i -= 1
+        if s.packages.loaded.get_view(s.packages.order[i]) is .Some(ns) && ns.methods.lookup(key) is .Some(fun) {
+            let available = true
+            for method in ns.directives {
+                if method.provider.is_empty() || method.provider == "base" || s.packages.loaded.contains(method.provider) { continue }
+                if "${method.generic}.${method.class}" == key { available = false; break }
+            }
+            if available { return .Some(fun.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn package_name(s: Runtime, object: Value) -> str fails { Error } {
+    if object.kind == .Environment {
+        if object.id == 2 { return "base" }
+        for pkg in s.packages.order {
+            if s.packages.loaded.get_view(pkg) is .Some(ns) && ns.scope == object.id { return pkg.clone() }
+        }
+        fail Error { message: "not a namespace" }
+    }
+    if object.kind is .Symbol | .Character && object.len() == 1 && !object.is_na(0) {
+        let key = object.text(0)
+        if !key.is_empty() { return key }
+    }
+    fail Error { message: "invalid package name" }
+}
+
+priv fn package_frame(mut s: Runtime, label: str, parent: u64) -> u64 {
+    let id = s.frames.len()
+    s.frames.push(Frame { parent: .Some(parent), label: label.clone() })
+    s.captures += 1
+    id
+}
+
+priv fn package_seal(mut s: Runtime, scope: u64) {
+    let keys: Vec<str> = []
+    for key in s.frames[scope].locals.keys_view() { keys.push(key.clone()) }
+    for key in keys { let _ = s.frames[scope].locked_bindings.insert(key.clone()) }
+    s.frames[scope].locked = true
+}
+
+// The standard packages share the interpreter's primitive registry. Record
+// common exports for introspection and import-all. Direct lookups can also
+// resolve primitives added to the interpreter after this list was written.
+priv fn package_standard_keys(name: str) -> Vec<str> {
+    match name {
+        "base" => ["c","list","length","sum","mean","min","max","abs","exp","log","sqrt","sin","cos","pi","print","cat","paste","stop","warning","lapply","sapply","seq","rep","data.frame","matrix","structure","class","names","as.character","as.numeric","library","require"]
+        "stats" => ["sd","median","var","cov","cor","quantile","IQR","mad","lm","glm","predict","coef","fitted","residuals","aggregate","model.matrix","formula","rnorm","runif","dnorm","pnorm","qnorm","t.test","cor.test","shapiro.test","ks.test","fisher.test","poisson.test","power.t.test","power.prop.test","r2dtable","rsmirnov","optim","optimize","integrate","uniroot","nls","approx","spline"]
+        "compiler" => ["cmpfun","cmpfile","loadcmp","compile","compilePKGS","enableJIT","disassemble","isByteCode","getCompilerOption","setCompilerOptions"]
+        "parallel" => ["nextRNGStream","nextRNGSubStream"]
+        "splines" => ["ns","bs","splineDesign","spline.des","backSpline"]
+        "grid" => ["arrow","grid.pretty","grid.newpage","grid.rect","grid.circle","grid.points","grid.lines","grid.text","grid.raster","unit","is.unit","gpar","viewport","vpPath","grid.layout","pushViewport","popViewport","upViewport","downViewport","seekViewport","current.viewport","current.rotation","current.transform","deviceLoc","deviceDim","convertUnit","convertX","convertY","convertWidth","convertHeight"]
+        "graphics" => ["smoothScatter","rasterImage","plot","points","lines","segments","rect","text","abline","hist","barplot","title"]
+        "grDevices" => ["densCols","chull","hcl","dev.displaylist","rgb","hsv","rgb2hsv","col2rgb","colorRamp","colorRampPalette","palette","palette.colors","colors","colours","rainbow","heat.colors","terrain.colors","topo.colors","cm.colors","gray","grey","gray.colors","grey.colors","recordPlot","replayPlot","dev.control","adjustcolor","as.raster","is.raster","pdf","postscript","svg","dev.cur","dev.size","dev.off","dev.list","ps.options","pdf.options"]
+        "methods" => ["new","is","setClass","slot","slotNames","validObject"]
+        "utils" => ["apropos","maintainer","object.size","head","tail","read.table","read.csv","read.delim","write.table","write.csv","packageDescription","packageVersion","installed.packages","data","getFromNamespace"]
+        "tools" => ["package_dependencies"]
+        _ => []
+    }
+}
+
+// Serialized data shared by the CLI mount and the lazy data namespace.
+priv fn recommended_data(pkg: str) -> Vec<str> {
+    match pkg {
+        "MASS" => ["anorexia","Cars93","hills","muscle","oats","ships"]
+        "nlme" => ["Orthodont"]
+        "survival" => ["cancer"]
+        _ => []
+    }
+}
+
+priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error, Jump } {
+    if ns.name is "MASS" | "nlme" | "survival" {
+        let keys=recommended_data(ns.name)
+        let scope=package_frame(mut s,"lazydata:${ns.name}",1)
+        for key in keys { let _=package_load_data_file(mut s,scope,ns.root,key)? }
+        package_seal(mut s,scope)
+        ns.lazy_data=.Some(scope)
+        if ns.name=="MASS" {
+            store_local(mut s,ns.scope,"cov.rob",Value {kind:.Builtin,strings:[".mass.cov.rob"]})?
+            ns.symbols.push("cov.rob")
+            for method in ["mve","mcd"] {
+                let wrapper=eval_text(mut s,ns.scope,"function(...) cov.rob(...,method='$method')")?
+                store_local(mut s,ns.scope,"cov.$method",move wrapper)?
+                ns.symbols.push("cov.$method")
+            }
+        } else if ns.name=="survival" {
+            store_local(mut s,ns.scope,"clogit",Value {kind:.Builtin,strings:[".survival.clogit"]})?
+            ns.symbols.push("clogit")
+            for (key,source) in [
+                ("Surv","function(time,time2,event,type,origin=0) { counting <- !missing(time2) && !missing(event); if(missing(type)) type <- if(counting) 'counting' else 'right'; if(!type %in% c('right','left','counting')) stop('unsupported censoring type'); if(missing(event)) event <- if(missing(time2)) rep(1,length(time)) else time2; if(length(event)!=length(time)) stop('Time and status have different lengths'); if(any(event==2,na.rm=TRUE)) event <- event-1; event[!event %in% c(0,1)] <- NA; if(type=='counting') { if(length(time)!=length(time2)) stop('Start and stop times have different lengths'); time[time>=time2] <- NA; z <- cbind(start=time-origin,stop=time2-origin,status=event+0) } else z <- cbind(time=time-origin,status=event+0); structure(z,class='Surv',type=type) }"),
+                ("strata","function(...,na.group=FALSE,shortlabel=TRUE,sep=', ') interaction(...,drop=TRUE,sep=sep)"),
+                ("[.Surv","function(x,i,j,drop=TRUE) { m <- unclass(x); if(!missing(j)) { if(missing(i)) return(m[,j,drop=drop]); return(m[i,j,drop=drop]) }; if(missing(i)) return(x); y <- m[i,,drop=FALSE]; for (key in c('type','states','clabel')) attr(y,key) <- attr(x,key,exact=TRUE); info <- attr(x,'inputAttributes',exact=TRUE); if(!is.null(info)) attr(y,'inputAttributes') <- lapply(info,function(z) { if(!is.null(z[['names']])) z[['names']] <- z[['names']][i]; z }); class(y) <- 'Surv'; y }"),
+                ("summary.clogit","function(object,...) { b <- object$$coefficients; se <- sqrt(diag(object$$var)); z <- b/se; co <- cbind(b,exp(b),se,z,2*pnorm(-abs(z))); dimnames(co) <- list(names(b),c('coef','exp(coef)','se(coef)','z','Pr(>|z|)')); structure(list(n=object$$n,nevent=object$$nevent,coefficients=co,loglik=object$$loglik),class='summary.coxph') }"),
+                ("vcov.clogit","function(object,...) object$$var"),
+                ("coef.clogit","function(object,...) object$$coefficients"),
+                ("logLik.clogit","function(object,...) structure(object$$loglik[2L],nobs=object$$nevent,df=length(coef(object)),class='logLik')")
+            ] {
+                let entry=eval_text(mut s,ns.scope,source)?
+                if key=="[.Surv" || key.ends_with(".clogit") { ns.methods.insert(key.clone(),entry.clone()) }
+                else { ns.symbols.push(key.clone()) }
+                store_local(mut s,ns.scope,key,move entry)?
+            }
+        } else {
+            // Grouped data store response, covariate and grouping
+            // expressions in the formula, not in fixed column positions.
+            for (key,source) in [
+                ("getGroups","function(object, form=attr(object,'formula'), ...) eval(form[[3L]][[3L]], object)"),
+                ("getResponse","function(object, form=attr(object,'formula'), ...) eval(form[[2L]], object)"),
+                ("getCovariate","function(object, form=attr(object,'formula'), ...) eval(form[[3L]][[2L]], object)")
+            ] {
+                let wrapper=eval_text(mut s,ns.scope,source)?
+                store_local(mut s,ns.scope,key,move wrapper)?
+                ns.symbols.push(key.clone())
+            }
+        }
+    } else if ns.name=="cluster" {
+        // The hclust coefficient is exported as well as registered. A
+        // detached namespace retains its S3 methods but loses visibility
+        // on the search path. coef.twins is intentionally private.
+        store_local(mut s,ns.scope,"agnes",Value {kind:.Builtin,strings:[".cluster.agnes"]})?
+        for (key,source) in [
+            ("coef.hclust","function(object,...) .Primitive('.cluster.coef')(object)"),
+            ("coef.twins","function(object,...) { if(inherits(object,'agnes')) object$$ac else if(inherits(object,'diana')) object$$dc else stop('invalid twins object') }"),
+            // Banner heights lie between adjacent leaves. Endpoints
+            // have only one neighbour and use that height twice.
+            ("coefHier","function(object) { h <- object$$height; n <- length(h); if(!n || !is.numeric(h)) stop('invalid clustering heights'); mean(1-pmin(c(h[1L],h),c(h,h[n]))/max(h)) }")
+        ] {
+            let entry=eval_text(mut s,ns.scope,source)?
+            if key.starts_with("coef.") { ns.methods.insert(key.clone(),entry.clone()) }
+            store_local(mut s,ns.scope,key,move entry)?
+        }
+        ns.symbols=additional_exports(ns.name)
+    } else if ns.name=="tcltk" {
+        for key in tcl_exports() {
+            let entry=Value { kind:.Builtin,strings:[".tcltk.$key"] }
+            store_local(mut s,ns.scope,key,move entry)?
+            ns.symbols.push(key.clone())
+        }
+    } else if ns.name == "Matrix" {
+        register_matrix_classes(mut s)
+        publish_class(mut s,ns.scope,"atomicVector",ClassDef { package:"Matrix",abstract_class:true,is_union:true,
+            union_members:["logical","integer","numeric","complex","raw","character"] })?
+        for key in ["isDiagonal","isSymmetric","dim","diag<-","crossprod","t","mean","colMeans","rowMeans","colSums","rowSums"] {
+            let entry=if key=="isDiagonal" { ".isDiagonal" } else { key.clone() }
+            let generic=Value { kind:.Builtin,strings:[move entry],classes:["standardGeneric"],s4:true }
+            generic.attrs.insert("generic",string(key))
+            generic.attrs.insert("package",string(ns.name))
+            generic.attrs.insert("signature",Value { kind:.Character,strings:primitive_signature(key) })
+            ns.formal_generics.insert(key.clone(),generic.clone())
+            store_local(mut s,ns.scope,key,move generic)?
+            ns.symbols.push(key.clone())
+        }
+        for key in ["Matrix","Diagonal","sparseMatrix","forceSymmetric","drop0"] {
+            let value=Value { kind:.Builtin,strings:[".$key"] }
+            store_local(mut s,ns.scope,key,move value)?
+            ns.symbols.push(key.clone())
+        }
+    } else if ns.name == "datasets" {
+        let _ = dataset(mut s,"")?
+        let scope = package_frame(mut s,"lazydata:datasets",1)
+        for i in 0..s.datasets.names.len() {
+            let key = s.datasets.names[i].clone()
+            let x = s.datasets.items[i].clone()
+            store_local(mut s,scope,key,move x)?
+        }
+        package_seal(mut s,scope)
+        ns.lazy_data = .Some(scope)
+    } else if ns.name == "stats4" {
+        let mpaths = s.lib_paths.clone()
+        let methods = package_load(mut s, "methods", mpaths)?
+        let show = package_binding(mut s,methods,"show")?
+        s.frames[ns.imports].locals.insert("show",move show)
+        let _ = eval_text(mut s, ns.scope, "setClass(\"mle\", representation(call = \"language\", coef = \"numeric\", fullcoef = \"numeric\", fixed = \"numeric\", vcov = \"matrix\", min = \"numeric\", details = \"list\", minuslogl = \"function\", nobs = \"integer\", method = \"character\"))")?
+        let _ = eval_text(mut s, ns.scope, "setClass(\"summary.mle\", representation(call = \"language\", coef = \"matrix\", m2logL = \"numeric\"))")?
+        let _ = eval_text(mut s, ns.scope, "setClass(\"profile.mle\", representation(profile = \"list\", summary = \"summary.mle\"))")?
+        let mle_src = "mle <- function(minuslogl, start, optim = stats::optim, method = if (!useLim) \"BFGS\" else \"L-BFGS-B\", fixed = list(), nobs, lower, upper, ...) { call <- match.call(); fullcoef <- lapply(formals(minuslogl), function(i) if (mode(i) == \"name\" && as.character(i) == \"\") NA_real_ else eval(i, envir = environment(minuslogl))); nf <- names(fullcoef); signature <- list(lengths = lengths(fullcoef), names = lapply(fullcoef, names)); sigindex <- factor(rep(nf, signature$$lengths), levels = nf); npars <- sum(signature$$lengths); l2v <- function(l, default = NA_real_) { nm <- names(l); if (length(l) && is.null(nm)) stop(\"named list expected\"); oo <- match(nm, nf); if (anyNA(oo)) stop(\"some named values are not arguments to the supplied log-likelihood\"); skeleton <- lapply(signature$$lengths, rep_len, x = default); for (i in names(skeleton)) names(skeleton[[i]]) <- signature$$names[[i]]; skeleton[oo] <- l; v <- unlist(skeleton); names(v) <- make.unique(names(v)); v }; v2l <- function(v) split(v, sigindex); if (is.list(fixed)) fixed <- l2v(fixed); isfixed <- !is.na(fixed); if (missing(start)) start <- l2v(fullcoef) else if (is.list(start)) { nm <- names(start); if (anyNA(match(nf, nm))) { extras <- setdiff(nf, nm); start[extras] <- fullcoef[extras] }; start <- l2v(start) }; if (length(start) != npars) stop(\"Mismatch in length of start values\"); start <- start[!isfixed]; f <- function(p) { v <- numeric(npars); v[isfixed] <- fixed[isfixed]; v[!isfixed] <- p; l <- v2l(v); do.call(\"minuslogl\", l) }; useLim <- !missing(lower) || !missing(upper); if (useLim) { if (missing(lower)) lower <- rep_len(-Inf, npars); if (missing(upper)) upper <- rep_len(Inf, npars); if (is.list(lower)) lower <- l2v(lower, -Inf); if (is.list(upper)) upper <- l2v(upper, Inf); if (any(isfixed)) { if (!all(lower[isfixed] <= fixed[isfixed] & fixed[isfixed] <= upper[isfixed])) stop(\"fixed values violate constraints\"); lower <- lower[!isfixed]; upper <- upper[!isfixed] }; if (!all(lower <= start & start <= upper)) { warning(\"start values do not satisfy constraints\"); start <- pmin(pmax(start, lower), upper) } }; oout <- if (length(start)) { if (!useLim) optim(start, f, method = method, hessian = TRUE, ...) else optim(start, f, method = method, hessian = TRUE, lower = lower, upper = upper, ...) } else list(par = numeric(), value = f(start)); coef <- oout$$par; vcov <- if (length(coef)) solve(oout$$hessian) else matrix(numeric(), 0L, 0L); min <- oout$$value; fullcoef <- l2v(fullcoef); fullcoef[!isfixed] <- coef; fullcoef[isfixed] <- fixed[isfixed]; new(\"mle\", call = call, coef = coef, fullcoef = fullcoef, fixed = fixed, vcov = vcov, min = min, details = oout, minuslogl = minuslogl, nobs = if (missing(nobs)) NA_integer_ else nobs, method = method) }"
+        let _ = eval_text(mut s, ns.scope, mle_src)?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"AIC\")")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"BIC\")")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"coef\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"coef\", \"mle\", function(object) object@fullcoef)")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"coef\", \"summary.mle\", function(object) object@coef)")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"show\", \"mle\", function(object) { cat(\"\\nCall:\\n\"); print(object@call); cat(\"\\nCoefficients:\\n\"); print(coef(object)) })")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"show\", \"summary.mle\", function(object) { cat(\"Maximum likelihood estimation\\n\\nCall:\\n\"); print(object@call); cat(\"\\nCoefficients:\\n\"); print(coef(object)); cat(\"\\n-2 log L:\", object@m2logL, \"\\n\") })")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"summary\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"summary\", \"mle\", function(object, ...) { cmat <- cbind(Estimate = object@coef, \"Std. Error\" = sqrt(diag(object@vcov))); m2logL <- 2 * object@min; new(\"summary.mle\", call = object@call, coef = cmat, m2logL = m2logL) })")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"profile\")")?
+        let prof_src = "setMethod(\"profile\", \"mle\", function(fitted, which = 1L:p, maxsteps = 100, alpha = 0.01, zmax = sqrt(qchisq(1 - alpha, 1L)), del = zmax/5, trace = FALSE, ...) { onestep <- function(step) { bi <- B0[i] + sgn * step * del * std.err[i]; fix <- fix0; fix[[ixfix]] <- bi; call$$fixed <- fix; pfit <- tryCatch(eval.parent(call, 2L), error = identity); if (inherits(pfit, \"error\")) return(NA) else { zz <- 2 * (pfit@min - fitted@min); ri <- pv0; ri[, names(pfit@coef)] <- pfit@coef; ri[, pi] <- bi; if (zz > -0.001) zz <- max(zz, 0) else stop(\"profiling has found a better solution, so original fit had not converged\"); z <- sgn * sqrt(zz); pvi <<- rbind(pvi, ri); zi <<- c(zi, z); call$$start <<- pfit@fullcoef }; if (trace) cat(bi, z, \"\\n\"); z }; summ <- summary(fitted); std.err <- summ@coef[, \"Std. Error\"]; Pnames <- names(B0 <- fitted@coef); B0full <- fitted@fullcoef; pv0 <- t(as.matrix(B0)); p <- length(Pnames); prof <- vector(\"list\", length = length(which)); names(prof) <- Pnames[which]; call <- fitted@call; call$$minuslogl <- fitted@minuslogl; ndeps <- eval.parent(call$$control$$ndeps); parscale <- eval.parent(call$$control$$parscale); fix0 <- fitted@fixed; isfixed0 <- !is.na(fix0); ixnfix0 <- seq_along(fix0)[!isfixed0]; for (i in which) { zi <- 0; pvi <- pv0; pi <- Pnames[[i]]; ixfix <- ixnfix0[[i]]; if (!is.null(ndeps)) call$$control$$ndeps <- ndeps[-i]; if (!is.null(parscale)) call$$control$$parscale <- parscale[-i]; for (sgn in c(-1, 1)) { if (trace) cat(\"\\nParameter:\", pi, c(\"down\", \"up\")[(sgn + 1)/2 + 1], \"\\n\"); step <- 0; z <- 0; call$$start <- B0full; lastz <- 0; while ((step <- step + 1) < maxsteps && abs(z) < zmax) { z <- onestep(step); if (is.na(z)) break; lastz <- z }; if (abs(lastz) < zmax) { for (dstep in c(0.2, 0.4, 0.6, 0.8, 0.9)) { z <- onestep(step - 1 + dstep); if (is.na(z) || abs(z) > zmax) break } } else if (length(zi) < 5L) { mxstep <- step - 1L; step <- 0.5; while ((step <- step + 1L) < mxstep) onestep(step) } }; si <- order(pvi[, i]); prof[[pi]] <- data.frame(z = zi[si]); prof[[pi]]$$par.vals <- pvi[si, , drop = FALSE] }; new(\"profile.mle\", profile = prof, summary = summ) })"
+        let _ = eval_text(mut s, ns.scope, prof_src)?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"plot\")")?
+        let plot_src = "setMethod(\"plot\", signature(x = \"profile.mle\", y = \"missing\"), function(x, levels, conf = c(99, 95, 90, 80, 50)/100, nseg = 50, absVal = TRUE, ...) { obj <- x@profile; confstr <- NULL; if (missing(levels)) { levels <- sqrt(qchisq(pmax(0, pmin(1, conf)), 1)); confstr <- paste0(format(100 * conf), \"%\") }; if (any(levels <= 0)) { levels <- levels[levels > 0]; warning(\"levels truncated to positive values only\") }; if (is.null(confstr)) confstr <- paste0(format(100 * pchisq(levels^2, 1)), \"%\"); mlev <- max(levels) * 1.05; nm <- names(obj); opar <- par(mar = c(5, 4, 1, 1) + 0.1); for (i in nm) { xv <- obj[[i]]$$par.vals[, i]; zv <- obj[[i]]$$z; sp <- spline(xv, zv, n = max(50L, nseg)); bsp <- spline(zv, xv, n = max(50L, nseg)); xlim <- approx(sp$$y, sp$$x, xout = c(-mlev, mlev))$$y; if (is.na(xlim[1L])) xlim[1L] <- min(xv); if (is.na(xlim[2L])) xlim[2L] <- max(xv); x0 <- approx(sp$$y, sp$$x, xout = 0)$$y; yv <- if (absVal) abs(zv) else zv; ylim <- if (absVal) c(0, mlev) else c(-mlev, mlev); plot(xv, yv, xlab = i, ylim = ylim, xlim = xlim, ylab = if (absVal) \"|z|\" else \"z\", type = \"n\"); lines(sp$$x, if (absVal) abs(sp$$y) else sp$$y, col = 4); if (absVal) abline(v = x0, h = 0, col = 3, lty = 2) else abline(h = 0, v = x0, col = 3, lty = 2); for (lev in levels) { pred <- approx(sp$$y, sp$$x, xout = c(-lev, lev))$$y; lines(pred, if (absVal) rep(lev, 2) else c(-lev, lev), type = \"h\", col = 6, lty = 2); pred <- ifelse(is.na(pred), xlim, pred); if (absVal) lines(pred, rep(lev, 2), type = \"l\", col = 6, lty = 2) else { lines(c(x0, pred[2L]), rep(lev, 2), type = \"l\", col = 6, lty = 2); lines(c(pred[1L], x0), rep(-lev, 2), type = \"l\", col = 6, lty = 2) } } }; par(opar) })"
+        let _ = eval_text(mut s, ns.scope, plot_src)?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"confint\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"confint\", \"profile.mle\", function(object, parm, level = 0.95, ...) { of <- object@summary; pnames <- rownames(of@coef); if (missing(parm)) parm <- seq_along(pnames); if (is.character(parm)) parm <- match(parm, pnames, nomatch = 0L); a <- (1 - level)/2; a <- c(a, 1 - a); pct <- paste(round(100 * a, 1), \"%\"); ci <- array(NA, dim = c(length(parm), 2L), dimnames = list(pnames[parm], pct)); cutoff <- qnorm(a); for (pm in parm) { pro <- object@profile[[pnames[pm]]]; sp <- if (length(pnames) > 1L) spline(x = pro[, \"par.vals\"][, pm], y = pro[, 1L]) else spline(x = pro[, \"par.vals\"], y = pro[, 1L]); ci[pnames[pm], ] <- approx(sp$$y, sp$$x, xout = cutoff)$$y }; drop(ci) })")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"confint\", \"mle\", function(object, parm, level = 0.95, ...) { cat(\"Profiling...\\n\"); confint(profile(object), alpha = (1 - level)/4, parm, level, ...) })")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"nobs\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"nobs\", \"mle\", function(object, ...) if (\"nobs\" %in% slotNames(object)) object@nobs else NA_integer_)")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"logLik\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"logLik\", \"mle\", function(object, ...) { if (!missing(...)) warning(\"extra arguments discarded\"); val <- -object@min; if (\"nobs\" %in% slotNames(object) && !is.na(no <- object@nobs)) attr(val, \"nobs\") <- no; attr(val, \"df\") <- length(object@coef); class(val) <- \"logLik\"; val })")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"vcov\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"vcov\", \"mle\", function(object, ...) object@vcov)")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"update\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"update\", \"mle\", function(object, ..., evaluate = TRUE) { call <- object@call; extras <- match.call(expand.dots = FALSE)$$...; if (length(extras)) { existing <- !is.na(match(names(extras), names(call))); for (a in names(extras)[existing]) call[[a]] <- extras[[a]]; if (any(!existing)) { call <- c(as.list(call), extras[!existing]); call <- as.call(call) } }; if (evaluate) eval(call, parent.frame()) else call })")?
+        for sym in ["AIC","BIC","coef","confint","logLik","mle","nobs","plot","profile","show","summary","update","vcov"] {
+            if !s.frames[ns.scope].locals.contains(sym) && !s.frames[ns.imports].locals.contains(sym) {
+                let val = if s.methods.generics.get_view(sym) is .Some(g) { g.definition.clone() } else { lookup_symbol(mut s, 2, sym, false)? }
+                store_local(mut s, ns.scope, sym, move val)?
+            }
+            if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+        }
+    } else {
+        let candidates = package_standard_keys(ns.name)
+        candidates.append_cloned(additional_exports(ns.name))
+        for key in candidates {
+            if !base_symbol(key) { continue }
+            if ns.name == "utils" && key == "data" {
+                let data_src = "function(..., list = character(), package = NULL, lib.loc = NULL, verbose = getOption(\"verbose\"), envir = .GlobalEnv, overwrite = TRUE) { dots <- as.character(substitute(list(...))[-1L]); list <- c(dots, list); .Primitive(\"data\")(list = list, package = package, lib.loc = lib.loc, verbose = verbose, envir = envir, overwrite = overwrite) }"
+                let dfun = eval_text(mut s, ns.scope, data_src)?
+                store_local(mut s, ns.scope, "data", move dfun)?
+                ns.symbols.push("data")
+                continue
+            }
+            // The explicit wrapper below passes the calling environment
+            // for contrast functions defined outside the stats namespace.
+            if ns.name == "stats" && key == "contrasts" { continue }
+            if ns.name=="stats" && (key is "se.contrast" | "factanal") {
+                // Retain the caller's expressions before the primitive forces
+                // its arguments. Contrast selectors are evaluated in data.
+                let src=if key=="se.contrast" {
+                    "function(object, contrast.obj, ..., data=NULL) { if (!is.null(data)) contrast.obj <- eval(substitute(contrast.obj),data,parent.frame()); .Primitive('se.contrast')(object,contrast.obj,...,data=data) }"
+                } else {
+                    "function(...) { fit <- .Primitive('factanal')(...); fit$$call <- match.call(); fit }"
+                }
+                let method=eval_text(mut s,ns.scope,src)?
+                store_local(mut s,ns.scope,key,move method)?
+                if !ns.symbols.contains(key) { ns.symbols.push(key.clone()) }
+                continue
+            }
+            if ns.name == "stats" && key == "setNames" {
+                let sn_src = "function(object = nm, nm) { names(object) <- nm; object }"
+                let snfun = eval_text(mut s, ns.scope, sn_src)?
+                store_local(mut s, ns.scope, "setNames", move snfun)?
+                if !ns.symbols.contains("setNames") { ns.symbols.push("setNames") }
+                continue
+            }
+            if ns.name == "stats" && key == "pbinom" {
+                let pb_src = "function(q, size, prob, lower.tail = TRUE, log.p = FALSE) .Call(C_pbinom, q, size, prob, lower.tail, log.p)"
+                let pbfun = eval_text(mut s, ns.scope, pb_src)?
+                store_local(mut s, ns.scope, "pbinom", move pbfun)?
+                if !ns.symbols.contains("pbinom") { ns.symbols.push("pbinom") }
+                continue
+            }
+            let x = lookup_symbol(mut s,2,key,false)?
+            if ns.name != "base" && ns.name != "compiler" && x.kind == .Builtin &&
+                !(key is "?" | "help" | "debugcall" | "undebugcall" | "ls.str" | "lsf.str" | "getAnywhere" | "lm" | "glm" | "nls" | "xtabs" | "model.frame" | "model.matrix" |
+                  "gaussian" | "quasi" | "binomial" | "quasibinomial" | "poisson" | "quasipoisson" | "Gamma" | "demo" |
+                  "aggregate" | "subset" | "transform" | "within" | "with" | "library" |
+                  "require" | "requireNamespace" | "rm" | "save" | "substitute" | "quote" |
+                  "expression" | "bquote" | "eval" | "evalq" | "local" | "on.exit" |
+                  "missing" | "switch" | "try" | "tryCatch" | "withCallingHandlers" |
+                  "suppressWarnings" | "suppressMessages" | "capture.output" | "curve" |
+                  "plot" | "barplot" | "boxplot" | "bxp" | "pairs" | "coplot" | "persp" |
+                  "contour" | "image" | "matplot" | "mosaicplot" | "spineplot" |
+                  "cdplot" | "sunflowerplot" | "stars" | "symbols" | "stripchart" |
+                  "dotchart" | "fourfoldplot" | "assocplot" | "smoothScatter" |
+                  "interaction.plot" | "model.extract" | "loess" | "predict" | "numericDeriv" |
+                  "dmultinom" | "relevel" | "constrOptim" | "aov" | "manova" |
+                  "update" | "update.default" | "step" | "drop1" | "drop1.default" | "add1" | "add1.default" |
+                  "get_all_vars" | "expand.model.frame" | "model.frame.default" |
+                  "model.matrix.default" | "model.matrix.lm" | "formula" | "as.formula" |
+                  "asOneSidedFormula" | "terms" | "terms.formula" | "update.formula" |
+                  "reformulate" | "DF2formula" | "ppr" | "supsmu" |
+                  "formalArgs" | "setGeneric" | "removeGeneric" | "getGeneric" | "isGeneric" |
+                  "setMethod" | "removeMethod" | "getMethod" | "hasMethod" | "selectMethod" | "getMethodsForDispatch" |
+                  "setClass" | "removeClass" | "sealClass" | "setOldClass" | "setIs" |
+                  "setAs" | "setValidity" | "setClassUnion" | "setGroupGeneric" | "setReplaceMethod") {
+                let params = Value { kind: .List, pairlist: true, names: ["..."], items: [Value { kind: .Missing }] }
+                let body = as_call([x, symbol("...")], [])?
+                let wrapped = build_function(mut s, ns.scope, params, body)?
+                store_local(mut s, ns.scope, key, move wrapped)?
+            } else {
+                store_local(mut s,ns.scope,key,move x)?
+            }
+            if !ns.symbols.contains(key) { ns.symbols.push(key.clone()) }
+        }
+        if ns.name == "methods" {
+            let resolve = eval_text(mut s,ns.scope,"function(classes, where, package) { if (package %in% names(classes)) classes[[package]] else classes[[1L]] }")?
+            store_local(mut s,ns.scope,".resolveClassList",move resolve)?
+            let lookup = eval_text(mut s,ns.scope,"function(Class, where, package, inherits=TRUE) base::do.call('getClassDef', list(Class), envir=baseenv())")?
+            store_local(mut s,ns.scope,"getClassDef",move lookup)?
+        }
+        if ns.name == "grDevices" {
+            let grd_defs = [
+                ("as.graphicsAnnot", "function(x) if (is.language(x) || !is.object(x)) x else as.character(x)"),
+                ("dev.interactive", "function(orNone = FALSE) { if (!interactive()) return(FALSE); iDevs <- getOption(\"device\"); length(dev.list()) > 0L || (orNone && is.character(iDevs)) }"),
+                ("extendrange", "function(x, r = range(x, na.rm = TRUE), f = 0.05) { if (!missing(r) && length(r) != 2L) stop(\"'r' must be a 'range', hence of length 2\"); if (length(f) == 1L) f <- c(f, f); r + c(-f[1L], f[2L]) * diff(r) }"),
+                ("n2mfrow", "function(nr.plots, asp = 1) { if (nr.plots <= 3L) c(nr.plots, 1L) else if (nr.plots <= 6L) c((nr.plots + 1L) %/% 2L, 2L) else if (nr.plots <= 12L) c((nr.plots + 2L) %/% 3L, 3L) else c(nrow <- ceiling(sqrt(nr.plots)), ceiling(nr.plots / nrow)) }"),
+                ("colorRamp", "function(colors, bias = 1, space = c(\"rgb\", \"Lab\"), interpolate = c(\"linear\", \"spline\"), alpha = FALSE) { if (bias <= 0) stop(\"'bias' must be positive\"); if (!missing(space) && alpha) stop(\"'alpha' must be false if 'space' is specified\"); space <- match.arg(space); interpolate <- match.arg(interpolate); if (space == 'Lab' && interpolate == 'linear') { force(colors); force(bias); return(function(x) .Primitive('.labRamp')(colors, bias, x)) }; colors <- t(col2rgb(colors, alpha = alpha) / 255); interp_fn <- switch(interpolate, linear = approxfun, spline = splinefun); if ((nc <- nrow(colors)) == 1L) { colors <- colors[c(1L, 1L), , drop = FALSE]; nc <- 2L }; x <- seq.int(0, 1, length.out = nc)^bias; pal <- list(interp_fn(x, colors[, 1L]), interp_fn(x, colors[, 2L]), interp_fn(x, colors[, 3L])); if (alpha) pal[[4L]] <- interp_fn(x, colors[, 4L]); roundcolor <- function(rgb) pmax(pmin(rgb, 1), 0); function(x) { cols <- if (alpha) cbind(pal[[1L]](x), pal[[2L]](x), pal[[3L]](x), pal[[4L]](x)) else cbind(pal[[1L]](x), pal[[2L]](x), pal[[3L]](x)); roundcolor(cols) * 255 } }"),
+                ("colorRampPalette", "function(colors, ...) { ramp <- colorRamp(colors, ...); function(n) { x <- ramp(seq.int(0, 1, length.out = n)); if (ncol(x) == 4L) rgb(x[, 1L], x[, 2L], x[, 3L], x[, 4L], maxColorValue = 255) else rgb(x[, 1L], x[, 2L], x[, 3L], maxColorValue = 255) } }"),
+            ]
+            for (sym, src) in grd_defs {
+                if !s.frames[ns.scope].locals.contains(sym) {
+                    let fval = eval_text(mut s, ns.scope, src)?
+                    store_local(mut s, ns.scope, sym, move fval)?
+                }
+                if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+            }
+        }
+        if ns.name == "splines" {
+            let spl_defs = [
+                ("splineKnots", "function(object) object$$knots"),
+                ("splineOrder", "function(object) { if (!is.null(object$$order)) as.integer(object$$order) else ncol(object$$coefficients) }"),
+                ("periodicSpline", "function(obj1, obj2, knots, period = 2 * pi, ord = 4L) UseMethod(\"periodicSpline\")"),
+                ("periodicSpline.default", "function(obj1, obj2, knots, period = 2 * pi, ord = 4L) { x <- as.numeric(obj1); y <- as.numeric(obj2); lenx <- length(x); if (lenx != length(y)) stop(\"lengths of 'x' and 'y' must match\"); ind <- order(x); x <- x[ind]; if (length(unique(x)) != lenx) stop(\"values of 'x' must be distinct\"); ord <- as.integer(ord); degree <- ord - 1L; if (!missing(knots)) period <- knots[length(knots) - degree] - knots[1L] else knots <- c(x[(lenx - (ord - 2L)):lenx] - period, x, x[1L:ord] + period); y <- y[ind]; coeff.mat <- splineDesign(knots, x, ord); i1 <- seq_len(degree); sys.mat <- coeff.mat[, 1L:lenx, drop = FALSE]; sys.mat[, i1] <- sys.mat[, i1, drop = FALSE] + coeff.mat[, lenx + i1, drop = FALSE]; coeff <- qr.coef(qr(sys.mat), y); coeff <- c(coeff, coeff[i1]); structure(list(knots = knots, coefficients = coeff, order = ord, period = period), class = c(\"pbSpline\", \"bSpline\", \"spline\")) }"),
+                ("polySpline", "function(object, ...) UseMethod(\"polySpline\")"),
+                ("polySpline.default", "function(object, ...) polySpline.bSpline(object, ...)"),
+                ("polySpline.bSpline", "function(object, ...) { knots <- object$$knots; ord <- splineOrder(object); bcoef <- object$$coefficients; nk <- length(knots); xk <- knots[ord:(nk - ord + 1L)]; nseg <- length(xk); coeff <- matrix(0, nseg, ord); for (d in 0L:(ord - 1L)) { des <- splineDesign(knots, xk, ord, derivs = rep_len(d, nseg), outer.ok = TRUE); coeff[, d + 1L] <- as.vector(des %*% bcoef) / factorial(d) }; cls <- if (inherits(object, \"nbSpline\")) c(\"npolySpline\", \"polySpline\", \"spline\") else c(\"polySpline\", \"spline\"); structure(list(knots = xk, coefficients = coeff), formula = attr(object, \"formula\"), class = cls) }"),
+                ("polySpline.nbSpline", "function(object, ...) polySpline.bSpline(object, ...)"),
+                ("interpSpline", "function(obj1, obj2, bSpline = FALSE, period = NULL, ord = 4L, na.action = na.fail, sparse = FALSE) UseMethod(\"interpSpline\")"),
+                ("interpSpline.default", "function(obj1, obj2, bSpline = FALSE, period = NULL, ord = 4L, na.action = na.fail, sparse = FALSE) { if (!is.null(period)) return(periodicSpline(obj1, obj2, period = period, ord = ord)); x <- as.numeric(obj1); y <- as.numeric(obj2); if (length(x) != length(y)) stop(\"lengths of 'x' and 'y' must match\"); frm <- na.action(data.frame(x = x, y = y)); frm <- frm[order(frm$$x), , drop = FALSE]; x <- frm$$x; ndat <- length(x); ord <- as.integer(ord); degree <- ord - 1L; if (ndat < ord) stop(\"must have at least 'ord' points\"); iDeg <- seq_len(degree); knots <- c(x[iDeg] + x[1L] - x[ord], x, x[ndat + iDeg - degree] + x[ndat] - x[ndat - degree]); nu <- ord %/% 2L; derivs <- c(nu, integer(ndat), nu); xaug <- c(x[1L], x, x[ndat]); des <- splineDesign(knots, xaug, ord, derivs); coeff <- solve(des, c(0, frm$$y, 0)); value <- structure(list(knots = knots, coefficients = coeff, order = ord), class = c(\"nbSpline\", \"bSpline\", \"spline\")); if (bSpline) return(value); value <- polySpline(value); pc <- value$$coefficients; pc[, 1L] <- frm$$y; pc[1L, degree] <- pc[nrow(pc), degree] <- 0; value$$coefficients <- pc; value }"),
+                ("interpSpline.formula", "function(obj1, obj2, bSpline = FALSE, period = NULL, ord = 4L, na.action = na.fail, sparse = FALSE) { form <- as.formula(obj1); if (length(form) != 3L) stop(\"'formula' must be of the form \\\"y ~ x\\\"\"); env <- if (missing(obj2)) parent.frame() else as.data.frame(obj2); value <- interpSpline(as.numeric(eval(form[[3L]], env)), as.numeric(eval(form[[2L]], env)), bSpline = bSpline, period = period, ord = ord, na.action = na.action, sparse = sparse); attr(value, \"formula\") <- form; value }"),
+                ("predict.polySpline", "function(object, x, nseg = 50, deriv = 0L, ...) { knots <- object$$knots; coeff <- object$$coefficients; nk <- length(knots); ord <- ncol(coeff); if (missing(x)) x <- seq(knots[1L], knots[nk], length.out = nseg + 1L); x <- as.numeric(x); deriv <- as.integer(deriv); if (deriv < 0L || deriv >= ord) stop(\"'deriv' must be between 0 and order - 1\"); is_nat <- inherits(object, \"npolySpline\"); y <- numeric(length(x)); for (k in seq_along(x)) { t <- x[k]; if (is.na(t)) { y[k] <- NA_real_; next }; if (is_nat && (t < knots[1L] || t > knots[nk])) { j <- if (t < knots[1L]) 1L else nk; dx <- t - knots[j]; y[k] <- if (deriv == 0L) coeff[j, 1L] + coeff[j, 2L] * dx else if (deriv == 1L) coeff[j, 2L] else 0 } else { idx <- if (t <= knots[1L]) 1L else if (t >= knots[nk]) nk else max(which(knots <= t)); dx <- t - knots[idx]; val <- 0; for (p in ord:(deriv + 1L)) { val <- val * dx + coeff[idx, p] * (factorial(p - 1L) / factorial(p - 1L - deriv)) }; y[k] <- val } }; structure(list(x = x, y = y), class = \"xyVector\") }"),
+                ("predict.npolySpline", "function(object, x, nseg = 50, deriv = 0L, ...) predict.polySpline(object, x = x, nseg = nseg, deriv = deriv, ...)"),
+                ("predict.bSpline", "function(object, x, nseg = 50, deriv = 0L, ...) { knots <- object$$knots; ord <- splineOrder(object); bcoef <- object$$coefficients; nk <- length(knots); lo <- knots[ord]; hi <- knots[nk - ord + 1L]; if (missing(x)) x <- seq(lo, hi, length.out = nseg + 1L); x <- as.numeric(x); deriv <- as.integer(deriv); if (deriv < 0L || deriv >= ord) stop(\"'deriv' must be between 0 and order - 1\"); is_nat <- inherits(object, \"nbSpline\"); y <- numeric(length(x)); for (k in seq_along(x)) { t <- x[k]; if (is.na(t)) { y[k] <- NA_real_; next }; if (is_nat && (t < lo || t > hi)) { edge <- if (t < lo) lo else hi; dx <- t - edge; if (deriv == 0L) { y0 <- as.vector(splineDesign(knots, edge, ord, 0L, outer.ok = TRUE) %*% bcoef); y1 <- as.vector(splineDesign(knots, edge, ord, 1L, outer.ok = TRUE) %*% bcoef); y[k] <- y0 + y1 * dx } else if (deriv == 1L) { y[k] <- as.vector(splineDesign(knots, edge, ord, 1L, outer.ok = TRUE) %*% bcoef) } else { y[k] <- 0 } } else { y[k] <- as.vector(splineDesign(knots, t, ord, deriv, outer.ok = TRUE) %*% bcoef) } }; structure(list(x = x, y = y), class = \"xyVector\") }"),
+                ("predict.nbSpline", "function(object, x, nseg = 50, deriv = 0L, ...) predict.bSpline(object, x = x, nseg = nseg, deriv = deriv, ...)"),
+                ("backSpline", "function(object) UseMethod(\"backSpline\")"),
+                ("backSpline.nbSpline", "function(object) backSpline(polySpline(object))"),
+                ("backSpline.npolySpline", "function(object) { knots <- splineKnots(object); nk <- length(knots); nkm1 <- nk - 1L; kdiff <- diff(knots); if (any(kdiff <= 0)) stop(\"knot positions must be strictly increasing\"); coeff <- coef(object); if (is.null(coeff)) coeff <- object$$coefficients; if (ncol(coeff) != 4L) stop(\"currently implemented only for cubic splines\"); bknots <- coeff[, 1L]; adiff0 <- diff(bknots); if (all(adiff0 < 0)) { ikn <- nk:1L; bknots <- bknots[ikn]; knots <- knots[ikn]; slopes <- 1 / coeff[ikn, 2L]; kdiff <- diff(knots) } else if (all(adiff0 > 0)) { slopes <- 1 / coeff[, 2L] } else { stop(\"spline must be monotone\") }; adiff <- diff(bknots); bcoeff <- matrix(0, nk, 4L); bcoeff[, 1L] <- knots; bcoeff[, 2L] <- slopes; for (i in seq_len(nkm1)) { ai <- matrix(c(adiff[i]^2, 2 * adiff[i], adiff[i]^3, 3 * adiff[i]^2), 2L, 2L); bi <- c(kdiff[i] - adiff[i] * bcoeff[i, 2L], bcoeff[i + 1L, 2L] - bcoeff[i, 2L]); bcoeff[i, 3L:4L] <- solve(ai, bi) }; bcoeff[nk, 2L:4L] <- NA_real_; if (nk > 2L) { bcoeff[1L, 4L] <- bcoeff[nkm1, 4L] <- 0; bcoeff[1L, 2L:3L] <- solve(matrix(c(adiff[1L], 1, adiff[1L]^2, 2 * adiff[1L]), 2L, 2L), c(kdiff[1L], slopes[2L])); bcoeff[nkm1, 3L] <- (kdiff[nkm1] - adiff[nkm1] * bcoeff[nkm1, 2L]) / adiff[nkm1]^2 }; if ((kdiff[1L] > 0 && bcoeff[1L, 3L] > 0) || (kdiff[1L] < 0 && bcoeff[1L, 3L] < 0)) { bcoeff[1L, 3L] <- 0; bcoeff[1L, 2L] <- kdiff[1L] / adiff[1L] }; if ((kdiff[nkm1] > 0 && bcoeff[nkm1, 3L] < 0) || (kdiff[nkm1] < 0 && bcoeff[nkm1, 3L] > 0)) { bcoeff[nkm1, 3L] <- 0; bcoeff[nkm1, 2L] <- kdiff[nkm1] / adiff[nkm1] }; value <- structure(list(knots = bknots, coefficients = bcoeff), class = c(\"polySpline\", \"spline\")); fm <- attr(object, \"formula\"); if (!is.null(fm) && length(fm) == 3L) attr(value, \"formula\") <- as.formula(call(\"~\", fm[[3L]], fm[[2L]])); value }"),
+                ("backSpline.polySpline", "function(object) backSpline.npolySpline(object)"),
+            ]
+            for (sym, src) in spl_defs {
+                if !s.frames[ns.scope].locals.contains(sym) {
+                    let fval = eval_text(mut s, ns.scope, src)?
+                    if sym.contains(".") { ns.methods.insert(sym.clone(), fval.clone()) }
+                    store_local(mut s, ns.scope, sym, move fval)?
+                }
+                if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+            }
+        }
+        if ns.name == "graphics" {
+            let gfx_defs = [
+                ("stem", "function(x, scale = 1, width = 80, atom = 1e-08) invisible(NULL)"),
+                ("plot.xy", "function(xy, type, pch = par(\"pch\"), lty = par(\"lty\"), col = par(\"col\"), bg = NA, cex = 1, lwd = par(\"lwd\"), ...) invisible(NULL)"),
+                ("clip", "function(x1, x2, y1, y2) invisible(NULL)"),
+                ("lines.default", "function(x, y = NULL, type = \"l\", ...) lines(x, y, type = type, ...)"),
+                ("points.default", "function(x, y = NULL, type = \"p\", ...) points(x, y, type = type, ...)"),
+                ("text.default", "function(x, y = NULL, labels = seq_along(x$$x), ...) text(x, y, labels = labels, ...)"),
+                ("Axis", "function(x = NULL, at = NULL, ..., side, labels = NULL) axis(side = side, at = at, labels = labels, ...)"),
+                ("axis.Date", "function(side, x, at, format, labels = TRUE, ...) { usr <- par(\"usr\"); rng <- if (side %in% c(1, 3)) usr[1L:2L] else usr[3L:4L]; at_num <- if (!missing(at) && !is.null(at)) { if (is.character(at) || inherits(at, \"POSIXt\")) as.numeric(as.Date(at)) else as.numeric(at) } else if (!missing(x) && !is.null(x)) pretty(as.numeric(as.Date(x))) else pretty(rng); axis(side = side, at = at_num, labels = labels, ...) }"),
+                ("axis.POSIXct", "function(side, x, at, format, labels = TRUE, ...) { usr <- par(\"usr\"); rng <- if (side %in% c(1, 3)) usr[1L:2L] else usr[3L:4L]; at_num <- if (!missing(at) && !is.null(at)) { if (is.character(at) || inherits(at, \"Date\")) as.numeric(as.POSIXct(at)) else as.numeric(at) } else if (!missing(x) && !is.null(x)) pretty(as.numeric(as.POSIXct(x))) else pretty(rng); axis(side = side, at = at_num, labels = labels, ...) }"),
+                ("boxplot.matrix", "function(x, use.cols = TRUE, ...) boxplot(if (use.cols) split(c(x), col(x)) else split(c(x), row(x)), ...)"),
+                ("bxp", "function(z, ...) { plot.new(); invisible(z) }"),
+                ("lcm", "function(x) paste(x, \"cm\")"),
+                ("xinch", "function(x = 1, warn.log = TRUE) x * diff(par(\"usr\")[1L:2L]) / par(\"pin\")[1L]"),
+                ("yinch", "function(y = 1, warn.log = TRUE) y * diff(par(\"usr\")[3L:4L]) / par(\"pin\")[2L]"),
+                ("xyinch", "function(xy = 1, warn.log = TRUE) { xy <- rep_len(xy, 2L); c(xinch(xy[1L], warn.log), yinch(xy[2L], warn.log)) }"),
+                ("co.intervals", "function(x, number = 6, overlap = 0.5) { x <- sort(x[!is.na(x)]); n <- length(x); r <- n / (number * (1 - overlap) + overlap); ii <- 0:(number - 1); x1 <- x[round(1 + ii * r * (1 - overlap))]; xr <- x[round(r + ii * r * (1 - overlap))]; keep <- c(TRUE, diff(x1) > 0 | diff(xr) > 0); j.gt.0 <- xr[keep] > x1[keep]; cbind(x1[keep] - 0.5 * (!j.gt.0), xr[keep] + 0.5 * (!j.gt.0)) }"),
+                ("panel.smooth", "function(x, y, col = par(\"col\"), bg = NA, pch = par(\"pch\"), cex = 1, col.smooth = 2, span = 2/3, iter = 3, ...) { points(x, y, pch = pch, col = col, bg = bg, cex = cex); ok <- is.finite(x) & is.finite(y); if (any(ok)) lines(stats::lowess(x[ok], y[ok], f = span, iter = iter), col = col.smooth, ...) }"),
+                ("plot.function", "function(x, y = 0, to = 1, from = y, xlim = NULL, ylab = NULL, ...) { if (missing(y) && missing(from) && !is.null(xlim)) { from <- xlim[1L]; to <- xlim[2L] }; curve(expr = x, from = from, to = to, xlim = xlim, ylab = ylab, ...) }"),
+                ("strwidth", "function(s, units = \"user\", cex = NULL, ...) nchar(as.character(s), type = \"width\") * 0.01"),
+                ("strheight", "function(s, units = \"user\", cex = NULL, ...) rep_len(0.02, length(s))"),
+                ("image", "function(x, ...) UseMethod(\"image\")"),
+                ("image.default", "function(x, y, z, ...) { plot.new(); invisible(NULL) }"),
+                ("contour", "function(x, ...) UseMethod(\"contour\")"),
+                ("contour.default", "function(x, y, z, ...) { if (missing(z)) .drawContours(x, ...) else .drawContours(x,y,z,...) }"),
+                ("filled.contour", "function(x, y, z, ...) { plot.new(); invisible(NULL) }"),
+                (".filled.contour", "function(x, y, z, levels, col) invisible(NULL)"),
+                ("persp", "function(x, ...) { plot.new(); invisible(diag(4)) }"),
+                ("pairs", "function(x, ...) UseMethod(\"pairs\")"),
+                ("pairs.default", "function(x, ...) .Primitive('.scatterPairs')(x, ...)"),
+                ("polypath", "function(x, y = NULL, ...) { polygon(x, y, ...); invisible(NULL) }"),
+                ("xspline", "function(x, y = NULL, ...) { lines(x, y, ...); invisible(NULL) }"),
+                ("stripchart", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("dotchart", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("stars", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("sunflowerplot", "function(x, y = NULL, ...) { plot(x, y, ...); invisible(NULL) }"),
+                ("mosaicplot", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("spineplot", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("cdplot", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("assocplot", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("fourfoldplot", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("coplot", "function(formula, data, ...) { plot.new(); invisible(NULL) }"),
+                ("plot.design", "function(x, y = NULL, ...) { plot.new(); invisible(NULL) }"),
+                ("layout.show", "function(n = 1) invisible(NULL)"),
+                ("split.screen", "function(figs, screen, erase = TRUE) seq_len(if (is.matrix(figs)) nrow(figs) else prod(figs))"),
+                ("screen", "function(n = cur.screen, new = TRUE) invisible(1L)"),
+                ("erase.screen", "function(n = cur.screen) invisible(NULL)"),
+                ("close.screen", "function(n, all.screens = FALSE) invisible(FALSE)"),
+                ("locator", "function(n = 512, type = \"n\", ...) NULL"),
+                ("identify", "function(x, ...) integer()"),
+            ]
+            for (sym, src) in gfx_defs {
+                if !s.frames[ns.scope].locals.contains(sym) {
+                    let fval = eval_text(mut s, ns.scope, src)?
+                    if sym is "contour.default" | "pairs.default" | "plot.design" | "plot.function" {
+                        ns.methods.insert(sym.clone(), fval.clone())
+                    }
+                    store_local(mut s, ns.scope, sym, move fval)?
+                }
+                if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+            }
+        }
+        if ns.name == "stats" {
+            let stats_defs = [
+                ("contrasts", "function(x, contrasts=TRUE, sparse=FALSE) .Primitive('contrasts')(x,contrasts,sparse,.caller=parent.frame())"),
+                ("contrasts<-", "function(x, how.many, value) { if (is.logical(x)) x <- factor(x, levels = c(FALSE, TRUE)); attr(x, \"contrasts\") <- value; x }"),
+                (".checkMFClasses", "function(cl, m, ordNotOK = FALSE) { new <- vapply(m, .MFclass, \"\"); if (length(new) == 0L) return(invisible(NULL)); old <- cl[names(new)]; for (i in seq_along(new)) { if (!is.na(old[i]) && old[i] != new[i] && !(old[i] == \"numeric\" && new[i] == \"logical\") && !(old[i] == \"factor\" && new[i] == \"character\")) stop(sprintf(\"variable '%s' was fitted with type \\\"%s\\\" but type \\\"%s\\\" was supplied\", names(new)[i], old[i], new[i]), domain = NA) }; invisible(NULL) }"),
+                (".preformat.ts", "function(x, calendar = getOption(\"ts.S.compat\", FALSE), ...) { fr <- frequency(x); st <- start(x); if (is.matrix(x)) return(x); if (fr > 1 && calendar) { n <- length(x); start_p <- st[2L]; nr <- ceiling((n + start_p - 1) / fr); mat <- matrix(NA, nrow = nr, ncol = fr); mat[seq_len(n) + start_p - 1L] <- x; mat } else as.vector(x) }"),
+                ("arima0.diag", "function(...) invisible(NULL)"),
+                ("dummy.coef.lm", "function(object, use.na = FALSE, ...) dummy.coef(object, use.na = use.na, ...)"),
+                ("plot.ecdf", "function(x, ..., ylab = \"Fn(x)\", verticals = FALSE, col.01line = \"gray70\", pch = 19) plot.stepfun(x, ..., ylab = ylab, verticals = verticals, pch = pch)"),
+                ("reshape", "function(data, varying = NULL, v.names = NULL, timevar = \"time\", idvar = \"id\", ids = 1L:NROW(data), times = seq_along(varying[[1L]]), drop = NULL, direction, new.row.names = NULL, sep = \".\", split = if (sep == \"\") list(regexp = \"[A-Za-z][0-9]\", include = TRUE) else list(regexp = sep, include = FALSE, fixed = TRUE)) { if (!is.data.frame(data)) data <- as.data.frame(data); if (missing(direction)) stop(\"'direction' must be specified\"); if (direction == \"long\") { if (is.null(varying)) stop(\"no 'varying' specified\"); if (!is.list(varying)) varying <- list(varying); if (is.null(v.names)) v.names <- paste0(\"v\", seq_along(varying)); nt <- length(varying[[1L]]); nr <- nrow(data); out <- data[rep(seq_len(nr), nt), setdiff(names(data), unlist(varying)), drop = FALSE]; out[[timevar]] <- rep(times, each = nr); for (k in seq_along(varying)) out[[v.names[k]]] <- unlist(data[varying[[k]]], use.names = FALSE); if (!(idvar %in% names(out))) out[[idvar]] <- rep(ids, nt); rownames(out) <- if (is.null(new.row.names)) seq_len(nrow(out)) else new.row.names; out } else if (direction == \"wide\") { u_ids <- unique(data[[idvar]]); u_times <- unique(data[[timevar]]); vcols <- if (is.null(v.names)) setdiff(names(data), c(idvar, timevar)) else v.names; out <- data.frame(id = u_ids, stringsAsFactors = FALSE); names(out) <- idvar; for (t in u_times) { sub <- data[data[[timevar]] == t, , drop = FALSE]; idx <- match(u_ids, sub[[idvar]]); for (vc in vcols) out[[paste(vc, t, sep = sep)]] <- sub[[vc]][idx] }; out } else stop(\"invalid 'direction'\") }"),
+                ("free1way", "function(y=NULL, ...) .Primitive('free1way')(y, ...)"),
+                ("power.free1way.test", "function(...) .Primitive('power.free1way.test')(...)"),
+            ]
+            for (sym, src) in stats_defs {
+                if !s.frames[ns.scope].locals.contains(sym) {
+                    let fval = eval_text(mut s, ns.scope, src)?
+                    store_local(mut s, ns.scope, sym, move fval)?
+                }
+                if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+            }
+            // These S3 implementations live in the namespace, not its export table.
+            let private_methods = [
+                ("wilcox.test.default", "function(x, y = NULL, alternative = c(\"two.sided\", \"less\", \"greater\"), mu = 0, paired = FALSE, exact = NULL, correct = TRUE, conf.int = FALSE, conf.level = 0.95, tol.root = 1e-4, digits.rank = Inf, ...) wilcox.test(x = x, y = y, alternative = alternative, mu = mu, paired = paired, exact = exact, correct = correct, conf.int = conf.int, conf.level = conf.level, tol.root = tol.root, digits.rank = digits.rank, ...)"),
+                ("t.test.default", "function(x, y = NULL, alternative = c(\"two.sided\", \"less\", \"greater\"), mu = 0, paired = FALSE, var.equal = FALSE, conf.level = 0.95, ...) t.test(x = x, y = y, alternative = alternative, mu = mu, paired = paired, var.equal = var.equal, conf.level = conf.level, ...)"),
+                ("cor.test.default", "function(x, y, alternative = c(\"two.sided\", \"less\", \"greater\"), method = c(\"pearson\", \"kendall\", \"spearman\"), exact = NULL, conf.level = 0.95, continuity = FALSE, ...) cor.test(x = x, y = y, alternative = alternative, method = method, exact = exact, conf.level = conf.level, continuity = continuity, ...)"),
+                ("ks.test.default", "function(x, y, ..., alternative = c(\"two.sided\", \"less\", \"greater\"), exact = NULL, simulate.p.value = FALSE, B = 2000) ks.test(x = x, y = y, ..., alternative = alternative, exact = exact, simulate.p.value = simulate.p.value, B = B)"),
+            ]
+            for (sym, src) in private_methods {
+                let method = eval_text(mut s,ns.scope,src)?
+                store_local(mut s,ns.scope,sym,move method)?
+            }
+            let ops_ts_src = "function(e1, e2) { if (missing(e2)) NextMethod(.Generic) else if (any(!nzchar(.Method))) NextMethod(.Generic) else { nc1 <- NCOL(e1); nc2 <- NCOL(e2); e12 <- ts.intersect(e1, e2); if (is.null(e12)) { e1 <- if (is.matrix(e1)) e1[0L, , drop = FALSE] else e1[0L]; e2 <- if (is.matrix(e2)) e2[0L, , drop = FALSE] else e2[0L] } else { e1 <- if (is.matrix(e1)) e12[, 1L:nc1, drop = FALSE] else e12[, 1L]; e2 <- if (is.matrix(e2)) e12[, nc1 + (1L:nc2), drop = FALSE] else e12[, nc1 + 1L] }; NextMethod(.Generic) } }"
+            let ops_ts = eval_text(mut s, ns.scope, ops_ts_src)?
+            store_local(mut s, ns.scope, "Ops.ts", ops_ts.clone())?
+            let base_table_id: u64 = if s.frames[2].locals.contains(".__S3MethodsTable__.") {
+                let tbl = lookup_symbol(mut s, 2, ".__S3MethodsTable__.", false)?
+                if tbl.kind == .Environment { tbl.id } else { 0 }
+            } else { 0 }
+            if base_table_id == 0 {
+                let tid = package_frame(mut s, "", 1)
+                let tref = heap_reference(mut s.heap, .Environment, tid)
+                s.frames[2].locals.insert(".__S3MethodsTable__.", .Stored(tref))
+                base_table_id = tid
+            }
+            store_local(mut s, base_table_id, "Ops.ts", move ops_ts)?
+            ns.import_order.push("base")
+            ns.imported.insert("base", logical(true))
+            let ipaths = s.lib_paths.clone()
+            let gfx_only: Vec<str> = [
+                "polypath","sunflowerplot","plot.new","layout.show","matplot","boxplot","panel.smooth","box",
+                "lcm","locator","plot.design","barplot.default","axis.POSIXct","curve","matpoints","plot.default",
+                "pairs.default","coplot","par","co.intervals","hist.default","xyinch","mtext","frame","screen",
+                "image.default","boxplot.default","stem","polygon","stars","lines","symbols","pairs","points",
+                "grconvertX","assocplot","spineplot","grconvertY","title","barplot","persp","legend","identify",
+                "image","filled.contour","lines.default","hist","stripchart","contour","plot.function","mosaicplot",
+                "fourfoldplot","split.screen","smoothScatter","matlines","axTicks","arrows","text.default",
+                "points.default","xinch","dotchart","strheight","rect","grid",".filled.contour","close.screen",
+                "axis","layout","contour.default","cdplot","pie","xspline","text","strwidth","axis.Date",
+                "boxplot.matrix","bxp","abline","plot.xy","rasterImage","segments","yinch","plot","plot.window",
+                "clip","erase.screen","rug","Axis",
+            ]
+            package_import(mut s, mut ns, PackageImport { provider: "graphics", only: gfx_only }, ipaths)?
+            let grd_only: Vec<str> = [
+                "as.graphicsAnnot","dev.cur","dev.flush","dev.hold","dev.interactive","dev.new","dev.set",
+                "devAskNewPage","extendrange","n2mfrow","palette","xy.coords",
+            ]
+            package_import(mut s, mut ns, PackageImport { provider: "grDevices", only: grd_only }, ipaths)?
+            let utils_only: Vec<str> = ["count.fields","flush.console","modifyList","str","head","tail",".checkHT"]
+            package_import(mut s, mut ns, PackageImport { provider: "utils", only: utils_only }, ipaths)?
+        }
+        if ns.name == "stats" {
+            let stats_defs = [
+                ("loess.control", "function(surface = c('interpolate', 'direct'), statistics = c('approximate','exact','none'), trace.hat = c('exact','approximate'), cell = 0.2, iterations = 4L, iterTrace = FALSE, ...) .Primitive('loess.control')(surface = surface[1L], statistics = statistics[1L], trace.hat = trace.hat[1L], cell = cell, iterations = iterations, iterTrace = iterTrace, ...)"),
+                ("runmed", "function(x, k, endrule=c('median','keep','constant'), algorithm=NULL, na.action=c('+Big_alternate','-Big_alternate','na.omit','fail'), print.level=0) .Primitive('runmed')(x, k, endrule=endrule[1L], algorithm=algorithm, na.action=na.action[1L], print.level=print.level)"),
+                ("rbeta", "function(n, shape1, shape2, ncp = 0) if (missing(ncp)) .Primitive(\"rbeta\")(n, shape1, shape2) else .Primitive(\"rbeta\")(n, shape1, shape2, ncp = ncp)"),
+                ("rbinom", "function(n, size, prob) .Primitive(\"rbinom\")(n, size, prob)"),
+                ("rcauchy", "function(n, location = 0, scale = 1) .Primitive(\"rcauchy\")(n, location, scale)"),
+                ("rchisq", "function(n, df, ncp = 0) if (missing(ncp)) .Primitive(\"rchisq\")(n, df) else .Primitive(\"rchisq\")(n, df, ncp = ncp)"),
+                ("rexp", "function(n, rate = 1) .Primitive(\"rexp\")(n, rate)"),
+                ("rf", "function(n, df1, df2, ncp) if (missing(ncp)) .Primitive(\"rf\")(n, df1, df2) else .Primitive(\"rf\")(n, df1, df2, ncp = ncp)"),
+                ("rgamma", "function(n, shape, rate = 1, scale = 1/rate) { if (!missing(rate) && !missing(scale)) stop(\"specify 'rate' or 'scale' but not both\"); if (missing(scale)) .Primitive(\"rgamma\")(n, shape, rate = rate) else .Primitive(\"rgamma\")(n, shape, scale = scale) }"),
+                ("rgeom", "function(n, prob) .Primitive(\"rgeom\")(n, prob)"),
+                ("rhyper", "function(nn, m, n, k) .Primitive(\"rhyper\")(nn, m, n, k)"),
+                ("rlnorm", "function(n, meanlog = 0, sdlog = 1) .Primitive(\"rlnorm\")(n, meanlog, sdlog)"),
+                ("rlogis", "function(n, location = 0, scale = 1) .Primitive(\"rlogis\")(n, location, scale)"),
+                ("rnbinom", "function(n, size, prob, mu) { if (!missing(mu)) { if (!missing(prob)) stop(\"'prob' and 'mu' both specified\"); .Primitive(\"rnbinom\")(n, size, mu = mu) } else .Primitive(\"rnbinom\")(n, size, prob = prob) }"),
+                ("rnorm", "function(n, mean = 0, sd = 1) .Primitive(\"rnorm\")(n, mean, sd)"),
+                ("rpois", "function(n, lambda) .Primitive(\"rpois\")(n, lambda)"),
+                ("rsignrank", "function(nn, n) .Primitive(\"rsignrank\")(nn, n)"),
+                ("rt", "function(n, df, ncp) if (missing(ncp)) .Primitive(\"rt\")(n, df) else .Primitive(\"rt\")(n, df, ncp = ncp)"),
+                ("runif", "function(n, min = 0, max = 1) .Primitive(\"runif\")(n, min, max)"),
+                ("rweibull", "function(n, shape, scale = 1) .Primitive(\"rweibull\")(n, shape, scale)"),
+                ("rwilcox", "function(nn, m, n) .Primitive(\"rwilcox\")(nn, m, n)"),
+            ]
+            for (sym, src) in stats_defs {
+                let fval = eval_text(mut s, ns.scope, src)?
+                store_local(mut s, ns.scope, sym, move fval)?
+                if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+            }
+            let plot_formals = Value { kind: .List,pairlist: true,names: ["x","..."],items: [Value { kind: .Missing },Value { kind: .Missing }] }
+            let plot_body = as_call([Value { kind: .Builtin,strings: ["plot.lm"] },symbol("x"),symbol("...")],[])?
+            let plot_method = build_function(mut s,ns.scope,plot_formals,plot_body)?
+            ns.methods.insert("plot.lm",plot_method.clone())
+            store_local(mut s,ns.scope,"plot.lm",move plot_method)?
+            let stats_methods = [
+                ("merge.dendrogram", "function(x, y, ..., height, adjust = c(\"auto\", \"add.max\", \"none\")) { stopifnot(inherits(x, \"dendrogram\"), inherits(y, \"dendrogram\")); adjust <- match.arg(adjust); if (adjust == \"auto\") adjust <- if (min(unlist(x)) == 1 && min(unlist(y)) == 1) \"add.max\" else \"none\"; shift_leaf <- function(i, add) { if (is.leaf(i)) { a <- attributes(i); v <- as.integer(i) + as.integer(add); attributes(v) <- a; v } else i }; if (adjust == \"add.max\") { add <- max(unlist(x)); y <- dendrapply(y, function(node) shift_leaf(node, add)) }; r <- list(x, y); xtr <- list(...); if (length(xtr)) { if (adjust == \"add.max\") { add <- max(unlist(y)); for (k in seq_along(xtr)) { xtr[[k]] <- dendrapply(xtr[[k]], function(node) shift_leaf(node, add)); add <- max(unlist(xtr[[k]])) } }; r <- c(r, xtr) }; attr(r, \"members\") <- sum(vapply(r, attr, 0L, which = \"members\")); h.max <- max(vapply(r, attr, 0., which = \"height\")); if (missing(height) || is.null(height)) height <- 1.1 * h.max else if (height < h.max) stop(\"'height' must be at least \", h.max); attr(r, \"height\") <- height; class(r) <- \"dendrogram\"; r }"),
+                ("as.hclust.dendrogram", "function(x, ...) .Primitive('as.hclust.dendrogram')(x, match.call())"),
+                ("as.hclust.twins", "function(x, ...) .Primitive('.cluster.as.hclust')(x)"),
+                ("plot.hclust", "function(x, labels = NULL, hang = 0.1, check = TRUE, axes = TRUE, frame.plot = FALSE, ann = TRUE, main = \"Cluster Dendrogram\", sub = NULL, xlab = NULL, ylab = \"Height\", ...) invisible(.Primitive('.plotHierarchy')(x,labels=labels,hang=hang,check=check,axes=axes,frame.plot=frame.plot,ann=ann,main=main,sub=sub,xlab=xlab,ylab=ylab,...))"),
+            ]
+            for (sym, src) in stats_methods {
+                let fval = eval_text(mut s, ns.scope, src)?
+                ns.methods.insert(sym.clone(), fval.clone())
+                store_local(mut s, ns.scope, sym, move fval)?
+            }
+        }
+        if ns.name == "methods" {
+            let show = Value { kind:.Builtin,strings:["show"],classes:["standardGeneric"],s4:true }
+            show.attrs.insert("package",string("methods"))
+            show.attrs.insert("generic",string("show"))
+            show.attrs.insert("signature",string("object"))
+            store_local(mut s,ns.scope,"show",move show)?
+            if !ns.symbols.contains("show") { ns.symbols.push("show") }
+            let s4m = eval_text(mut s, ns.scope, "function(generic.function, class) methods(generic.function, class)")?
+            store_local(mut s, ns.scope, ".S4methods", move s4m)?
+            let hm = eval_text(mut s, ns.scope, "function(f, where = topenv(parent.frame()), package) isGeneric(f, where=where)")?
+            store_local(mut s, ns.scope, "hasMethods", move hm)?
+            for key in ["cbind2","rbind2","initialize","Ops","show"] {
+                if s.methods.generics.contains(key) { continue }
+                let g=install_generic(mut s,ns.scope,key,[],[])?
+                s.methods.generics.insert(key.clone(),move g)
+            }
+            for key in ["addNextMethod","loadMethod"] {
+                if s.methods.generics.contains(key) { continue }
+                let fun=if key=="loadMethod" {
+                    eval_text(mut s,ns.scope,"function(method,fname,envir) { if (is(method,'MethodDefinition')) { assign('.target',method@target,envir=envir); assign('.defined',method@defined,envir=envir); assign('.Generic',if(missing(fname)) method@generic else fname,envir=envir); assign('.Method',method,envir=envir) }; method }")?
+                } else {
+                    eval_text(mut s,ns.scope,"function(method,f,mlist,optional=FALSE,envir) { if(missing(f)) f <- method@generic; def <- method@defined; parent <- vapply(def,function(n) { p <- extends(n); if(length(p)>1) p[2] else 'ANY' },''); nxt <- selectMethod(f,parent,optional=optional); attr(method,'nextMethod') <- nxt; method }")?
+                }
+                let g=install_generic(mut s,ns.scope,key,[string(key),move fun,string("method")],["","def","signature"])?
+                s.methods.generics.insert(key.clone(),move g)
+                ns.symbols.push(key.clone())
+            }
+            if !s.methods.generics.contains("body<-") {
+                let bg = install_generic(mut s, ns.scope, "body<-", [], [])?
+                s.methods.generics.insert("body<-", move bg)
+            }
+            if !s.frames[ns.scope].locals.contains("coerce") {
+                let coerce_fn = eval_text(mut s, ns.scope, "function(from, to, strict = TRUE) standardGeneric(\"coerce\")")?
+                store_local(mut s, ns.scope, "coerce", move coerce_fn)?
+            }
+            if !s.methods.generics.contains("coerce") {
+                let cg = install_generic(mut s, ns.scope, "coerce", [string("coerce"), Value { kind: .Character, strings: ["from", "to"] }], ["", "signature"])?
+                s.methods.generics.insert("coerce", move cg)
+            }
+            for extra_sym in [".S4methods", "hasMethods", "coerce"] {
+                if !ns.symbols.contains(extra_sym) { ns.symbols.push(extra_sym.clone()) }
+            }
+        }
+        if ns.name == "tools" {
+            let absolute=eval_text(mut s,ns.scope,"function(x) { if(!is.character(x) || length(x)!=1L) stop('expected one file path'); path <- path.expand(x); if (!file.exists(path)) stop(sprintf(\"file '%s' does not exist\",x)); normalizePath(path,'/',TRUE) }")?
+            store_local(mut s,ns.scope,"file_path_as_absolute",move absolute)?
+            ns.symbols.push("file_path_as_absolute")
+            let detect=eval_text(mut s,ns.scope,"function(env) as.character(getGenerics(env))")?
+            store_local(mut s,ns.scope,"get_S4_generics_with_methods",move detect)?
+            for key in ["checkAPI","cleanupLatex",".check_package_depends",".install_packages",".Rd_get_section",".Rd_get_metadata",".check_package_parseRd","run_Rcmd","CRAN_baseurl_for_src_area","CRAN_baseurl_for_web_area",".get_CRAN_repository_URL"] {
+                store_local(mut s,ns.scope,key,Value { kind: .Builtin,strings: [key.clone()] })?
+            }
+            store_local(mut s,ns.scope,"langElts",Value { kind: .Character,strings: language_primitives() })?
+            ns.symbols.push("langElts")
+            let _ = eval_text(mut s, ns.scope, ".print.via.format <- function(x, ...) { writeLines(format(x, ...)); invisible(x) }")?
+            let _ = eval_text(mut s, ns.scope, ".deparseTrim <- function(expr, cutoff = 30L) { res <- deparse(expr); if (length(res) > 1L) { if (res[[1L]] == '{') { exprs <- sub('^[ \t]*', '', res[c(-1L, -length(res))]); res <- paste0('{', paste(exprs, collapse = '; '), '}') } else res <- paste(res[[1L]], ' ...') }; if (nchar(res) > cutoff) paste(substr(res, 1L, cutoff), ' ...') else res }")?
+            let _ = eval_text(mut s, ns.scope, "assertCondition <- function(expr, ..., .exprString = .deparseTrim(substitute(expr), cutoff = 30L), verbose = FALSE) { getConds <- function(expr) { conds <- list(); withCallingHandlers(tryCatch(expr, error = function(e) conds <<- c(conds, list(e))), warning = function(w) { conds <<- c(conds, list(w)); tryInvokeRestart('muffleWarning') }, condition = function(cond) conds <<- c(conds, list(cond))); conds }; conds <- c(...); .Wanted <- if (length(conds)) paste(conds, collapse = ' or ') else 'any condition'; res <- getConds(expr); if (length(res)) { if (is.null(conds)) invisible(res) else { ii <- vapply(res, function(cond) any(class(cond) %in% conds), NA); if (any(ii)) invisible(res) else { .got <- unique(unlist(lapply(res, function(obj) class(obj)[[1L]]))); stop(gettextf('Got %s in evaluating %s; wanted %s', paste(.got, collapse = ', '), .exprString, .Wanted), domain = NA) } } } else stop(gettextf('Failed to get %s in evaluating %s', .Wanted, .exprString), domain = NA) }")?
+            let _ = eval_text(mut s, ns.scope, "assertError <- function(expr, classes = 'error', verbose = FALSE) { d.expr <- .deparseTrim(substitute(expr), cutoff = 30L); res <- tryCatch(assertCondition(expr, classes, .exprString = d.expr), error = function(e) stop(gettextf('Failed to get error in evaluating %s', d.expr), call. = FALSE, domain = NA)); invisible(res) }")?
+            let _ = eval_text(mut s, ns.scope, "assertWarning <- function(expr, classes = 'warning', verbose = FALSE) { d.expr <- .deparseTrim(substitute(expr), cutoff = 30L); res <- assertCondition(expr, classes, .exprString = d.expr); if (any(vapply(res, function(cond) 'error' %in% class(cond), NA))) stop(gettextf('Got warning in evaluating %s, but also an error', d.expr), domain = NA); invisible(res) }")?
+            store_local(mut s,ns.scope,"toTitleCase",Value {kind:.Builtin,strings:["toTitleCase"]})?
+            let _ = eval_text(mut s, ns.scope, "showNonASCII <- function(x) { x <- as.character(x); hits <- integer(); for (i in seq_along(x)) { if (is.na(x[i])) next; r <- charToRaw(x[i]); if (any(as.integer(r) > 127L)) { hits <- c(hits, i); cat(i, ': ', x[i], '\\n', sep = '') } }; invisible(hits) }")?
+            let _ = eval_text(mut s, ns.scope, "delimMatch <- function(x, delim = c('{', '}')) .Call(C_delim_match, as.character(x), as.character(delim))")?
+            let rd_generic = eval_text(mut s,ns.scope,"function(obj, ...) UseMethod('toRd')")?
+            let rd_default = eval_text(mut s,ns.scope,"function(obj, ...) paste(deparse(obj),collapse='\\n')")?
+            store_local(mut s,ns.scope,"toRd",move rd_generic)?
+            store_local(mut s,ns.scope,"toRd.default",rd_default.clone())?
+            ns.methods.insert("toRd.default",move rd_default)
+            let bib = Value { kind:.Builtin,strings:["toRd.bibentry"] }
+            store_local(mut s,ns.scope,"toRd.bibentry",bib.clone())?
+            ns.methods.insert("toRd.bibentry",bib)
+            let acrd = eval_text(mut s, ns.scope, "function(x, ...) { if (!is.null(attr(x,'deparsed'))) return(attr(x,'deparsed')); s <- paste0(unlist(x), collapse = ''); if (!nzchar(s)) return(character()); parts <- strsplit(s, '\\n', fixed = TRUE)[[1L]]; if (substr(s, nchar(s), nchar(s)) == '\\n') paste0(parts, '\\n') else { if (length(parts) > 1L) c(paste0(parts[-length(parts)], '\\n'), parts[length(parts)]) else parts } }")?
+            ns.methods.insert("as.character.Rd", acrd.clone())
+            store_local(mut s, ns.scope, "as.character.Rd", move acrd)?
+            for extra_sym in [".print.via.format","assertCondition","assertError","assertWarning","toTitleCase","showNonASCII","delimMatch","toRd","toRd.default","parseLatex","parse_Rd","loadRdMacros","Rd2ex"] {
+                if !ns.symbols.contains(extra_sym) { ns.symbols.push(extra_sym.clone()) }
+            }
+        } else if ns.name == "utils" {
+            store_local(mut s,ns.scope,".example_source",Value { kind:.Builtin,strings:[".example_source"] })?
+            let tools_paths = s.lib_paths.clone()
+            let tools_ns = package_load(mut s, "tools", tools_paths)?
+            let print_via = lookup_symbol(mut s, tools_ns.scope, ".print.via.format", false)?
+            store_local(mut s, ns.scope, "print.bitstring", move print_via)?
+            for key in ["print.ls_str","print.sessionInfo"] {
+                let method=Value { kind:.Builtin,strings:[key.clone()] }
+                ns.methods.insert(key.clone(),method.clone())
+                store_local(mut s,ns.scope,key,move method)?
+            }
+            let utils_defs = [
+                ("getSrcDirectory", "function(x, unique=TRUE) { d <- dirname(getSrcFilename(x,full.names=TRUE,unique=unique)); if(unique) unique(d) else d }"),
+                ("getSrcLocation", "function(x, which=c('line','column','byte','parse'), first=TRUE) { r <- getSrcref(x); if (is.null(r)) return(NULL); if (is.list(r)) return(sapply(r,getSrcLocation,which,first)); w <- match.arg(which); i <- if(first) c(line=1L,column=5L,byte=2L,parse=7L) else c(line=3L,column=6L,byte=4L,parse=8L); if(w=='parse' && length(r)==6L) w <- 'line'; r[i[w]] }"),
+                (".checkHT", "function(n, d) { if (!is.numeric(n) || anyNA(n)) stop(\"invalid 'n' argument\"); invisible(n) }"),
+                ("person", "function(given = NULL, family = NULL, middle = NULL, email = NULL, role = NULL, comment = NULL, first = NULL, last = NULL) { if(nargs()==0L) return(structure(list(),class='person')); if (!is.null(first) && is.null(given)) given <- first; if (!is.null(last) && is.null(family)) family <- last; structure(list(list(given = given, family = family, role = role, email = email, comment = comment)), class = \"person\") }"),
+                ("bibentry", "function(bibtype, textVersion = NULL, header = NULL, footer = NULL, key = NULL, ..., other = list(), mheader = NULL, mfooter = NULL) { if(missing(bibtype)) return(structure(list(),class='bibentry')); fields <- c(list(...), other); attr(fields, \"bibtype\") <- bibtype; if (!is.null(key)) attr(fields, \"key\") <- key; if (!is.null(header)) attr(fields, \"header\") <- header; if (!is.null(footer)) attr(fields, \"footer\") <- footer; if (!is.null(textVersion)) attr(fields, \"textVersion\") <- textVersion; structure(list(fields), class = \"bibentry\", mheader = mheader, mfooter = mfooter) }"),
+                ("$.bibentry", "function(x, name) { if (length(x) == 1L) x[[1L]][[name]] else lapply(unclass(x), function(e) e[[name]]) }"),
+                ("$<-.bibentry", "function(x, name, value) { u <- unclass(x); if (length(u) == 1L) { u[[1L]][[name]] <- value } else { for (i in seq_along(u)) u[[i]][[name]] <- if (is.list(value)) value[[i]] else value }; attributes(u) <- attributes(x); u }"),
+                ("format.bibentry", "function(x, style = \"text\", bibtex = inherits(x, 'citation') && length(x)<=1L, macros = NULL, ...) { fmt_one <- function(e) { auth <- e$$author; auth_str <- if (inherits(auth, \"person\")) paste(vapply(unclass(auth), function(p) paste(c(p$$given, p$$family), collapse = \" \"), \"\"), collapse = \", \") else as.character(auth); yr <- if (!is.null(e$$year)) paste0(\"(\", e$$year, \"). \") else \"\"; ttl <- if (!is.null(e$$title)) paste0(e$$title, \". \") else \"\"; org <- if (!is.null(e$$organization)) paste0(e$$organization, \", \") else \"\"; addr <- if (!is.null(e$$address)) paste0(e$$address, \". \") else \"\"; url <- if (!is.null(e$$url)) paste0(\"URL \", e$$url, \".\") else \"\"; txt <- paste0(auth_str, \" \", yr, ttl, org, addr, url); txt <- trimws(txt); if(!is.null(macros)) txt <- .Rd_render(txt, macros); if (isTRUE(bibtex)) { bt_attr <- attr(e, \"bibtype\"); bt <- if (is.null(bt_attr)) \"Misc\" else bt_attr; fnames <- names(e); flines <- vapply(fnames, function(fn) { v <- e[[fn]]; vs <- if (inherits(v, \"person\")) auth_str else as.character(v)[1L]; paste0(\"    \", fn, \" = {\", vs, \"}\") }, \"\"); bib <- paste0(\"\\n\\nA BibTeX entry for LaTeX users is\\n\\n  @\", bt, \"{,\\n\", paste(flines, collapse = \",\\n\"), \"\\n  }\"); paste0(txt, bib) } else txt }; u <- unclass(x); out <- character(); mh <- attr(x, \"mheader\"); if (!is.null(mh)) out <- c(out, mh); for (e in u) { h <- attr(e, \"header\"); if (!is.null(h)) out <- c(out, h); out <- c(out, fmt_one(e)); f <- attr(e, \"footer\"); if (!is.null(f)) out <- c(out, f) }; mf <- attr(x, \"mfooter\"); if (inherits(x,'citation') && length(x)>1L) { if (is.null(mf)) mf <- ''; if (!bibtex) mf <- paste0(mf, \"To see these entries in BibTeX format, use 'format(<citation>, bibtex=TRUE)', or 'toBibtex(.)'.\") }; if (!is.null(mf)) out <- c(out, mf); out }"),
+                ("print.bibentry", "function(x, style = \"text\", bibtex = TRUE, ...) { if(!length(x)) { cat(if(inherits(x,'citation')) '<0-length citation>' else 'bibentry()', '\\n', sep=''); return(invisible(x)) }; cat(paste(format(x, style = style, bibtex = bibtex, ...), collapse = \"\\n\\n\"), \"\\n\", sep = \"\"); invisible(x) }"),
+                ("citation", "function(package = \"base\", lib.loc = NULL, auto = NULL) { if (!is.null(auto)) { d <- auto; url <- d$$URL; if (!is.null(url)) url <- strsplit(url, \"[\\n, ]+\")[[1L]][1L]; res <- bibentry(bibtype = \"Manual\", title = paste0(d$$Package, \": \", d$$Title), author = if (is.null(d$$Author)) NULL else structure(lapply(strsplit(d$$Author,', ')[[1L]], function(a) list(given=a)),class='person'), year = if (!is.null(d$$Date)) substr(d$$Date,1L,4L) else format(Sys.Date(), \"%Y\"), note = paste0(\"R package version \", d$$Version), url = url, header = paste0(\"To cite package '\", d$$Package, \"' in publications use:\")); class(res) <- c(\"citation\", \"bibentry\"); return(res) }; if (identical(package, \"base\")) { res <- bibentry(bibtype = \"Manual\", title = \"R: A Language and Environment for Statistical Computing\", author = person(\"R Core Team\"), organization = \"R Foundation for Statistical Computing\", address = \"Vienna, Austria\", year = R.version$$year, url = \"https://www.R-project.org/\", header = \"To cite R in publications use:\", footer = \"We have invested a lot of time and effort in creating R, please cite it when using it for data analysis. See also 'citation(\\\"pkgname\\\")' for citing R packages.\"); class(res) <- c(\"citation\", \"bibentry\"); return(res) }; meta <- packageDescription(package, lib.loc = lib.loc); path <- system.file('CITATION', package=package, lib.loc=lib.loc); if (!nzchar(path)) return(citation(auto=meta)); entries <- list(); for (expr in parse(file=path)) { result <- eval(expr); if (inherits(result,'bibentry')) for (entry in unclass(result)) { attr(entry,'header') <- NULL; if (is.list(entry$$author) && length(entry$$author) && !is.null(entry$$author[[1L]]$$given)) class(entry$$author) <- 'person'; entries[[length(entries)+1L]] <- entry } }; if (!length(entries)) return(citation(auto=meta)); structure(entries, class=c('citation','bibentry'), mheader=paste0('To cite package ',sQuote(package),' in publications use:')) }"),
+                ("conformToProto", "function(mat, proto) { ans <- lapply(seq_along(proto), function(i) { if (isS4(proto[[i]])) methods::as(mat[, i], class(proto[[i]])) else { fun <- match.fun(paste0(\"as.\", class(proto[[i]])[1L])); fun(mat[, i]) } }); names(ans) <- names(proto); if (isS4(proto)) methods::as(ans, class(proto)) else as.data.frame(ans, optional = TRUE, stringsAsFactors = FALSE) }"),
+                ("strcapture", "function(pattern, x, proto, perl = FALSE, useBytes = FALSE) { m <- regexec(pattern, x, perl = perl, useBytes = useBytes); str <- regmatches(x, m); ntokens <- length(proto) + 1L; nomatch <- lengths(str) == 0L; str[nomatch] <- list(rep.int(NA_character_, ntokens)); if (length(str) > 0L && length(str[[1L]]) != ntokens) stop(\"The number of captures in 'pattern' != 'length(proto)'\"); mat <- matrix(as.character(unlist(str)), ncol = ntokens, byrow = TRUE)[, -1L, drop = FALSE]; conformToProto(mat, proto) }"),
+                ("Sweave", "function(file, driver = NULL, syntax = NULL, encoding = \"\", ...) { lines <- readLines(file, warn = FALSE); env <- new.env(parent = globalenv()); out <- character(); in_chunk <- FALSE; chunk_eval <- TRUE; chunk <- character(); run_chunk <- function(code_lines) { if (!chunk_eval || !length(code_lines)) return(character()); txt <- paste(code_lines, collapse = \"\\n\"); if (!nzchar(trimws(txt))) return(character()); eval(parse(text = txt), envir = env); character() }; eval_sexpr <- function(s) { needle <- \"\\\\Sexpr{\"; repeat { pos <- regexpr(needle, s, fixed = TRUE)[1L]; if (is.na(pos) || pos < 1L) break; start_expr <- pos + nchar(needle); rest <- substr(s, start_expr, nchar(s)); depth <- 1L; end_rel <- 0L; for (k in seq_len(nchar(rest))) { ch <- substr(rest, k, k); if (ch == \"{\") depth <- depth + 1L else if (ch == \"}\") { depth <- depth - 1L; if (depth == 0L) { end_rel <- k; break } } }; if (end_rel == 0L) break; expr_txt <- substr(rest, 1L, end_rel - 1L); val <- tryCatch(as.character(eval(parse(text = expr_txt), envir = env))[1L], error = function(e) \"\"); if (is.na(val)) val <- \"\"; s <- paste0(substr(s, 1L, pos - 1L), val, substr(rest, end_rel + 1L, nchar(rest))) }; s }; for (ln in lines) { if (startsWith(ln, \"<<\") && grepl(\">>=\", ln, fixed = TRUE)) { if (in_chunk) run_chunk(chunk); in_chunk <- TRUE; chunk <- character(); hdr <- sub(\"^<<\", \"\", sub(\">>=.*$$\", \"\", ln)); chunk_eval <- !grepl(\"eval[[:space:]]*=[[:space:]]*(FALSE|F|false)\", hdr); next }; if (startsWith(ln, \"@\")) { if (in_chunk) { run_chunk(chunk); in_chunk <- FALSE; chunk <- character() }; next }; if (in_chunk) { chunk <- c(chunk, ln) } else { out <- c(out, eval_sexpr(ln)) } }; if (in_chunk) run_chunk(chunk); stem <- sub(\"\\\\.[^./]+$$\", \"\", basename(file)); outfile <- paste0(stem, \".tex\"); writeLines(out, outfile); invisible(outfile) }"),
+                (".Sweave", "function(args = NULL, no.q = interactive(), verbose = no.q || nzchar(Sys.getenv(\"R_DEBUG_dotSweave\"))) { op <- options(warn = 1); if (no.q) on.exit(options(op)); if (is.null(args)) { args <- commandArgs(TRUE) }; do_exit <- if (no.q) function(status = 0L) (if (status) stop else message)(\".Sweave() exit status \", status) else function(status = 0L) q(\"no\", status = status, runLast = FALSE); if (!length(args)) { do_exit(1L); return(invisible(NULL)) }; clean <- FALSE; file <- NULL; for (a in args) { if (a == \"--clean\" || startsWith(a, \"--clean=\")) { clean <- TRUE } else if (a == \"-h\" || a == \"--help\" || a == \"-v\" || a == \"--version\") { do_exit(0L); return(invisible(NULL)) } else if (startsWith(a, \"--\")) { } else if (is.null(file)) { file <- a } }; if (is.null(file)) { do_exit(1L); return(invisible(NULL)) }; before_files <- list.files(all.files = TRUE, recursive = TRUE); before_dirs <- list.dirs(recursive = TRUE); status <- 0L; res <- tryCatch({ Sweave(file); NULL }, error = function(e) { message(conditionMessage(e)); status <<- 1L; e }); if (clean && status == 0L) { after_files <- list.files(all.files = TRUE, recursive = TRUE); new_files <- setdiff(after_files, before_files); for (nf in new_files) { if (!(nf %in% before_dirs) && !dir.exists(nf)) unlink(nf) } }; do_exit(status) }"),
+                ("is.relistable", "function(x) inherits(x, \"relistable\")"),
+                ("as.relistable", "function(x) { if (!inherits(x, \"relistable\")) class(x) <- c(\"relistable\", class(x)); x }"),
+                ("unlist.relistable", "function(x, recursive = TRUE, use.names = TRUE) { if (!recursive) warning(\"relist() requires recursively unlisted objects.\"); skeleton <- x; class(x) <- setdiff(class(x), \"relistable\"); result <- unlist(x, recursive, use.names); attr(result, \"skeleton\") <- skeleton; result }"),
+                ("relist", "function(flesh, skeleton = attr(flesh, \"skeleton\")) { if (is.null(skeleton)) stop(\"The 'flesh' argument does not contain a skeleton attribute.\\nEither ensure you unlist a relistable object, or specify the skeleton separately.\"); UseMethod(\"relist\", skeleton) }"),
+                ("relist.default", "function(flesh, skeleton = attr(flesh, \"skeleton\")) { result <- flesh; names(result) <- names(skeleton); result }"),
+                ("relist.list", "function(flesh, skeleton = attr(flesh, \"skeleton\")) { ind <- 1L; result <- skeleton; for (i in seq_along(skeleton)) { skel_i <- result[[i]]; if (is.null(skel_i)) skel_i <- flesh[0]; size <- length(unlist(skel_i)); result[[i]] <- relist(flesh[seq.int(ind, length.out = size)], skel_i); ind <- ind + size }; result }"),
+                ("relist.matrix", "function(flesh, skeleton = attr(flesh, \"skeleton\")) { n <- nrow(skeleton); m <- ncol(skeleton); if (n && m && is.numeric(skeleton[1, 1])) return(matrix(flesh, nrow = n, ncol = m, dimnames = dimnames(skeleton))); result <- skeleton; ind <- 1L; for (j in seq_len(m)) for (i in seq_len(n)) { size <- length(unlist(skeleton[[i, j]])); result[[i, j]] <- relist(flesh[seq.int(ind, length.out = size)], skeleton[[i, j]]); ind <- ind + size }; result }"),
+                ("relist.factor", "function(flesh, skeleton = attr(flesh, \"skeleton\")) as.factor(levels(skeleton)[flesh])"),
+                ("print.getAnywhere", "function(x, ...) { n <- length(x$$objs); if (n == 0L) cat(\"no object named '\", x$$name, \"' was found\\n\", sep = \"\") else if (n == 1L) { cat(\"A single object matching '\", x$$name, \"' was found\\nIt was found in the following places\\n  \", x$$where[1L], \"\\nwith value\\n\\n\", sep = \"\"); print(x$$objs[[1L]], ...) } else { cat(n, \" objects matching '\", x$$name, \"' were found\\nin the following places\\n\", sep = \"\"); for (i in seq_len(n)) cat(\"  \", x$$where[i], \"\\n\", sep = \"\") }; invisible(x) }"),
+                ("example", "function(topic, package = NULL, lib.loc = NULL, character.only = FALSE, give.lines = FALSE, local = FALSE, echo = TRUE, verbose = getOption(\"verbose\"), setRNG = FALSE, ask = getOption(\"example.ask\"), prompt.prefix = NULL, run.dontrun = FALSE, run.donttest = interactive()) { if (!character.only) { tp <- substitute(topic); topic <- if (is.character(tp)) tp[1L] else deparse(tp)[1L] } else { topic <- as.character(topic)[1L] }; code <- if (identical(topic, \"new\")) paste(c(\"setClass(\\\"track\\\", slots = c(x=\\\"numeric\\\", y=\\\"numeric\\\"))\", \"setClass(\\\"trackCurve\\\", contains = \\\"track\\\", slots = c(smooth = \\\"numeric\\\"))\", \"ydata <- stats::rnorm(10); ysmooth <- 1:10\", \"t1 <- new(\\\"track\\\", x = seq_along(ydata), y = ydata)\", \"t2 <- new(\\\"trackCurve\\\", t1, smooth = ysmooth)\", \"setMethod(\\\"initialize\\\", \\\"track\\\", function(.Object, ...) { .Object <- callNextMethod(); if(length(.Object@x) != length(.Object@y)) stop(\\\"specified x and y of different lengths\\\"); .Object })\", \"setMethod(\\\"initialize\\\", \\\"track\\\", function(.Object, x = numeric(0), y = numeric(0), ...) { .Object <- callNextMethod(.Object, ...); if(length(x) != length(y)) stop(\\\"specified x and y of different lengths\\\"); .Object@x <- x; .Object@y <- y; .Object })\", \"removeMethod(\\\"initialize\\\", \\\"track\\\")\"), collapse = \"\\n\") else .example_source(topic, package, lib.loc, run.donttest, run.dontrun); if (is.null(code)) { warning(\"no example found for topic '\", topic, \"'\"); return(invisible(NULL)) }; if (isTRUE(give.lines)) return(strsplit(code, \"\\n\", fixed = TRUE)[[1L]]); env <- if (isTRUE(local)) parent.frame() else globalenv(); val <- eval(parse(text = code), envir = env); invisible(val) }"),
+                ("prompt", "function(object, filename = NULL, name = NULL, ...) { if (missing(name)) { nm <- substitute(object); name <- if (is.character(nm)) nm[1L] else deparse(nm)[1L] } else { name <- as.character(name)[1L] }; if (is.character(object) && length(object) == 1L && exists(object, envir = parent.frame())) object <- get(object, envir = parent.frame()); if (is.function(object)) { fm <- formals(object); arg_strs <- character(length(fm)); for (k in seq_along(fm)) { an <- names(fm)[k]; arg_strs[k] <- if (identical(fm[[k]], quote(expr = ))) an else paste0(an, \" = \", gsub(\"%\", \"\\\\%\", paste(deparse(fm[[k]], backtick = TRUE), collapse = \" \"), fixed = TRUE)) }; usage <- c(\"\\\\usage{\", paste0(name, \"(\", paste(arg_strs, collapse = \", \"), \")\"), \"}\") } else { usage <- c(\"\\\\usage{\", paste0(\"data(\", name, \")\"), \"}\") }; Rdtxt <- list(name = paste0(\"\\\\name{\", name, \"}\"), alias = paste0(\"\\\\alias{\", name, \"}\"), title = \"\\\\title{A Capitalized Title (ideally limited to 65 characters)}\", description = \"\\\\description{}\", usage = usage, arguments = c(\"\\\\arguments{\", if (is.function(object) && length(fm)) paste0(\"  \\\\item{\", names(fm), \"}{}\"), \"}\"), details = \"\\\\details{}\", value = \"\\\\value{}\", examples = c(\"\\\\examples{\", \"}\")); if (is.na(filename)) return(Rdtxt); if (is.null(filename)) filename <- paste0(name, \".Rd\"); writeLines(unlist(Rdtxt), filename); invisible(filename) }"),
+            ]
+            for (sym, src) in utils_defs {
+                let fval = eval_text(mut s, ns.scope, src)?
+                if sym is "$.bibentry" | "$<-.bibentry" | "format.bibentry" | "print.bibentry" | "print.getAnywhere" | "unlist.relistable" | "relist.default" | "relist.list" | "relist.matrix" | "relist.factor" {
+                    ns.methods.insert(sym.clone(), fval.clone())
+                } else if sym != "conformToProto" && !ns.symbols.contains(sym) {
+                    ns.symbols.push(sym.clone())
+                }
+                store_local(mut s, ns.scope, sym, move fval)?
+            }
+        }
+    }
+    for i in 0..s.routines.len() {
+        if s.routines[i].package != ns.name { continue }
+        let symbol = s.routines[i].symbol.clone()
+        let key = if symbol.starts_with("C_") { symbol.clone() } else { "C_$symbol" }
+        let descriptor = routine_descriptor(s.routines[i])
+        store_local(mut s,ns.scope,key,move descriptor)?
+    }
+    ns.symbols.sort()
+}
+
+priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal: bool) -> Value fails { Error, Jump } {
+    if ns.standard && internal && ns.name == "methods" && key == ".BasicFunsList" {
+        return basic_functions(mut s)?
+    }
+    if ns.standard && internal && key.starts_with("C_") {
+        if find_routine(s,ns.name,key,.None)? is .Some(i) { return routine_descriptor(s.routines[i]) }
+    }
+    if !internal && ns.lazy_data is .Some(data) && !s.frames[ns.scope].locals.contains(key) && s.frames[data].locals.contains(key) {
+        return lookup_symbol(mut s,data,key,false)?
+    }
+    if !internal && s.frames[ns.exports].locals.contains(key) {
+        let entry = lookup_symbol(mut s, ns.exports, key, false)?
+        if entry.kind == .Character && entry.len() == 1 && !entry.is_na(0) {
+            let target = entry.text(0)
+            if target != key {
+                return lookup_symbol(mut s, ns.scope, target, false)?
+            }
+        } else {
+            return entry
+        }
+    }
+    if (internal || ns.symbols.contains(key)) &&
+        (s.frames[ns.scope].locals.contains(key) || s.frames[ns.imports].locals.contains(key)) {
+        return lookup_symbol(mut s,ns.scope,key,false)?
+    }
+    if ns.standard && ns.name != "datasets" && !s.frames[ns.scope].locals.contains(key) && base_symbol(key) {
+        // The evaluator shares primitive implementations across namespaces.
+        // An exported symbol owned by another library is not a fallback.
+        let declared = ns.symbols.contains(key)
+        let foreign = false
+        if !declared {
+            for pkg in standard_packages() {
+                if pkg!=ns.name && (package_standard_keys(pkg).contains(key) || additional_exports(pkg).contains(key)) {
+                    foreign = true
+                    break
+                }
+            }
+        }
+        if !foreign { return lookup_symbol(mut s,2,key,false)? }
+    }
+    if internal { fail Error { message: "object '$key' not found" } }
+    fail Error { message: "'$key' is not an exported object from 'namespace:${ns.name}'" }
+}
+
+// Share the promise slot across imports, re-exports and attachments. This
+// preserves active bindings and never forces unrelated database entries.
+priv fn package_binding(mut s: Runtime, ns: PackageNamespace, key: str) -> Binding fails { Error, Jump } {
+    if ns.symbols.contains(key) {
+        if s.frames[ns.scope].locals.lookup(key) is .Some(binding) { return binding.clone() }
+        if s.frames[ns.imports].locals.lookup(key) is .Some(binding) { return binding.clone() }
+    }
+    if ns.lazy_data is .Some(data) && s.frames[data].locals.lookup(key) is .Some(binding) { return binding.clone() }
+    let value = package_member(mut s,ns,key,false)?
+    stored_binding(mut s.heap,move value)?
+}
+
+priv fn package_import(mut s: Runtime, mut ns: PackageNamespace, spec: PackageImport, paths: Vec<str>) fails { Error, Jump } {
+    let provider = package_load(mut s,spec.provider,paths)?
+    if !ns.dependencies.contains(provider.name) { ns.dependencies.push(provider.name.clone()) }
+    let keys = if spec.only.is_empty() { provider.symbols.clone() } else { spec.only.clone() }
+    let all = spec.only.is_empty() && spec.except.is_empty()
+    let selected = ns.imported.lookup(provider.name) ?? Value { kind: .Character }
+    for key in keys {
+        if spec.except.contains(key) { continue }
+        if key.starts_with(".__C__") && s.classes.contains(key[6..]) && !provider.symbols.contains(key) { continue }
+        let target = spec.aliases.lookup(key) ?? key.clone()
+        let binding = package_binding(mut s,provider,key)?
+        s.frames[ns.imports].locals.insert(target.clone(),move binding)
+        if !all && selected.kind == .Character && !selected.names.contains(target) {
+            selected.names.push(move target)
+            selected.strings.push(key.clone())
+        }
+    }
+    if all { selected = logical(true) }
+    if !ns.import_order.contains(provider.name) { ns.import_order.push(provider.name.clone()) }
+    ns.imported.insert(provider.name.clone(),move selected)
+}
+
+priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<str,str>, paths: Vec<str>) fails { Error, Jump } {
+    let manifest = package_namespace_manifest(mut s,ns.root)?
+    for field in ["Depends","Imports"] {
+        let dependencies = package_dependencies_field(fields.lookup(field) ?? "")?
+        for dep in dependencies {
+            let version = PACKAGE_COMPAT_VERSION
+            if dep.name != "R" {
+                let other = package_load(mut s,dep.name,paths)?
+                version = other.version.clone()
+                if !ns.dependencies.contains(dep.name) { ns.dependencies.push(dep.name.clone()) }
+                if field == "Depends" {
+                    ns.depends.push(dep.name.clone())
+                    package_import(mut s,mut ns,PackageImport { provider: dep.name.clone() },paths)?
+                }
+            }
+            // The pinned GNU R source revision in oracle/r-oracle.json is
+            // an independent compatibility requirement from the R version.
+            let required = dep.version.clone()
+            if dep.name=="R" && required.starts_with("r") {
+                version = "90451"
+                required = required[1..].clone()
+            }
+            if !package_version_satisfies(version,dep.op,required)? {
+                fail Error { message: "package '${dep.name}' $version is loaded, but ${dep.op} ${dep.version} is required" }
+            }
+        }
+    }
+    for spec in manifest.imports { package_import(mut s,mut ns,spec,paths)? }
+    package_seal(mut s,ns.imports)
+    // An explicit registration is a descriptor, never a pointer. Native
+    // calls are still restricted to the pure Blood routine registry.
+    for registration in manifest.registrations {
+        for i in 0..s.routines.len() {
+            if s.routines[i].package != registration[0] { continue }
+            let key = "${registration[1]}${s.routines[i].symbol}${registration[2]}"
+            let item = routine_descriptor(s.routines[i])
+            store_local(mut s,ns.scope,key,move item)?
+        }
+    }
+    for key in manifest.native_symbols.keys_view() {
+        let symbol = manifest.native_symbols.lookup(key) ?? ""
+        let .Some(index) = find_routine(s,ns.name,symbol,.None)? else { fail Error { message: "unregistered symbol '$symbol' in '${ns.name}'" } }
+        let descriptor = routine_descriptor(s.routines[index])
+        store_local(mut s,ns.scope,key,move descriptor)?
+    }
+    let base = "${ns.root}/R/${ns.name}"
+    let installed = entry_id(s.heap.files,"$base.rdx").is_some()
+    if installed { package_install_database(mut s,base,ns.name,ns.scope)? }
+    let sysdata = "${ns.root}/R/sysdata"
+    if entry_id(s.heap.files,"$sysdata.rdx").is_some() { package_install_database(mut s,sysdata,ns.name,ns.scope)? }
+    let data = "${ns.root}/data/Rdata"
+    if entry_id(s.heap.files,"$data.rdx").is_some() {
+        let scope = package_frame(mut s,"lazydata:${ns.name}",1)
+        let id = package_open_database(mut s,data,ns.name,ns.scope)?
+        let keys = s.packages.databases[id].variables.clone()
+        s.packages.databases[id].variables = Value {}
+        package_install_keys(mut s,id,scope,keys)?
+        package_seal(mut s,scope)
+        ns.lazy_data = .Some(scope)
+    }
+    if ns.lazy_data.is_none() && (std.text.lower(fields.lookup("LazyData") ?? "no") is "yes" | "true") && directory_exists(s.heap.files,"${ns.root}/data") {
+        let scope = package_frame(mut s,"lazydata:${ns.name}",2)
+        let loaded: Set<str> = Set.new()
+        for path in tar_collect(s.heap.files,"${ns.root}/data")? {
+            let file = gnu_basename(path)
+            if gnu_dirname(path)!="${ns.root}/data" { continue }
+            for suffix in [".R",".r",".rda",".RData",".rdata",".csv",".tab",".txt"] {
+                if !file.ends_with(suffix) { continue }
+                let key = file[0..file.len()-suffix.len()].clone()
+                if loaded.insert(key.clone()) { let _ = package_load_data_file(mut s,scope,ns.root,key)? }
+            }
+        }
+        package_seal(mut s,scope)
+        ns.lazy_data=.Some(scope)
+    }
+    let files: Vec<str> = if installed { [] } else { package_sources(s.heap.files,ns.root,fields)? }
+    let source_flag = "${ns.root}/.keep-source"
+    if !files.is_empty() && (entry_id(s.heap.files,source_flag).is_some() || option_flag(s,"keep.source.pkgs")) {
+        let capture = option_flag(s,"keep.parse.data.pkgs") || (entry_id(s.heap.files,source_flag).is_some() && file_text(s.heap.files,source_flag)?=="parse")
+        package_source_refs(mut s,ns.scope,ns.root,files,capture)?
+    } else {
+        for name in files {
+            let path = std.path.join(std.path.join(ns.root,"R"),name)
+            let source = file_text(s.heap.files,path)?
+            let _ = eval_text(mut s,ns.scope,source) catch {
+                Error { message,.. } => fail Error { message: "error loading '$path': $message" }
+                _ => ?
+            }
+        }
+    }
+    ns.symbols = package_exports(s,ns.scope,manifest)?
+    for method in manifest.export_methods {
+        if !ns.symbols.contains(method) && s.frames[ns.imports].locals.contains(method) { ns.symbols.push(method.clone()) }
+    }
+    for key in ns.symbols {
+        if !s.frames[ns.scope].locals.contains(key) && !s.frames[ns.imports].locals.contains(key) {
+            if s.methods.generics.lookup(key) is .Some(g) && g.owner==ns.scope {
+                store_local(mut s,ns.scope,key,g.definition.clone())?
+            } else { fail Error { message: "undefined exports: $key" } }
+        }
+    }
+    ns.directives = manifest.methods.clone()
+    for method in manifest.methods {
+        let function = lookup_symbol(mut s,ns.scope,method.binding,true)?
+        if !(function.kind is .Closure | .Builtin) { fail Error { message: "invalid S3 method '${method.binding}'" } }
+        ns.methods.insert("${method.generic}.${method.class}",move function)
+    }
+}
+
+priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamespace fails { Error, Jump } {
+    if s.packages.loaded.lookup(pkg) is .Some(existing) { return existing.clone() }
+    if s.packages.loading.contains(pkg) { fail Error { message: "cyclic namespace dependency involving '$pkg'" } }
+    if s.packages.loading.len() >= 128 { fail Error { message: "namespace dependency nesting limit reached" } }
+    let .Some(root) = package_root(s,pkg,paths) else { fail Error { message: "there is no package called '$pkg'" } }
+    let fields = package_description(s.heap.files,root)?
+    if fields.lookup("Package") != .Some(pkg.clone()) { fail Error { message: "invalid DESCRIPTION for package '$pkg'" } }
+    let version = fields.lookup("Version") ?? ""
+    let _ = package_version_parts(version)?
+    let _ = s.packages.loading.insert(pkg.clone())
+    defer { let _ = s.packages.loading.remove(pkg) }
+    let ns = PackageNamespace { name: pkg.clone(), root: root.clone(), version,
+        imports: package_frame(mut s,"imports:$pkg",2), scope: 0,
+        exports: package_frame(mut s,"exports:$pkg",1),
+        standard: (std.path.parent(root) ?? "") == PACKAGE_LIBRARY && standard_packages().contains(pkg) }
+    ns.scope = package_frame(mut s,pkg,ns.imports)
+    store_local(mut s,ns.scope,".packageName",string(pkg))?
+    package_metadata_frame(mut s,mut ns)
+    if ns.standard { package_standard(mut s,mut ns)?; package_seal(mut s,ns.imports) }
+    else {
+        let locations = paths.clone()
+        for dir in s.lib_paths { if !locations.contains(dir) { locations.push(dir.clone()) } }
+        package_evaluate(mut s,mut ns,fields,locations)?
+    }
+    for key in ns.symbols { store_local(mut s,ns.exports,key,string(key))? }
+    package_publish_metadata(mut s,ns)?
+    // The load hook can query its own namespace. Roll back publication
+    // if the hook exits with an error or a non-local control transfer.
+    publish_namespace(mut s,ns)
+    let committed = false
+    defer {
+        if !committed {
+            withdraw_namespace(mut s,pkg)
+        }
+    }
+    package_hook(mut s,ns,".onLoad")?
+    package_seal(mut s,ns.scope)
+    committed = true
+    s.packages.loaded.lookup(pkg) ?? ns
+}
+
+priv fn package_export(mut s: Runtime, env: u64, pkg: str, key: str, internal: bool) -> Value fails { Error, Jump } {
+    if pkg == "datasets" && !internal {
+        if dataset(mut s,key)? is .Some(x) { return x.clone() }
+        fail Error { message: "'$key' is not an exported object from 'namespace:datasets'" }
+    }
+    package_library_setup(mut s)?
+    let paths = s.lib_paths.clone()
+    let ns = package_load(mut s,pkg,paths)?
+    s.visible = true
+    package_member(mut s,ns,key,internal)?
+}

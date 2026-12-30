@@ -1,0 +1,180 @@
+namespace rblood
+
+priv fn s3_group_name(name: str) -> str {
+    if name is "%*%" | "crossprod" | "tcrossprod" { return "matrixOps" }
+    let group = formal_group(name)
+    if group is "Compare" | "Arith" | "Logic" { return "Ops" }
+    if group == "Math2" { return "Math" }
+    group
+}
+
+priv fn s3_primitive(name: str) -> bool {
+    name is "str" | "conditionMessage" | "conditionCall" | "format" | "print" | "summary" | "as.character" | "as.numeric" | "as.double" |
+        "as.integer" | "as.logical" | "as.complex" | "as.raw" | "as.list" | "as.vector" |
+        "as.call" | "is.matrix" | "is.array" | "as.matrix" | "as.data.frame" | "as.factor" | "as.environment" | "is.na" |
+        "is.na<-" | "is.nan" | "is.finite" | "is.infinite" | "anyNA" | "is.numeric" |
+        "mean" | "median" | "quantile" | "plot" | "predict" | "months" | "weekdays" |
+        "quarters" | "as.Date" | "as.POSIXct" | "as.POSIXlt" | "seq" | "rep" | "sort" |
+        "unique" | "duplicated" | "anyDuplicated" | "xtfrm" | "rev" | "split" | "split<-" |
+        "length" | "length<-" | "lengths" | "names" | "names<-" | "dim" | "dim<-" |
+        "dimnames" | "dimnames<-" | "levels" | "levels<-" | "row.names" | "row.names<-" |
+        "[" | "[[" | "$" | "[<-" | "[[<-" | "$<-" | "c" | "cbind" | "rbind" |
+        "diff" | "t" | "scale" | "solve" | "head" | "tail" | "subset" | "transform" |
+        "coef" | "coefficients" | "residuals" | "resid" | "fitted" | "fitted.values" |
+        "terms" | "model.frame" | "model.matrix" | "formula" | "vcov" | "anova" |
+        "logLik" | "AIC" | "BIC" | "sigma" | "deviance" | "df.residual" | "nobs" |
+        "confint" | "weights" | "chooseOpsMethod" | "rstandard" | "rstudent" |
+        "cooks.distance" | "dffits" | "hatvalues" | "case.names" | "variable.names" |
+        "update" | "TukeyHSD" | "cophenetic" | "qr" | "as.hclust" | "merge"
+}
+
+priv fn prefer_ops(mut s: Runtime, env: u64, x: Value, y: Value, left: S3Method, right: S3Method, reverse: bool) -> bool fails { Error, Jump } {
+    let choice = s3_select(mut s,env,"chooseOpsMethod","",x.classes,0,false)?
+    let .Some(hit) = choice else { return false }
+    let call = if s.current_call is .Some(id) { quoted(mut s,env,id,"quote",0)? } else { Value {} }
+    let preference = invoke_values(mut s,env,hit.function,
+        [x.clone(),y.clone(),left.function.clone(),right.function.clone(),call,logical(reverse)],["","","","","",""])?
+    preference.kind == .Logical && preference.len() == 1 && !preference.is_na(0) && preference.nums[0] != 0.0
+}
+
+priv fn resolve_ops(mut s: Runtime, env: u64, name: str, args: Vec<Value>, left: S3Method, right: S3Method) -> Option<S3Method> fails { Error, Jump } {
+    let same = session_identical(s,[left.function.clone(),right.function.clone()],["",""])
+    if same.nums[0] != 0.0 { return .Some(left.clone()) }
+    if right.key == "Ops.difftime" && (left.key is "+.POSIXt" | "-.POSIXt" | "+.Date" | "-.Date") {
+        return .Some(left.clone())
+    }
+    if left.key == "Ops.difftime" && (right.key is "+.POSIXt" | "+.Date") { return .Some(right.clone()) }
+    if prefer_ops(mut s,env,args[0],args[1],left,right,false)? { return .Some(left.clone()) }
+    if prefer_ops(mut s,env,args[1],args[0],right,left,true)? { return .Some(right.clone()) }
+    signal(mut s,"warning","Incompatible methods (\"${left.key}\", \"${right.key}\") for \"$name\"")?
+    .None
+}
+
+priv fn dispatch_classes(s: Runtime, value: Value) -> Vec<str> {
+    if value.classes.is_empty() { return [] }
+    s3_classes(s,value)
+}
+
+// Keep both the expression and the memoized result. A method calling
+// substitute() sees the original syntax without a second evaluation.
+priv fn primitive_actuals(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>, positional: bool) -> Vec<Actual> fails { Error } {
+    let source: Vec<u64> = []
+    if s.current_call is .Some(id) && id < s.code.len() && s.code[id].args.len() == args.len()+1 {
+        source = s.code[id].args.clone()
+    }
+    let actuals: Vec<Actual> = []
+    for i in 0..args.len() {
+        let key = if positional { "" } else { names.get_cloned(i) ?? "" }
+        let p = s.promises.len()
+        let handle = heap_store(mut s.heap,args[i].clone(),0)?
+        let promise = Promise { result: .Some(handle),absent: args[i].kind == .Missing }
+        if !source.is_empty() {
+            promise.node = source[i+1]
+            promise.env = env
+        }
+        s.promises.push(move promise)
+        actuals.push(Actual { name: key,promise: p })
+    }
+    actuals
+}
+
+priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error, Jump } {
+    if name == s.methods.s3_bypass { s.methods.s3_bypass = ""; return .None }
+    if args.is_empty() { return .None }
+    let generic = if name == "seq.int" { "seq" } else { name.clone() }
+    let group = s3_group_name(generic)
+    let ops = group is "Ops" | "matrixOps"
+    let multiple = name is "cbind" | "rbind"
+    if group.is_empty() && !s3_primitive(generic) { return .None }
+    let first: u64 = 0
+    if group == "Summary" {
+        while first < args.len() && names.get_cloned(first) == .Some("na.rm") { first += 1 }
+        if first == args.len() { return .None }
+    }
+    let classes = dispatch_classes(s,args[first])
+    if classes.is_empty() && name == "plot" && args[first].kind is .Closure | .Builtin {
+        classes = ["function"]
+    }
+    if classes.is_empty() && args[first].kind == .List &&
+        (name is "vcov" | "rstandard" | "rstudent" | "cooks.distance" | "dffits" |
+            "confint" | "sigma" | "deviance" | "df.residual" | "nobs" | "AIC" | "BIC" |
+            "logLik" | "update" | "case.names" | "variable.names") {
+        classes = ["list"]
+    }
+    let operands: Vec<Vec<str>> = []
+    let candidate: Option<S3Method> = .None
+    if !classes.is_empty() { candidate = s3_select(mut s,env,generic,group,classes,0,group.is_empty())? }
+    if ops {
+        operands.push(classes.clone())
+        if args.len() == 2 {
+            let second = dispatch_classes(s,args[1])
+            operands.push(second.clone())
+            if !second.is_empty() && s3_select(mut s,env,name,group,second,0,false)? is .Some(right) {
+                if candidate is .Some(left) {
+                    let chosen = resolve_ops(mut s,env,name,args,left,right)?
+                    let .Some(hit) = chosen else { return .None }
+                    if hit.key == right.key { classes = second.clone() }
+                    candidate = .Some(hit.clone())
+                } else { classes = second.clone(); candidate = .Some(right.clone()) }
+            }
+        }
+    } else if multiple && candidate.is_none() {
+        for i in 1..args.len() {
+            if args[i].classes.is_empty() { continue }
+            classes = dispatch_classes(s,args[i])
+            candidate = s3_select(mut s,env,name,"",classes,0,false)?
+            if candidate.is_some() { break }
+        }
+    }
+    let .Some(hit) = candidate else { return .None }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals = primitive_actuals(mut s,env,args,names,ops)?
+    let inv = s.current_call
+    if name=="c" {
+        let live: Vec<Actual> = []
+        for i in 0..actuals.len() {
+            if i==0 || i>=args.len() || args[i].kind!=.Null { live.push(actuals[i].clone()) }
+        }
+        actuals=move live
+    }
+    if group == "Summary" {
+        let non_na: Vec<Actual> = []
+        let non_na_vals: Vec<Value> = []
+        let non_na_names: Vec<str> = []
+        let na_actual: Option<Actual> = .None
+        let na_val: Value = logical(false)
+        for i in 0..actuals.len() {
+            let nm = names.get_cloned(i) ?? ""
+            if nm == "na.rm" {
+                na_actual = .Some(actuals[i].clone())
+                na_val = args[i].clone()
+            } else {
+                non_na.push(actuals[i].clone())
+                non_na_vals.push(args[i].clone())
+                non_na_names.push(nm)
+            }
+        }
+        non_na.push(na_actual ?? value_actual(mut s,"na.rm",logical(false))?)
+        non_na_vals.push(na_val)
+        non_na_names.push("na.rm")
+        actuals = non_na
+        // Build canonical Summary.<class>(..., na.rm = ...) call node for sys.call()
+        let callee_id = s.code.len()
+        s.code.push(rblood.syntax.Node { kind: .Symbol, offset: 0, text: hit.key.clone() })
+        let call_args: Vec<u64> = [callee_id]
+        for i in 0..non_na_vals.len() {
+            let lit = s.literals.len()
+            s.literals.push(non_na_vals[i].clone())
+            let nid = s.code.len()
+            s.code.push(rblood.syntax.Node { kind: .Constant, offset: 0, literal: lit })
+            call_args.push(nid)
+        }
+        let cid = s.code.len()
+        s.code.push(rblood.syntax.Node { kind: .Call, offset: 0, args: call_args, names: non_na_names })
+        inv = .Some(cid)
+    }
+    let state = Dispatch { generic,group,classes,actuals,operands,call_env: env,
+        invocation: inv,primitive: true }
+    .Some(s3_invoke(mut s,move state,hit)?)
+}

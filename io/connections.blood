@@ -1,0 +1,333 @@
+namespace rblood
+
+priv struct Connection {
+    path: str
+    mode: str
+    entry: Option<u64> = .None
+    position: u64 = 0
+    inactive_position: u64 = 0
+    writing: bool = false
+    closed: bool = false
+    text: bool = false
+    raw: bool = false
+    status: i64 = 0
+    clients: Vec<u64> = []
+    peer: Option<u64> = .None
+    outgoing: Option<u64> = .None
+    port: u64 = 0
+    timeout: u64 = 60
+    pending: Vec<str> = []
+    codec: str = ""
+    encoding: str = "UTF-8"
+    compressed: bool = false
+    backing: Option<u64> = .None
+}
+
+// A file opened for update has independent read and write positions.
+// Raw and queued connections keep their own, single stream semantics.
+priv fn select_file_cursor(mut con: Connection, writing: bool) {
+    if con.codec!="file" || !con.mode.contains("+") || con.writing==writing { return }
+    let position = con.position
+    con.position = con.inactive_position
+    con.inactive_position = position
+    con.writing = writing
+}
+
+priv fn handle(fs: Files, v: Value) -> u64 fails { Error } {
+    if !v.classes.contains("connection") || v.id >= fs.connections.len() || fs.connections[v.id].closed {
+        fail Error { message: "invalid connection" }
+    }
+    v.id
+}
+
+priv fn open_connection(mut fs: Files, id: u64, mode: str) fails { Error } {
+    // Validate before opening a write target. An unsuccessful open must
+    // leave both the name and the original contents untouched.
+    validate_connection_mode(mode)?
+    if fs.connections[id].entry.is_some() { fail Error { message: "connection is already open" } }
+    if fs.connections[id].codec == "url" {
+        if !mode.starts_with("r") || mode.contains("+") { fail Error { message: "URL connections are read-only" } }
+        let bytes = download_body(fs,fs.connections[id].path)?
+        let entry = fs.entries.len()
+        fs.entries.push(FileEntry { bytes })
+        fs.connections[id].entry = .Some(entry)
+        fs.connections[id].mode = mode.clone()
+        return
+    }
+    if fs.connections[id].codec is "pipe" | "fifo" { return open_channel(mut fs,id,mode)? }
+    let path = fs.connections[id].path.clone()
+    let append = mode.starts_with("a")
+    let target = if append || mode.starts_with("w") {
+        write_target(mut fs, path, append)?
+    } else {
+        let .Some(index) = entry_id(fs, path) else { fail Error { message: "cannot open the connection" } }
+        if fs.entries[index].directory { fail Error { message: "cannot open the connection" } }
+        index
+    }
+    if mode.starts_with("r") && !mode.contains("b") && fs.entries[target].bytes.len() >= 2 &&
+        fs.entries[target].bytes[0] == 31 && fs.entries[target].bytes[1] == 139 { fs.connections[id].compressed = true }
+    if mode.starts_with("r") && !mode.contains("b") && fs.entries[target].bytes.len() >= 6 &&
+        get_word(fs.entries[target].bytes,0,6,false) == 0x005a587a37fd {
+        fs.connections[id].compressed = true
+        fs.connections[id].codec = "xzfile"
+    }
+    if mode.starts_with("r") && !mode.contains("b") && is_bzip2(fs.entries[target].bytes) {
+        fs.connections[id].compressed = true
+        fs.connections[id].codec = "bzfile"
+    }
+    if fs.connections[id].compressed {
+        let bytes: Vec<u8> = if fs.entries[target].bytes.is_empty() {
+            []
+        } else if fs.connections[id].codec == "bzfile" {
+            decompress_bzip2(fs.entries[target].bytes,MAX_LENGTH)?
+        } else if fs.connections[id].codec == "xzfile" {
+            xz_unpack(fs.entries[target].bytes)?
+        } else if fs.entries[target].bytes.len() < 2 || fs.entries[target].bytes[0] != 31 || fs.entries[target].bytes[1] != 139 {
+            if append { fail Error { message: "invalid gzip input" } }
+            fs.entries[target].bytes.clone()
+        } else {
+            std.compress.gzip.decompress(fs.entries[target].bytes, MAX_LENGTH) catch {
+                err => fail Error { message: "invalid gzip input: $err" },
+            }
+        }
+        fs.connections[id].backing = .Some(target)
+        target = fs.entries.len()
+        fs.entries.push(FileEntry { bytes })
+    }
+    fs.connections[id].mode = mode.clone()
+    let end = if append { fs.entries[target].bytes.len() } else { 0u64 }
+    fs.connections[id].writing = !connection_can_read(mode)
+    fs.connections[id].position = if fs.connections[id].writing { end } else { 0 }
+    fs.connections[id].inactive_position = if fs.connections[id].writing { 0 } else { end }
+    fs.connections[id].entry = .Some(target)
+}
+
+priv fn connection_op(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "rawConnection" { return raw_connection(mut fs,args,names)? }
+    if name == "getConnection" {
+        let number = io_number(args,names,"what",0,-1.0)
+        if !number.is_finite() || number < 3.0 || number >= fs.connections.len().to_f64()+3.0 {
+            fail Error { message: "there is no connection with that number" }
+        }
+        let id = number.to_u64()-3
+        let c = fs.connections[id]
+        if c.closed { fail Error { message: "there is no connection with that number" } }
+        let class = if c.text { "textConnection" } else if c.raw { "rawConnection" } else { c.codec.clone() }
+        return Value { kind: .Integer, nums: [(id+3).to_f64()], classes: [class,"connection"],id }
+    }
+    if name is "pushBack" | "pushBackLength" | "clearPushBack" { return connection_pushback(mut fs,name,args,names)? }
+    if name is "pipe" | "fifo" | "file" | "url" | "gzfile" | "bzfile" | "xzfile" {
+        if argument(names,"description",0) is .Some(i) && args[i].len() != 0 && args[i].is_na(0) {
+            fail Error { message: "invalid 'description' argument" }
+        }
+        let path = io_string(args,names,"description",0,"")
+        let mode = io_string(args,names,"open",1,"")
+        let enc = io_string(args,names,"encoding",if name is "gzfile" | "xzfile" | "bzfile" { 2 } else { 3 },"")
+        if std.text.lower(enc) == "unknown" { fail Error { message: "unsupported conversion from '$enc' to 'UTF-8'" } }
+        let encoding = file_encoding(enc) catch {
+            Error { .. } => fail Error { message: "unsupported conversion from '$enc' to 'UTF-8'" }
+        }
+        let remote = (name is "file" | "url") && web_url(path)
+        if name != "pipe" && !remote { path = connection_path(path,name == "url")? }
+        if name is "pipe" | "fifo" && path.is_empty() { fail Error { message: "invalid 'description' argument" } }
+        let id = fs.connections.len()
+        if path.is_empty() {
+            path = temporary_paths(mut fs, [], [])?.strings[0].clone()
+            if mode.is_empty() { mode = "w+" }
+        }
+        if !mode.is_empty() { validate_connection_mode(mode)? }
+        let filename = if name == "pipe" || remote { path.clone() } else { canonical(fs,path) }
+        let codec = if remote { "url" } else if name == "url" { "file" } else { name.clone() }
+        fs.connections.push(Connection { path: filename, mode: "", encoding, compressed: (name is "gzfile" | "xzfile" | "bzfile"), codec: codec.clone() })
+        if !mode.is_empty() {
+            open_connection(mut fs,id,mode) catch {
+                Error { message,call } => {
+                    fs.connections.truncate(id)
+                    fail Error { message,call }
+                }
+            }
+        }
+        return Value { kind: .Integer, nums: [(id + 3).to_f64()], classes: [codec,"connection"], id }
+    }
+    if args.is_empty() { fail Error { message: "invalid connection" } }
+    let con = argument(names,"con",0) ?? (argument(names,"connection",0) ?? 0)
+    let id = handle(fs,args[con])?
+    if name == "rawConnectionValue" { return raw_connection_value(fs,id)? }
+    if name == "isIncomplete" {
+        if fs.connections[id].text && connection_can_write(fs.connections[id].mode) &&
+            fs.connections[id].entry is .Some(entry) {
+            let n = fs.entries[entry].bytes.len()
+            return logical(n != 0 && fs.entries[entry].bytes[n-1] != '\n')
+        }
+        return logical(false)
+    }
+    if name is "seek" | "isSeekable" | "truncate" { return connection_cursor(mut fs,id,name,args,names)? }
+    match name {
+        "close" | "close.connection" => {
+            if fs.connections[id].codec == "pipe" && fs.connections[id].entry is .Some(index) {
+                return close_pipe(mut fs,id,index)?
+            }
+            if fs.connections[id].codec == "servsockconn" {
+                let clients = fs.connections[id].clients.clone()
+                for client in clients { fs.connections[client].peer = .Some(id) }
+                fs.connections[id].clients.clear()
+            }
+            if fs.connections[id].backing is .Some(backing) && fs.connections[id].entry is .Some(plain) {
+                if connection_can_write(fs.connections[id].mode) {
+                    let compressed = if fs.connections[id].codec == "xzfile" {
+                        xz_store(fs.entries[plain].bytes)
+                    } else if fs.connections[id].codec == "bzfile" {
+                        bzip2_store(fs.entries[plain].bytes)?
+                    } else { std.compress.gzip.compress(fs.entries[plain].bytes) }
+                    fs.entries[backing].bytes = move compressed
+                }
+                fs.entries[plain].bytes.clear()
+            }
+            fs.connections[id].pending.clear()
+            if fs.connections[id].raw && fs.connections[id].entry is .Some(entry) { fs.entries[entry].bytes.clear() }
+            fs.connections[id].closed = true
+            fs.connections[id].entry = .None
+        },
+        "open" => open_connection(mut fs,id,io_string(args,names,"open",1,"r"))?,
+        "isOpen" => return connection_status(fs,id,io_string(args,names,"rw",1,""))?,
+        "flush" => {},
+        _ => fail Error { message: "invalid connection operation" },
+    }
+    Value {}
+}
+
+// Guest file storage is byte-addressed. Its bound includes terminators,
+// independently of the maximum number of elements in a dense R vector.
+priv const MAX_CONNECTION_BYTES: u64 = 64 * 1024 * 1024
+
+priv fn write_data(mut fs: Files, con: Value, data: Vec<u8>) fails { Error } {
+    if data.len() > MAX_CONNECTION_BYTES { fail Error { message: "connection output too large" } }
+    let offset: u64 = 0
+    let handle_id: Option<u64> = .None
+    let target = if con.kind == .Character {
+        if con.len() != 1 || con.is_na(0) { fail Error { message: "invalid connection" } }
+        let path = connection_path(con.strings[0],false)?
+        write_target(mut fs,path,false)?
+    } else {
+        let id = handle(fs,con)?
+        if fs.connections[id].entry.is_none() { open_connection(mut fs,id,"w")? }
+        let mode = fs.connections[id].mode
+        if !connection_can_write(mode) { fail Error { message: "cannot write to this connection" } }
+        let .Some(index) = fs.connections[id].entry else { fail Error { message: "invalid connection" } }
+        if fs.connections[id].peer is .Some(peer) && fs.connections[peer].closed {
+            fail Error { message: "broken pipe" }
+        }
+        if fs.connections[id].outgoing is .Some(outgoing) {
+            return queued_write(mut fs,outgoing,data)?
+        }
+        select_file_cursor(mut fs.connections[id],true)
+        offset = if mode.starts_with("a") || fs.connections[id].text {
+            fs.entries[index].bytes.len()
+        } else { fs.connections[id].position }
+        handle_id = .Some(id)
+        index
+    }
+    if fs.entries[target].queue { return queued_write(mut fs,target,data)? }
+    if offset > MAX_CONNECTION_BYTES || data.len() > MAX_CONNECTION_BYTES-offset { fail Error { message: "connection output too large" } }
+    let size = fs.entries[target].bytes.len()
+    if offset + data.len() > size { fs.entries[target].bytes.reserve(offset + data.len() - size) }
+    while fs.entries[target].bytes.len() < offset { fs.entries[target].bytes.push(0) }
+    for b in data {
+        if offset < size { fs.entries[target].bytes[offset] = b }
+        else { fs.entries[target].bytes.push(b) }
+        offset += 1
+    }
+    if handle_id is .Some(id) { fs.connections[id].position = offset }
+}
+
+@derive(Copy)
+priv struct ReadCursor {
+    entry: u64
+    handle_id: Option<u64> = .None
+    offset: u64 = 0
+}
+
+priv fn read_cursor(mut fs: Files, con: Value) -> ReadCursor fails { Error } {
+    if con.kind == .Character {
+        if con.len() != 1 || con.is_na(0) { fail Error { message: "invalid connection" } }
+        if web_url(con.strings[0]) {
+            let entry=fs.entries.len()
+            let bytes=download_body(fs,con.strings[0])?
+            fs.entries.push(FileEntry {bytes})
+            return ReadCursor {entry,offset:0}
+        }
+        let path = connection_path(con.strings[0],false)?
+        let .Some(id) = entry_id(fs,path) else { fail Error { message: "cannot open the connection" } }
+        if fs.entries[id].directory { fail Error { message: "cannot open the connection" } }
+        return ReadCursor { entry: id, offset: fs.entries[id].head }
+    }
+    let id = handle(fs,con)?
+    if fs.connections[id].entry.is_none() { open_connection(mut fs,id,"r")? }
+    let mode = fs.connections[id].mode
+    if !mode.starts_with("r") && !mode.contains("+") { fail Error { message: "cannot read from this connection" } }
+    let .Some(entry) = fs.connections[id].entry else { fail Error { message: "invalid connection" } }
+    select_file_cursor(mut fs.connections[id],false)
+    let position = if fs.entries[entry].queue { fs.entries[entry].head } else { fs.connections[id].position }
+    ReadCursor { entry, handle_id: .Some(id), offset: std.num.min(position,fs.entries[entry].bytes.len()) }
+}
+
+priv fn write_text_data(mut fs: Files, lines: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(i) = argument(names, if lines { "text" } else { "object" }, 0) else { fail Error { message: "invalid text" } }
+    let .Some(j) = argument(names,"con",1) else { fail Error { message: "invalid connection" } }
+    if args[i].kind != .Character { fail Error { message: "can only write character objects" } }
+    let data = std.bytes.Bytes.new()
+    let sep = io_string(args,names,"sep",2,"\n")
+    let count = argument(names,"nchars",2)
+    let eos = argument(names,"eos",3)
+    let by_bytes = io_flag(args,names,"useBytes",if lines { 3 } else { 4 },false)
+    for k in 0..args[i].len() {
+        let s = args[i].text(k)
+        if lines {
+            if by_bytes && has_raw_bytes(args[i],k) {
+                let raw=value_raw_bytes(args[i],k)
+                data.push_bytes(raw[0..raw.len()])
+            } else { data.push_str(s) }
+            data.push_str(sep)
+        } else {
+            let available = if by_bytes { s.len() } else { s.char_count() }
+            let n = if count is .Some(m) && !args[m].nums.is_empty() {
+                let ix = k % args[m].nums.len()
+                let size = args[m].nums[ix]
+                if args[m].is_na(ix) || !size.is_finite() || size < 0.0 || size > MAX_LENGTH.to_f64() {
+                    fail Error { message: "invalid 'nchars' argument" }
+                }
+                size.to_u64()
+            } else { available }
+            if n > MAX_LENGTH || data.len() > MAX_LENGTH-n { fail Error { message: "invalid 'nchars' argument" } }
+            let stop = std.num.min(s.len(),n)
+            if !by_bytes {
+                stop = 0
+                let chars: u64 = 0
+                while chars < n && stop < s.len() {
+                    stop += 1
+                    while stop < s.len() && !s.is_char_boundary(stop) { stop += 1 }
+                    chars += 1
+                }
+            }
+            data.push_bytes(std.bytes.of_str(s)[0..stop])
+            if n > available {
+                for _ in available..n { data.push_byte(0) }
+            }
+            if eos is .Some(m) && args[m].kind == .Character {
+                data.push_str(args[m].text(0))
+                data.push_byte(0)
+            } else if eos.is_none() {
+                data.push_byte(0)
+            }
+        }
+    }
+    let bytes = std.bytes.Bytes.into_vec(move data)
+    if !lines && args[j].kind == .Raw {
+        return Value { kind: .Raw, nums: bytes.map { b => b.to_f64() } }
+    }
+    if lines && !by_bytes {
+        let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail Error { message: "invalid text" } }
+        write_encoded(mut fs,args[j],text)?
+    } else { write_data(mut fs,args[j],bytes)? }
+    Value {}
+}

@@ -1,0 +1,222 @@
+namespace rblood
+
+priv fn execute_body(mut s: Runtime, env: u64, id: u64, body: u64) -> Value fails { Error, Jump } {
+    if s.closures[id].plan is .Some(plan) { return execute_plan(mut s,env,plan)? }
+    if s.jit_level > 0 {
+        s.closures[id].calls += 1
+        let large = s.code[body].args.len() > 3
+        if large || s.jit_level >= 3 || (s.jit_level == 2 && s.closures[id].calls >= 2) {
+            let source = quoted(mut s,env,body,"quote",0)?
+            let encoded = emit_gnu_code(mut s,source)?
+            let .Some(plan) = s.gnu_code[encoded].plan else { fail bc_invalid() }
+            s.closures[id].bytecode = .Some(encoded)
+            s.closures[id].plan = .Some(plan)
+            return execute_plan(mut s,env,plan)?
+        }
+    }
+    eval(mut s,env,body)?
+}
+
+priv struct GnuVm {
+    env: u64
+    code: u64
+    pc: u64 = 1
+    stack: VmStack = VmStack {}
+    calls: Vec<VmCall> = []
+    loops: Vec<VmLoop> = []
+    iterators: Vec<VmIterator> = []
+}
+
+priv fn vm_pool(s: Runtime, vm: GnuVm, index: u64) -> Value fails { Error } {
+    if vm.code >= s.gnu_code.len() { fail bc_invalid() }
+    bc_pool_entry(s.gnu_code[vm.code],index)?
+}
+
+// Materialize syntax only for the constants actually used as expressions.
+// Calls that install more code can grow either arena, so retain only IDs.
+priv fn vm_node(mut s: Runtime, vm: GnuVm, index: u64) -> u64 fails { Error } {
+    if vm.code >= s.gnu_code.len() { fail bc_invalid() }
+    if s.gnu_code[vm.code].nodes.lookup(index) is .Some(id) {
+        if id >= s.code.len() { fail bc_invalid() }
+        return id
+    }
+    let source = vm_pool(s,vm,index)?
+    if source.kind == .Expression && source.bytecode is .Some(child) {
+        if child >= s.gnu_code.len() { fail bc_invalid() }
+        source = bc_pool_entry(s.gnu_code[child],0)?
+    }
+    if s.code.is_empty() { s.code.push(rblood.syntax.Node { kind: .Missing,offset: 0 }) }
+    let id = install_language(mut s,source,0)?
+    s.gnu_code[vm.code].nodes.insert(index,id)
+    s.captures += 1
+    id
+}
+
+priv fn vm_guard(mut s: Runtime, mut vm: GnuVm, inst: Instruction) fails { Error, Jump } {
+    if inst.a >= s.gnu_code[vm.code].constants.len() { fail bc_invalid() }
+    let call = s.gnu_code[vm.code].constants[inst.a]
+    if call.kind != .Language || call.items.is_empty() || call.items[0].kind != .Symbol { fail bc_invalid() }
+    let name = call.items[0].text(0)
+    let masked = locate_binding(s,vm.env,name).is_some() || !reaches_frame(s,vm.env,2)
+    let replacement = (name is "<-" | "=" | "<<-") && call.items.len() == 3 && call.items[1].kind == .Language
+    if !masked && !replacement { return }
+    let id = vm_node(mut s,vm,inst.a)?
+    if masked || bc_masked_assignment(s,vm.env,id) {
+        vm.stack.push(eval(mut s,vm.env,id)?)
+        vm.pc = inst.b
+    }
+}
+
+priv fn vm_step(mut s: Runtime, mut vm: GnuVm, inst: Instruction) -> Option<Value> fails { Error, Jump } {
+    let op = inst.op
+    if s.profile.active {
+        if op >= s.profile.counts.len() { fail bc_invalid() }
+        s.profile.counts[op] = (s.profile.counts[op]+1.0).minimum(2147483647.0)
+    }
+    let a = inst.a
+    let b = inst.b
+    vm.pc = inst.next
+    match op {
+        1 => return .Some(take_operand(s.heap,mut vm.stack)?)
+        2 => { vm.pc = a }
+        3 => {
+            let condition = take_operand(s.heap,mut vm.stack)?
+            if !condition_true(condition)? { vm.pc = b }
+        }
+        4 => { let _ = vm.stack.pop_slot()? }
+        5 | 101 => {
+            let n: u64 = if op == 5 { 1 } else { 2 }
+            if vm.stack.len() < n { fail bc_invalid() }
+            let x = vm.stack.copy_slot(vm.stack.len()-n)?
+            vm.stack.slots.push(move x)
+        }
+        6 => {
+            let x = take_operand(s.heap,mut vm.stack)?
+            if !x.s4 || !show_formal_result(mut s,x)? { emit_output(mut s,render(x))? }
+        }
+        7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 => vm_loop_op(mut s,mut vm,inst)?
+        15 => { s.visible = false }
+        16 | 17 | 18 | 19 => {
+            let literal = if op == 16 { vm_pool(s,vm,a)? }
+                else if op == 17 { Value {} } else { logical(op == 18) }
+            vm.stack.push(move literal)
+            s.visible = true
+        }
+        20 | 21 | 92 | 93 => {
+            let key = vm_pool(s,vm,a)?.text(0)
+            vm_load(mut s,mut vm,op,key)?
+            s.visible = true
+        }
+        22 | 95 => {
+            let key = vm_pool(s,vm,a)?.text(0)
+            let target = if op == 95 { locate_binding(s,s.frames[vm.env].parent ?? 0,key) ?? 0 } else { vm.env }
+            vm_store(mut s,vm,target,key)?
+        }
+        23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 |
+        38 | 39 | 40 | 41 | 60 | 98 | 99 => vm_call_op(mut s,mut vm,op,a,b)?
+        42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 |
+        59 | 116 | 117 | 118 | 119 | 120 | 121 | 122 => vm_primitive(mut s,mut vm,inst)?
+        61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 84 | 85 | 86 | 87 |
+        96 | 97 | 104 | 105 | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 =>
+            vm_vector_op(mut s,mut vm,op,a,b)?
+        75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 => {
+            let x = take_operand(s.heap,mut vm.stack)?
+            vm.stack.push(logical(vm_predicate(op,x)?))
+            s.visible = true
+        }
+        88 | 89 | 90 | 91 => {
+            vm_logic(s,mut vm,op,b)?
+            s.visible = true
+        }
+        94 => { s.visible = true }
+        100 => {
+            let top = vm.stack.pop_slot()?
+            let below = vm.stack.pop_slot()?
+            if top is .Assignment(_) || below is .Assignment(_) { fail bc_invalid() }
+            vm.stack.slots.push(move top)
+            vm.stack.slots.push(move below)
+        }
+        102 => vm_switch(mut s,mut vm,inst)?
+        103 => {
+            let value = take_operand(s.heap,mut vm.stack)?
+            return .Some(request_return(s,vm.env,move value)?)
+        }
+        123 => vm_guard(mut s,mut vm,inst)?
+        // Link instructions maintain GNU R's reference counts. Operands
+        // here are owned buffers and immutable handles. The verifier tracks
+        // the balanced stack protection scopes without creating fake values.
+        124 | 125 | 126 | 127 | 128 => {}
+        _ => fail bc_invalid()
+    }
+    .None
+}
+
+priv fn vm_run_instruction(mut s: Runtime, mut vm: GnuVm, inst: Instruction) -> Option<Value> fails { Error, Jump } {
+    vm_step(mut s,mut vm,inst) catch {
+        Error { message,call } => {
+            let location = call.clone()
+            if location.is_empty() && inst.a < s.gnu_code[vm.code].constants.len() &&
+                (inst.op is 3 | 11 | 38 | 39 | 40 | 88 | 89 | 90 | 91 | 98 | 99 | 102) {
+                let expr = s.gnu_code[vm.code].constants[inst.a]
+                if expr.kind == .Language { location = deparse_value(expr) }
+            }
+            .Some(raise_eval_error(mut s,vm.env,Error { message,call: move location })?)
+        }
+        _ => ?
+    }
+}
+
+priv fn execute_plan(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
+    if id >= s.plans.len() || s.plans[id].code.is_empty() { fail Error { message: "expired compiled expression" } }
+    if s.depth >= 160 { fail Error { message: "evaluation nested too deeply" } }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    s.depth += 1
+    defer { s.depth -= 1 }
+    let loop_base = s.loop_scopes.len()
+    defer { s.loop_scopes.truncate(loop_base) }
+    let root_base = s.vm_roots.len()
+    defer { s.vm_roots.truncate(root_base) }
+    let vm = GnuVm { env,code: s.plans[id].bytecode }
+    if vm.code >= s.gnu_code.len() || s.gnu_code[vm.code].plan != .Some(id) { fail bc_invalid() }
+    s.visible = true
+    loop {
+        vm_sync_roots(mut s.vm_roots,root_base,mut vm.stack)
+        evaluation_step(mut s)?
+        let index = bc_target(s.plans[id],vm.pc)?
+        let inst = s.plans[id].code[index]
+        if s.debugger.instructions && s.frames[env].stepping { debug_instruction(mut s,env,vm.pc,inst.op)? }
+        let result = vm_run_instruction(mut s,mut vm,inst) catch {
+            Jump.Break(target) if target == env && !vm.loops.is_empty() => {
+                vm_unwind_loop(mut s,mut vm,true)?
+                continue
+            }
+            Jump.Next(target) if target == env && !vm.loops.is_empty() => {
+                vm_unwind_loop(mut s,mut vm,false)?
+                continue
+            }
+            _ => ?
+        }
+        if result is .Some(x) { return x.clone() }
+        if vm.pc < inst.next {
+            vm_sync_roots(mut s.vm_roots,root_base,mut vm.stack)
+            trim_binding_heap(mut s)
+        }
+    }
+}
+
+// Level three also compiles loops entered directly from the top level.
+// Nested loops are part of the surrounding plan, including their targets.
+priv fn eval_submission(mut s: Runtime, node: u64) -> Value fails { Error, Jump } {
+    if s.frames[0].stepping || debugging_source(s) { return eval_statement(mut s,0,node)? }
+    if s.jit_level == 3 && s.code[node].kind == .Call && !s.code[node].args.is_empty() {
+        let head = s.code[s.code[node].args[0]]
+        if head.kind == .Symbol && (head.text is "while" | "repeat" | "for") {
+            let source = quoted(mut s,0,node,"quote",0)?
+            let code = emit_gnu_code(mut s,source)?
+            let .Some(plan) = s.gnu_code[code].plan else { fail bc_invalid() }
+            return execute_plan(mut s,0,plan)?
+        }
+    }
+    eval(mut s,0,node)?
+}

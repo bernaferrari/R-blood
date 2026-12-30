@@ -1,0 +1,430 @@
+namespace rblood
+
+pub fn storage_name(kind: Type) -> str {
+    match kind {
+        .Null => "NULL"
+        .Raw => "raw"
+        .Logical => "logical"
+        .Integer => "integer"
+        .Double => "double"
+        .Complex => "complex"
+        .Character => "character"
+        .List => "list"
+        .Closure => "closure"
+        .Builtin => "builtin"
+        .Environment => "environment"
+        .ExternalPtr => "externalptr"
+        .WeakRef => "weakref"
+        .Symbol | .Missing => "symbol"
+        .Language => "language"
+        .Expression => "expression"
+    }
+}
+
+pub fn class_names(v: Value) -> Vec<str> {
+    if !v.classes.is_empty() { return v.classes.clone() }
+    if v.formal && v.s4 { return ["S4"] }
+    if v.formal { return ["object"] }
+    if v.dots { return ["..."] }
+    if v.pairlist { return ["pairlist"] }
+    if v.dim.len() == 2 { return ["matrix", "array"] }
+    if !v.dim.is_empty() { return ["array"] }
+    if !v.dim.is_empty() { return ["array"] }
+    match v.kind {
+        .Double => ["numeric"]
+        .Builtin | .Closure => ["function"]
+        .Language => ["call"]
+        .Symbol | .Missing => ["name"]
+        _ => [storage_name(v.kind)]
+    }
+}
+
+priv fn vector_type(mode: str) -> Type fails { Error } {
+    match mode {
+        "logical" => .Logical
+        "integer" => .Integer
+        "numeric" | "double" => .Double
+        "character" => .Character
+        "raw" => .Raw
+        "complex" => .Complex
+        "list" => .List
+        _ => fail Error { message: "vector: cannot make a vector of mode '$mode'." }
+    }
+}
+
+priv fn vector_rank(kind: Type) -> u64 {
+    match kind {
+        .Null => 0
+        .Raw => 1
+        .Logical => 2
+        .Integer => 3
+        .Double => 4
+        .Complex => 5
+        .Character => 6
+        _ => 7
+    }
+}
+
+priv fn common_type(a: Type, b: Type) -> Type {
+    let rank = std.num.max(vector_rank(a), vector_rank(b))
+    if rank == 7 { return .List }
+    if vector_rank(a) == rank { a } else { b }
+}
+
+priv fn checked_length(n: f64) -> u64 fails { Error } {
+    if !std.f64.is_finite(n) || n < 0.0 || n > MAX_LENGTH.to_f64() {
+        fail Error { message: "invalid length" }
+    }
+    n.to_u64()
+}
+
+priv fn numeric_arg(args: Vec<Value>, names: Vec<str>, key: str, position: u64, fallback: f64) -> f64 {
+    let .Some(i) = argument(names, key, position) else { return fallback }
+    if args[i].is_na(0) { return std.f64.NAN }
+    args[i].nums.get_cloned(0) ?? fallback
+}
+
+priv fn string_arg(args: Vec<Value>, names: Vec<str>, key: str, position: u64, fallback: str) -> str {
+    let .Some(i) = argument(names, key, position) else { return fallback.clone() }
+    if args[i].len() == 0 { return fallback.clone() }
+    args[i].text(0)
+}
+
+priv fn empty_vector(kind: Type, n: u64) -> Value {
+    match kind {
+        .List | .Expression => Value { kind, items: Vec.filled(n, Value {}) }
+        .Character => Value { kind, strings: Vec.filled(n, "") }
+        .Complex => Value { kind, nums: Vec.filled(n, 0.0), imag: Vec.filled(n, 0.0) }
+        _ => Value { kind, nums: Vec.filled(n, 0.0) }
+    }
+}
+
+priv fn append_na(mut out: Value) {
+    if out.kind is .Null { return }
+    if out.kind is .List | .Language | .Expression { out.items.push(Value {}); return }
+    if out.kind != .Raw { out.mark_na(out.len()) }
+    if out.kind is .Character { out.strings.push("") } else { out.nums.push(0.0) }
+    if out.kind is .Complex { out.imag.push(0.0) }
+}
+
+priv fn is_missing_level(v: Value, i: u64) -> bool {
+    v.missing_level is .Some(k) && i < v.nums.len() && v.nums[i] == (k + 1).to_f64()
+}
+
+priv fn factor_label(v: Value, i: u64) -> str {
+    if v.classes.contains("factor") && i < v.nums.len() && !v.is_na(i) {
+        let code = v.nums[i]
+        if code >= 1.0 && code <= v.levels.len().to_f64() {
+            return v.levels[code.to_u64() - 1].clone()
+        }
+    }
+    v.text(i)
+}
+
+/// Append a single element, coercing into the destination's storage mode.
+/// Out-of-range selections share the same typed NA path as missing subscripts.
+priv fn append_element(mut out: Value, v: Value, i: u64) {
+    if i >= v.len() { append_na(mut out); return }
+    if out.kind is .List | .Language | .Expression { out.items.push(v.at(i)); return }
+    if v.custom.is_some() { append_element(mut out,v.at(i),0); return }
+    if v.is_na(i) {
+        if out.kind==.Complex && v.kind==.Complex {
+            out.mark_na(out.len())
+            out.nums.push(v.nums[i])
+            out.imag.push(v.imag[i])
+        } else if out.kind is .Complex && v.kind != .Complex {
+            out.mark_na(out.len())
+            out.nums.push(std.f64.from_bits(NA_REAL_BITS))
+            out.imag.push(0.0)
+        } else {
+            append_na(mut out)
+        }
+        return
+    }
+    if out.kind is .Character {
+        let index = out.strings.len()
+        out.strings.push(v.text(i))
+        copy_string_meta(mut out, index, v, i)
+        return
+    }
+    if v.kind is .List && v.items[i].len() == 1 {
+        append_element(mut out, v.items[i], 0)
+        return
+    }
+    if out.kind==.Complex && v.kind==.Character {
+        if parse_table_complex(v.text(i),".") is .Some(parts) {
+            let (real,imag)=parts
+            out.nums.push(real)
+            out.imag.push(imag)
+            return
+        }
+    }
+    let n = if v.kind is .Character {
+        let s = v.text(i).trim()
+        if out.kind is .Logical {
+            match s {
+                "TRUE" | "true" | "True" | "T" => 1.0
+                "FALSE" | "false" | "False" | "F" => 0.0
+                _ => { append_na(mut out); return }
+            }
+        } else {
+            if parse_hex_numeric(s) is .Some(hx) { hx }
+            else { std.num.parse_f64(s) catch { std.Malformed { .. } => { append_na(mut out); return } } }
+        }
+    } else {
+        if v.mapping.is_some() || v.sequence.is_some() { v.numeric_at(i) } else { v.nums.get_cloned(i) ?? std.f64.NAN }
+    }
+    match out.kind {
+        .Logical => {
+            let im = if v.kind == .Complex { v.imag.get_cloned(i) ?? 0.0 } else { 0.0 }
+            if std.f64.is_nan(n) || std.f64.is_nan(im) { append_na(mut out) }
+            else { out.nums.push(if n != 0.0 || im != 0.0 { 1.0 } else { 0.0 }) }
+        }
+        .Raw => out.nums.push(if n >= 0.0 && n < 256.0 { n.trunc() } else { 0.0 })
+        .Integer => {
+            let im = if v.kind == .Complex { v.imag.get_cloned(i) ?? 0.0 } else { 0.0 }
+            if !std.f64.is_nan(n) && !std.f64.is_nan(im) && n > -2147483648.0 && n < 2147483648.0 { out.nums.push(n.trunc()) }
+            else { append_na(mut out) }
+        }
+        .Complex => {
+            out.nums.push(n)
+            out.imag.push(v.imag.get_cloned(i) ?? 0.0)
+        }
+        .Double => {
+            if v.kind == .Complex {
+                let im = v.imag.get_cloned(i) ?? 0.0
+                if std.f64.is_nan(n) || std.f64.is_nan(im) { append_na(mut out) }
+                else { out.nums.push(n) }
+            } else {
+                out.nums.push(n)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn coerce_vector(v: Value, kind: Type) -> Value {
+    if v.kind == kind && v.is_reference() { return v.clone() }
+    if kind==.Character && recursive_value(v) { return recursive_characters(v) }
+    if kind == .Logical && v.classes.contains("factor") {
+        return coerce_vector(coerce_vector(v, .Character), .Logical)
+    }
+    let out = Value { kind,compact: v.compact && (kind is .Integer | .Double) }
+    for i in 0..v.len() {
+        if kind is .Character && v.classes.contains("factor") && !v.is_na(i) {
+            if is_missing_level(v, i) { append_na(mut out) }
+            else {
+                out.strings.push(factor_label(v,i))
+                let code=v.nums[i]
+                if code>=1.0 && code<=v.level_raw.len().to_f64() && !v.level_raw[code.to_u64()-1].is_empty() {
+                    set_raw_slot(mut out,i,v.level_raw[code.to_u64()-1])
+                }
+            }
+        } else {
+            append_element(mut out, v, i)
+        }
+    }
+    out
+}
+
+priv fn element_name(outer: str, inner: str, n: u64, i: u64) -> str {
+    if outer.is_empty() { return inner.clone() }
+    if !inner.is_empty() { return "$outer.$inner" }
+    if n == 1 { return outer.clone() }
+    "$outer${i + 1}"
+}
+
+pub fn concatenate(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let keep_names = numeric_arg(args, names, "use.names", std.u64.MAX, 1.0) != 0.0
+    let any_data = false
+    let all_factors = true
+    let all_ordered = true
+    let f_named = false
+    for i in 0..args.len() {
+        let tag = names.get_cloned(i) ?? ""
+        if tag == "use.names" || tag == "recursive" { continue }
+        if args[i].kind is .Missing { fail Error { message: "argument ${i + 1} is empty" } }
+        if args[i].kind == .Null { continue }
+        any_data = true
+        if !args[i].classes.contains("factor") { all_factors = false; break }
+        if !args[i].classes.contains("ordered") { all_ordered = false }
+        if !tag.is_empty() || !args[i].names.is_empty() { f_named = true }
+    }
+    if any_data && all_factors {
+        let combined: Vec<str> = []
+        let lset: Set<str> = Set.new()
+        for i in 0..args.len() {
+            let tag = names.get_cloned(i) ?? ""
+            if tag == "use.names" || tag == "recursive" || args[i].kind == .Null { continue }
+            for lv in args[i].levels {
+                if lset.insert(lv.clone()) { combined.push(lv.clone()) }
+            }
+        }
+        let lmap: Map<str, f64> = Map.new()
+        for k in 0..combined.len() { lmap.insert(combined[k].clone(), (k + 1).to_f64()) }
+        let out = Value { kind: .Integer, classes: if all_ordered { ["ordered", "factor"] } else { ["factor"] }, levels: combined }
+        for i in 0..args.len() {
+            let tag = names.get_cloned(i) ?? ""
+            if tag == "use.names" || tag == "recursive" || args[i].kind == .Null { continue }
+            for j in 0..args[i].len() {
+                if args[i].is_na(j) { append_na(mut out) }
+                else if lmap.lookup(factor_label(args[i], j)) is .Some(code) { out.nums.push(code) }
+                else { append_na(mut out) }
+                if keep_names && f_named {
+                    if tag.is_empty() && j < args[i].names.len() { copy_selected_name(mut out, args[i], j) }
+                    else { out.names.push(element_name(tag, args[i].names.get_cloned(j) ?? "", args[i].len(), j)) }
+                }
+            }
+        }
+        return out
+    }
+    let kind: Type = .Null
+    let length: u64 = 0
+    let named = false
+    for i in 0..args.len() {
+        let tag = names.get_cloned(i) ?? ""
+        if tag == "use.names" || tag == "recursive" { continue }
+        if args[i].kind is .Missing { fail Error { message: "argument ${i + 1} is empty" } }
+        kind = common_type(kind, args[i].kind)
+        length += if args[i].kind==.Language { 1 } else { args[i].len() }
+        if length > MAX_LENGTH { fail Error { message: "vector too large" } }
+        if !tag.is_empty() || (args[i].kind!=.Language && !args[i].names.is_empty()) { named = true }
+        if !named && args[i].kind != .Language && args[i].dim.len() == 1 &&
+            args[i].attrs.get_view("dimnames") is .Some(dn) && dn.kind == .List &&
+            !dn.items.is_empty() && dn.items[0].kind == .Character && dn.items[0].len() == args[i].len() {
+            named = true
+        }
+    }
+    let out = Value { kind }
+    for i in 0..args.len() {
+        let tag = names.get_cloned(i) ?? ""
+        if tag == "use.names" || tag == "recursive" { continue }
+        if args[i].kind==.Language {
+            out.items.push(args[i].clone())
+            if keep_names && named { out.names.push(tag.clone()) }
+            continue
+        }
+        for j in 0..args[i].len() {
+            append_element(mut out, args[i], j)
+            if keep_names && named {
+                if tag.is_empty() && j<args[i].names.len() { copy_selected_name(mut out,args[i],j) }
+                else if tag.is_empty() && args[i].names.is_empty() && args[i].dim.len() == 1 &&
+                    args[i].attrs.get_view("dimnames") is .Some(dn) && dn.kind == .List &&
+                    !dn.items.is_empty() && dn.items[0].kind == .Character && j < dn.items[0].len() {
+                    out.names.push(dn.items[0].strings[j].clone())
+                    if dn.items[0].is_na(j) {
+                        while out.name_na.len() < out.names.len() - 1 { out.name_na.push(false) }
+                        out.name_na.push(true)
+                    } else if !out.name_na.is_empty() {
+                        out.name_na.push(false)
+                    }
+                }
+                else { out.names.push(element_name(tag,args[i].names.get_cloned(j) ?? "",args[i].len(),j)) }
+            }
+        }
+    }
+    out
+}
+
+priv fn named_list(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let out = Value { kind: .List, items: args.clone() }
+    for name in names {
+        if !name.is_empty() { out.names = names.clone(); break }
+    }
+    out
+}
+
+priv fn make_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "c" {
+        let out = concatenate(args, names)?
+        if !args.is_empty() && args[0].classes.contains("noquote") { out.classes = ["noquote"] }
+        return out
+    }
+    if name == "single" {
+        let out = empty_vector(.Double, checked_length(numeric_arg(args, names, "length", 0, 0.0))?)
+        out.attrs.insert("Csingle", logical(true))
+        return out
+    }
+    if name == "list" { return named_list(args, names)? }
+    if name == "pairlist" { return make_pairs(args,names)? }
+    if name == "complex" { return complex_vector(args, names)? }
+    let mode = if name == "vector" { string_arg(args, names, "mode", 0, "logical") } else { name.clone() }
+    let pos: u64 = if name == "vector" { 1 } else { 0 }
+    let requested = numeric_arg(args, names, "length", pos, 0.0)
+    if requested>MAX_LENGTH.to_f64() && !(mode is "pairlist" | "expression") {
+        let kind = vector_type(mode)?
+        return constant_runs(empty_vector(kind,1),compact_count(requested)?)?
+    }
+    let n = checked_length(requested)?
+    if mode=="pairlist" {
+        if n==0 { return Value {} }
+        return Value { kind:.List,items:Vec.filled(n,Value {}),pairlist:true }
+    }
+    if mode=="expression" { return as_expression(Vec.filled(n,Value {}),[]) }
+    empty_vector(vector_type(mode)?, n)
+}
+
+priv fn complex_vector(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let slots = match_evaluated(["length.out", "real", "imaginary", "modulus", "argument"], args, names)?
+    let polar = slots[3].is_some() || slots[4].is_some()
+    if !polar {
+        let n: u64 = if slots[0] is .Some(i) {
+            let lv = coerce_vector(args[i], .Double)
+            if lv.len() == 0 || lv.is_na(0) { fail Error { message: "invalid length" } }
+            checked_length(lv.nums[0].trunc())?
+        } else { 0u64 }
+        let re = if slots[1] is .Some(i) { coerce_vector(args[i], .Double) } else { Value {} }
+        let im = if slots[2] is .Some(i) { coerce_vector(args[i], .Double) } else { Value {} }
+        let total = std.num.max(n, std.num.max(re.len(), im.len()))
+        let out = Value { kind: .Complex }
+        for k in 0..total {
+            let r_na = re.len() > 0 && re.is_na(k % re.len())
+            let i_na = im.len() > 0 && im.is_na(k % im.len())
+            if r_na && i_na { append_na(mut out); continue }
+            if r_na || i_na {
+                let r = if r_na { std.f64.from_bits(NA_REAL_BITS) } else if re.len() > 0 { re.nums[k % re.len()] } else { 0.0 }
+                let v = if i_na { std.f64.from_bits(NA_REAL_BITS) } else if im.len() > 0 { im.nums[k % im.len()] } else { 0.0 }
+                out.mark_na(out.len())
+                out.nums.push(r)
+                out.imag.push(v)
+                continue
+            }
+            let r = if re.len() > 0 { re.nums[k % re.len()] } else { 0.0 }
+            let v = if im.len() > 0 { im.nums[k % im.len()] } else { 0.0 }
+            out.nums.push(r)
+            out.imag.push(v)
+        }
+        return out
+    }
+    let m = if slots[3] is .Some(i) { coerce_vector(args[i], .Double) } else { number(1.0) }
+    let a = if slots[4] is .Some(i) { coerce_vector(args[i], .Double) } else { number(0.0) }
+    let len_out: u64 = if slots[0] is .Some(i) {
+        let lv = coerce_vector(args[i], .Double)
+        if lv.len() == 0 { 0u64 }
+        else {
+            let v = lv.nums[0]
+            if lv.is_na(0) || !std.f64.is_finite(v) || v < 0.0 || v > MAX_LENGTH.to_f64() {
+                fail Error { message: "invalid 'length.out' value" }
+            }
+            v.trunc().to_u64()
+        }
+    } else { 0u64 }
+    let total = std.num.max(len_out, std.num.max(m.len(), a.len()))
+    let out = Value { kind: .Complex }
+    for k in 0..total {
+        if m.len() == 0 || a.len() == 0 { append_na(mut out); continue }
+        let mi = k % m.len()
+        let ai = k % a.len()
+        if m.is_na(mi) || a.is_na(ai) { append_na(mut out); continue }
+        let u = m.nums[mi]
+        let v = a.nums[ai]
+        out.nums.push(u * v.cos())
+        out.imag.push(u * v.sin())
+    }
+    out
+}
+
+test "complex strings distinguish exponent signs from imaginary separators" {
+    let s=Session.new()
+    let _ = s.run("z <- c(100+1e9i,1e-2-1e-5i);stopifnot(all(as.complex(as.character(z))==z),identical(4i,as.complex('+4.i')));tools::assertWarning(as.complex('12irene'))")?
+}

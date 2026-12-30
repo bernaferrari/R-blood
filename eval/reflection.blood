@@ -1,0 +1,382 @@
+namespace rblood
+
+priv fn builtin_formals(name: str) -> Option<Value> {
+    let missing = Value { kind: .Missing }
+    match name {
+        "rep.int" => .Some(Value { kind:.List,pairlist:true,names:["x","times"],items:[missing.clone(),missing] })
+        "identity" | "force" => .Some(Value { kind: .List, pairlist: true, names: ["x"], items: [missing] })
+        "return" => .Some(Value { kind: .List, pairlist: true, names: ["value"], items: [missing] })
+        "identical" => .Some(Value {
+            kind: .List, pairlist: true,
+            names: ["x", "y", "num.eq", "single.NA", "attrib.as.set", "ignore.bytecode", "ignore.environment", "ignore.srcref", "extptr.as.ref"],
+            items: [missing.clone(), missing, logical(true), logical(true), logical(true), logical(true), logical(false), logical(true), logical(false)]
+        })
+        _ => primitive_formals(name)
+    }
+}
+
+priv fn is_reflection_builtin(name: str) -> bool {
+    name is "body<-" | "formals<-" | "environment<-" | "as.function" | "as.function.default" | "as.list.function" |
+        "asOneSidedFormula" | "all.names" | "all.vars" | "get_all_vars" | "removeSource" |
+        "eval.parent" | "match.call" | "match.fun" | "enquote" | "args" | "formalArgs"
+}
+
+priv fn walk_symbols(x: Value, functions: bool, unique: bool, limit: u64, mut result: Value, depth: u64) fails { Error } {
+    if depth >= 160 { fail Error { message: "expression nested too deeply" } }
+    if result.len() >= limit { return }
+    if x.kind == .Symbol {
+        let key = x.text(0)
+        if !unique || !result.strings.contains(key) { result.strings.push(key.clone()) }
+        return
+    }
+    if !(x.kind is .Language | .Expression) { return }
+    let start: u64 = if x.kind == .Language && !functions { 1 } else { 0 }
+    for i in start..x.items.len() {
+        if result.len() >= limit { break }
+        walk_symbols(x.items[i],functions,unique,limit,mut result,depth+1)?
+    }
+}
+
+priv fn language_symbols(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let functions = if argument(names, "functions", 1) is .Some(fi) {
+        let fv = coerce_vector(args[fi], .Logical)
+        fv.len() > 0 && !fv.is_na(0) && fv.nums[0] != 0.0
+    } else { name == "all.names" }
+    let unique = if argument(names, "unique", 3) is .Some(ui) {
+        let uv = coerce_vector(args[ui], .Logical)
+        uv.len() > 0 && (uv.is_na(0) || uv.nums[0] != 0.0)
+    } else { name == "all.vars" }
+    let limit: u64 = if argument(names, "max.names", 2) is .Some(mi) {
+        let mv = coerce_vector(args[mi], .Integer)
+        if mv.len() == 0 || mv.is_na(0) { 0u64 }
+        else {
+            let n = mv.nums[0]
+            if n == -1.0 || !n.is_finite() { MAX_LENGTH }
+            else { n.clamp(0.0, MAX_LENGTH.to_f64()).to_u64() }
+        }
+    } else { MAX_LENGTH }
+    let result = Value { kind: .Character }
+    walk_symbols(args[0],functions,unique,limit,mut result,0)?
+    result
+}
+
+priv fn remove_source_attrs(mut x: Value, depth: u64) fails { Error } {
+    if depth >= 160 { fail Error { message: "expression nested too deeply" } }
+    for key in ["srcref","wholeSrcref","srcfile"] { let _ = x.attrs.remove(key) }
+    if x.kind == .Language && x.items.len()==4 && x.items[0].kind == .Symbol && x.items[0].text(0)=="function" {
+        x.items[3]=Value {}
+    }
+    if x.kind is .Expression | .Language || x.pairlist {
+        for child in mut x.items { remove_source_attrs(mut child,depth+1)? }
+    }
+}
+
+priv fn closure_parts(mut s: Runtime, x: Value) -> Value fails { Error, Jump } {
+    if x.kind != .Closure || x.id >= s.closures.len() { fail Error { message: "argument is not a function" } }
+    let closure = s.closures[x.id]
+    quoted(mut s,closure.env,closure.node,"quote",0)?
+}
+
+priv fn build_function(mut s: Runtime, scope: u64, params: Value, body: Value) -> Value fails { Error, Jump } {
+    let code = as_call([symbol("function"),params.clone(),body.clone()],[])?
+    eval_language(mut s,scope,code)?
+}
+
+priv fn change_function(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.len() < 2 { fail Error { message: "replacement value is missing" } }
+    let old = args[0]
+    let replacement = args[args.len()-1].clone()
+    if name == "body<-" && replacement.kind == .Expression {
+        if replacement.items.is_empty() { fail Error { message: "subscript out of bounds" } }
+        if replacement.len() > 1 { signal(mut s,"warning","using the first element of 'value' of type \"expression\"")? }
+        replacement = replacement.items[0].clone()
+    }
+    if name=="environment<-" && old.kind==.Builtin {
+        if replacement.kind!=.Null { signal(mut s,"warning","setting the environment of a primitive function is deprecated")? }
+        return old.clone()
+    }
+    if name == "environment<-" && old.kind != .Closure {
+        let changed = old.clone()
+        set_attribute(mut changed,".Environment",replacement)?
+        return changed
+    }
+    if (name is "body<-" | "formals<-") && old.kind != .Closure {
+        // A native procedure exposes NULL for both body and formals.
+        if old.kind == .Builtin && replacement.kind == .Null && args.len()==2 { return old.clone() }
+        if old.kind != .Builtin {
+            signal(mut s, "warning", "'fun' is not a function")?
+        }
+        let target_env: u64 = if argument(names, "envir", std.u64.MAX) is .Some(ei) && args[ei].kind == .Environment {
+            args[ei].id
+        } else if args.len() >= 3 && args[1].kind == .Environment {
+            args[1].id
+        } else { env }
+        if name == "body<-" {
+            return build_function(mut s, target_env, Value { kind: .List, pairlist: true }, replacement)?
+        }
+        return build_function(mut s, target_env, replacement.clone(), Value {})?
+    }
+    let definition = closure_parts(mut s,old)?
+    let scope = s.closures[old.id].env
+    if name == "environment<-" {
+        if replacement.kind != .Environment { fail Error { message: "replacement object is not an environment" } }
+        scope = replacement.id
+    }
+    if name is "body<-" | "formals<-" {
+        if argument(names,"envir",1) is .Some(k) && k+1 < args.len() {
+            if args[k].kind != .Environment { fail Error { message: "invalid environment" } }
+            scope = args[k].id
+        }
+    }
+    let params = if name == "formals<-" { replacement.clone() } else { definition.items[1].clone() }
+    let body = if name == "body<-" { replacement.clone() } else { definition.items[2].clone() }
+    let result = build_function(mut s,scope,params,body)?
+    result.s4 = old.s4
+    result.formal = old.formal
+    result.classes = old.classes.clone()
+    result.attrs = old.attrs.clone()
+    result
+}
+
+priv fn function_list(mut s: Runtime, x: Value) -> Value fails { Error, Jump } {
+    if x.kind == .Builtin {
+        if !x.strings.is_empty() && x.strings[0] == "as.list" {
+            let body = as_call([symbol("UseMethod"), string("as.list")], [])?
+            return Value { kind: .List, names: ["x", "...", ""], items: [Value { kind: .Missing }, Value { kind: .Missing }, body] }
+        }
+        return Value { kind: .List, items: [Value {}] }
+    }
+    let definition = closure_parts(mut s,x)?
+    let result = Value { kind: .List, names: definition.items[1].names.clone(), items: definition.items[1].items.clone() }
+    if !result.names.is_empty() { result.names.push("") }
+    result.items.push(definition.items[2].clone())
+    result
+}
+
+// Pre-evaluated arguments have no separate syntax node. Ordinary promises
+// keep their original expression independently of their cached value.
+priv fn direct_promise_value(p: Promise) -> Option<Sexp> {
+    if p.lazy_record.is_some() || (p.node == 0 && p.env == 0) { return p.result }
+    .None
+}
+
+priv fn promise_expression(mut s: Runtime, p: u64) -> Value fails { Error, Jump } {
+    let promise = s.promises[p].clone()
+    if direct_promise_value(promise) is .Some(handle) { return heap_value(s.heap,handle)? }
+    if promise.lazy_record.is_some() { return symbol("<lazy-load>") }
+    if promise.node >= s.code.len() { fail stale_sexp() }
+    quoted(mut s,promise.env,promise.node,"quote",0)?
+}
+
+// match.call expands the first literal ... in the caller's frame. Unlike
+// ordinary argument collection this substitutes ..n for unevaluated syntax,
+// keeping a forwarded argument's identity without forcing its promise.
+priv fn invocation_actuals(mut s: Runtime, caller: u64, call: rblood.syntax.Node) -> Vec<Actual> fails { Error, Jump } {
+    let out: Vec<Actual> = []
+    let expanded = false
+    for i in 1..call.args.len() {
+        let id = call.args[i]
+        if s.code[id].kind == .Symbol && s.code[id].text == "..." {
+            if expanded { continue }
+            expanded = true
+            let frame = dots_frame(s,caller)?
+            let dots = s.frames[frame].dots.clone()
+            for j in 0..dots.len() {
+                let promise = dots[j].promise
+                let x = promise_expression(mut s,promise)?
+                if s.promises[promise].absent || x.kind is .Language | .Symbol | .Missing | .Null {
+                    x = symbol("..${j+1}")
+                }
+                out.push(value_actual(mut s,dots[j].name,move x)?)
+            }
+        } else {
+            out.push(Actual { name: call.names[i-1].clone(), promise: s.promises.len() })
+            s.promises.push(Promise { node: id, env: caller, absent: s.code[id].kind == .Missing })
+        }
+    }
+    out
+}
+
+priv fn matched_invocation(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let parameters = match_evaluated(["definition","call","expand.dots","envir"],args,names)?
+    let definition = if parameters[0] is .Some(i) && !(args[i].kind is .Null | .Missing) {
+        if args[i].kind != .Closure { fail Error { message: "invalid 'definition' argument" } }
+        args[i].id
+    } else {
+        let .Some(active) = s.frames[env].function_id else { fail Error { message: "invalid 'definition' argument" } }
+        active
+    }
+    if definition >= s.closures.len() { fail stale_sexp() }
+    let formals = s.code[s.closures[definition].node].names.clone()
+    let expand = if parameters[2] is .Some(i) && args[i].kind != .Missing { condition_true(args[i])? } else { true }
+    let caller = if parameters[3] is .Some(i) && args[i].kind != .Missing {
+        if args[i].kind != .Environment || args[i].id >= s.frames.len() { fail Error { message: "'envir' must be an environment" } }
+        args[i].id
+    } else { caller_scope(s,env,1) }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals = s.frames[env].actuals.clone()
+    let invocation = s.frames[env].invocation
+    if parameters[1] is .Some(i) && args[i].kind != .Missing {
+        let source = if args[i].kind == .Expression { args[i].items.get_cloned(0) ?? Value {} } else { args[i].clone() }
+        if source.kind != .Language { fail Error { message: "invalid 'call' argument" } }
+        let root = install_language(mut s,source,0)?
+        let node = s.code[root].clone()
+        if node.kind != .Call { fail Error { message: "invalid 'call' argument" } }
+        actuals = invocation_actuals(mut s,caller,node)?
+        invocation = .Some(root)
+    } else if invocation is .Some(root) && root < s.code.len() {
+        let call = s.code[root].clone()
+        for i in 1..call.args.len() {
+            let arg = call.args[i]
+            if s.code[arg].kind == .Symbol && s.code[arg].text == "..." && dots_scope(s,caller).is_some() {
+                actuals = invocation_actuals(mut s,caller,call)?
+                break
+            }
+        }
+    }
+    let .Some(id) = invocation else { fail Error { message: "missing call" } }
+    if id >= s.code.len() || s.code[id].kind != .Call || s.code[id].args.is_empty() { fail Error { message: "invalid 'call' argument" } }
+    let head = s.code[id].args[0]
+    let items: Vec<Value> = [quoted(mut s,env,head,"quote",0)?]
+    let labels: Vec<str> = [""]
+    let matches = checked_arguments(s,formals,actuals)?
+    let slots = matches.slots
+    for j in 0..formals.len() {
+        if formals[j] == "..." {
+            let extra = Value { kind: .List, pairlist: true }
+            for i in 0..actuals.len() {
+                if matches.consumed[i] { continue }
+                let expr = promise_expression(mut s,actuals[i].promise)?
+                if expand {
+                    items.push(move expr)
+                    labels.push(actuals[i].name.clone())
+                } else { model_add(mut extra,actuals[i].name,move expr) }
+            }
+            if extra.len() > 0 { items.push(move extra); labels.push("...") }
+        } else if slots[j] is .Some(i) && !s.promises[actuals[i].promise].absent {
+            items.push(promise_expression(mut s,actuals[i].promise)?)
+            labels.push(formals[j].clone())
+        }
+    }
+    as_call(move items,move labels)?
+}
+
+priv fn reflection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "match.call" { return matched_invocation(mut s,env,args,names)? }
+    if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
+    let x = args[0]
+    match name {
+        "enquote" => enquote_value(x)?
+        "all.vars" | "all.names" => language_symbols(name,args,names)?
+        "removeSource" => {
+            let copy = x.clone()
+            remove_source_attrs(mut copy,0)?
+            copy
+        }
+        "eval.parent" => {
+            let slots = match_evaluated(["expr","n"],args,names)?
+            let .Some(i) = slots[0] else { fail Error { message: "missing 'expr' argument" } }
+            let n = if slots[1] is .Some(j) { stack_index(args[j],"n")? } else { 1i64 }
+            if n < 0 { fail Error { message: "invalid 'n' value" } }
+            let scope = caller_scope(s,env,n.to_u64())
+            eval_in_scope(mut s,env,[args[i].clone(),Value { kind: .Environment,id: scope }],["",""])?
+        }
+        "match.fun" => {
+            if x.kind is .Closure | .Builtin { return x.clone() }
+            if !(x.kind is .Character | .Symbol) || x.len() != 1 { fail Error { message: "invalid 'FUN' argument" } }
+            let descend = io_flag(args,names,"descend",1,true)
+            let sym = x.text(0)
+            let search = if !descend { caller_scope(s, env, 1) } else { env }
+            let found = lookup_symbol(mut s,search,sym,false) catch { _ => Value { kind: .Missing } }
+            if found.kind == .Missing {
+                found = lookup_symbol(mut s,search,sym,true)?
+            }
+            if !(found.kind is .Closure | .Builtin) { fail Error { message: "found non-function '${found.text(0)}'" } }
+            found
+        }
+        "as.list.function" => function_list(mut s,x)?
+        "as.function" | "as.function.default" => {
+            if x.kind is .Closure | .Builtin { return x.clone() }
+            if x.kind != .List || x.items.is_empty() { fail Error { message: "list argument expected" } }
+            let target = if argument(names,"envir",1) is .Some(i) && args[i].kind == .Environment { args[i].id } else { env }
+            let n = x.items.len()-1
+            if x.names.len() < n { fail Error { message: "invalid formal argument list for \"as.function\"" } }
+            let params = Value { kind: .List, pairlist: true, names: x.names.slice(0,n), items: x.items.slice(0,n) }
+            build_function(mut s,target,params,x.items[n])?
+        }
+        "args" | "formalArgs" => {
+            let fun = function_value(mut s,env,x)?
+            if fun.kind == .Builtin {
+                let bname = fun.strings.get_cloned(0) ?? ""
+                if builtin_formals(bname) is .Some(params) {
+                    if name == "formalArgs" { return Value { kind: .Character, strings: params.names.clone() } }
+                    return build_function(mut s,0,params,Value {})?
+                }
+                return Value {}
+            }
+            if fun.kind != .Closure { return Value {} }
+            let definition = closure_parts(mut s,fun)?
+            if name == "formalArgs" { return Value { kind: .Character, strings: definition.items[1].names.clone() } }
+            build_function(mut s,0,definition.items[1],Value {})?
+        }
+        "body<-" | "environment<-" | "formals<-" => change_function(mut s,env,name,args,names)?
+        "asOneSidedFormula" => {
+            let formula = if x.kind == .Character && x.len() == 1 {
+                let text = if x.text(0).trim().starts_with("~") { x.text(0) } else { "~${x.text(0)}" }
+                formula_builtin(mut s,env,"as.formula",[string(text)],[""])?
+            } else { x.clone() }
+            if formula.kind != .Language || formula.items.len() != 2 || formula.items[0].text(0) != "~" {
+                fail Error { message: "must be a one-sided formula" }
+            }
+            formula
+        }
+        "get_all_vars" => {
+            let vars = language_symbols("all.vars",[x.clone()],[""])?
+            let data = if argument(names,"data",1) is .Some(i) { args[i].clone() } else { Value {} }
+            let mark = checkpoint(s)
+            defer release_call(mut s,mark)
+            let scope = data_mask(mut s,env,data)?
+            let values:Vec<Value> = []
+            let keys=vars.strings.clone()
+            for key in keys { values.push(lookup_symbol(mut s,scope,key,false)?) }
+            let data_pos=argument(names,"data",1)
+            let formula_pos=argument(names,"formula",0)
+            for i in 0..args.len() {
+                if formula_pos==.Some(i) || data_pos==.Some(i) { continue }
+                keys.push(names.get_cloned(i) ?? "")
+                values.push(args[i].clone())
+            }
+            let out=Value { kind:.List,classes:["data.frame"] }
+            let nr:u64=0
+            for i in 0..values.len() {
+                let value=values[i]
+                if value.classes.contains("data.frame") {
+                    nr=std.num.max(nr,frame_rows(value))
+                    for j in 0..value.items.len() {
+                        out.items.push(value.items[j].clone())
+                        out.names.push(value.names.get_cloned(j) ?? "")
+                    }
+                } else {
+                    nr=std.num.max(nr,value.dim.get_cloned(0) ?? value.len())
+                    out.items.push(value.clone())
+                    out.names.push(keys[i].clone())
+                }
+            }
+            for i in 0..out.items.len() {
+                let col=recycle_column(out.items[i],nr)?
+                out.items[i]=move col
+            }
+            let rn=attribute(data,"row.names")
+            out.attrs.insert("row.names",if rn.len()==nr { rn.clone() } else { row_numbers(nr) })
+            out
+        }
+        _ => fail Error { message: "unknown reflection operation '$name'" }
+    }
+}
+
+test "match.call preserves forwarded syntax without forcing it or duplicating dots" {
+    let s = Session.new()
+    assert s.run("f <- function(...) match.call(); g <- function(...) f(...); identical(g(a=,b=stop('lazy'),c=7),quote(f(a=..1,b=..2,c=7)))")?.nums == [1.0]
+    assert s.run("f <- function(...) match.call(call=quote(f(...,...))); identical(g(1,2),quote(f(1,2)))")?.nums == [1.0]
+}

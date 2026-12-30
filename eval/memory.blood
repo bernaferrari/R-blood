@@ -1,0 +1,178 @@
+namespace rblood
+
+// R's memory table separates the number of objects from their payload
+// cells. The SEXP heap and the evaluator share one collection boundary.
+// The heap has a single pressure limit, so the two independent GNU
+// collection thresholds are unavailable.
+priv struct Memory {
+    verbose: bool = false
+    timing: bool = false
+    times: Vec<f64> = [0.0,0.0,0.0,0.0,0.0]
+    interval: u64 = 0
+    until: u64 = 0
+    peak_nodes: u64 = 0
+    peak_cells: u64 = 0
+}
+
+priv fn value_cells(x: Value) -> u64 {
+    let cells = x.nums.len()+x.imag.len()+x.items.len()
+    for text in x.strings { cells += (text.len()+7)/8 }
+    for item in x.items { cells += value_cells(item) }
+    for key in x.attrs.keys_view() {
+        if x.attrs.get_view(key) is .Some(a) { cells += value_cells(a) }
+    }
+    cells
+}
+
+// Unlink removes a name. A connection or mapping can keep the entry alive.
+priv fn reclaim_files(mut heap: SexpHeap) {
+    let live = Vec.filled(heap.files.entries.len(),false)
+    for key in heap.files.names.keys_view() {
+        if heap.files.names.lookup(key) is .Some(i) { live[i] = true }
+    }
+    for con in heap.files.connections {
+        if con.closed { continue }
+        if con.entry is .Some(i) { live[i] = true }
+        if con.backing is .Some(i) { live[i] = true }
+        if con.outgoing is .Some(i) { live[i] = true }
+        // The listener owns pending input even if the client has closed.
+        for client in con.clients {
+            if heap.files.connections[client].outgoing is .Some(i) { live[i] = true }
+        }
+    }
+    for cell in heap.slots {
+        if cell.payload is .Mapped(m) { live[m.entry] = true }
+    }
+    for i in 0..live.len() {
+        if !live[i] { heap.files.entries[i].bytes = [] }
+    }
+}
+
+priv fn memory_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "gcinfo" {
+        if args.is_empty() { fail Error { message: "argument \"verbose\" is missing, with no default",call: "gcinfo()" } }
+        let previous = s.memory.verbose
+        if !args[0].is_na(0) { s.memory.verbose = condition_true(args[0])? }
+        return logical(previous)
+    }
+    if name is "gctorture" | "gctorture2" {
+        if name == "gctorture2" && args.is_empty() { fail Error { message: "argument \"step\" is missing, with no default",call: "gctorture2()" } }
+        let old = s.memory.interval
+        let step = checked_length(io_number(args,names,if name == "gctorture" { "on" } else { "step" },0,1.0))?
+        s.memory.interval = step
+        s.memory.until = checked_length(io_number(args,names,"wait",1,step.to_f64()))?
+        if name == "gctorture" { return logical(old != 0) }
+        return integer(old.to_i64())
+    }
+    // Request reclamation at the next statement boundary. The usage
+    // snapshot can trace reachable state while a call is still active.
+    s.resources.pending = true
+    reclaim_files(mut s.heap)
+    let live = trace_runtime(s,Value {})
+    let (heap_nodes,heap_cells) = heap_usage(s.heap)
+    let cells = std.num.max(1, heap_cells+value_cells(s.datasets)+s.random.words.len())
+    let nodes = heap_nodes+live.code.len()+live.frames.len()+live.closures.len()+live.promises.len()
+    for id in live.plans.items_view() {
+        if id >= s.plans.len() { continue }
+        let plan = s.plans[id]
+        nodes += plan.code.len()
+        cells += plan.positions.len()
+    }
+    for id in live.gnu_code.items_view() {
+        if id >= s.gnu_code.len() { continue }
+        let code = s.gnu_code[id]
+        nodes += code.constants.len()+1
+        cells += value_cells(code.words)
+        for x in code.constants { cells += value_cells(x) }
+    }
+    for id in live.literals.items_view() {
+        if id < s.literals.len() { cells += value_cells(s.literals[id]) }
+    }
+    for id in live.frames.items_view() {
+        if id >= s.frames.len() { continue }
+        let frame = s.frames[id]
+        nodes += frame.locals.len()
+        for key in frame.locals.keys_view() {
+            let .Some(binding) = frame.locals.get_view(key) else { continue }
+            match binding {
+                .Active(x) => { cells += value_cells(x) }
+                // Stored values were already counted by heap_usage.
+                .Stored(_) | .Lazy(_) => {}
+            }
+        }
+    }
+    nodes += live.pointers.len()+live.weak.len()
+    for id in live.pointers.items_view() {
+        if !pointer_live(s,id) { continue }
+        let resource = s.resources.pointers[id]
+        cells += value_cells(resource.tag)+value_cells(resource.protected)
+    }
+    for id in live.weak.items_view() {
+        if id >= s.resources.weak.len() { continue }
+        let w = s.resources.weak[id]
+        cells += value_cells(w.key)+value_cells(w.payload)+value_cells(w.finalizer)
+    }
+    for entry in s.heap.files.entries { cells += (entry.bytes.len()+7)/8 }
+    if io_flag(args,names,"reset",1,false) {
+        s.memory.peak_nodes = 0
+        s.memory.peak_cells = 0
+    }
+    s.memory.peak_nodes = std.num.max(nodes,s.memory.peak_nodes)
+    s.memory.peak_cells = std.num.max(cells,s.memory.peak_cells)
+    let out = Value { kind: .Double, dim: [2,6] }
+    let rows = Value { kind: .Character, strings: ["Ncells","Vcells"] }
+    let cols = Value { kind: .Character, strings: ["used","(Mb)","gc trigger","(Mb)","max used","(Mb)"] }
+    out.attrs.insert("dimnames",Value { kind: .List,items: [rows,cols] })
+    for pass in 0..3 {
+        let a = if pass == 0 { nodes } else { s.memory.peak_nodes }
+        let b = if pass == 0 { cells } else { s.memory.peak_cells }
+        out.nums.push(a.to_f64())
+        out.nums.push(b.to_f64())
+        out.nums.push(a.to_f64()*8.0/1048576.0)
+        out.nums.push(b.to_f64()*8.0/1048576.0)
+    }
+    if io_flag(args,names,"verbose",0,s.memory.verbose) {
+        emit_diagnostic(mut s,"Blood session retains $nodes interpreter nodes and $cells data cells\n")?
+    }
+    out
+}
+
+// The pure evaluator has no clock. An embedder with a clock can supply
+// processor, system, elapsed and child times for each collection.
+pub fn Session.record_collection_time(mut session: Session, seconds: Vec<f64>) fails { Error } {
+    if !session.runtime.memory.timing { return }
+    if seconds.len() != 5 { fail Error { message: "expected five collection times" } }
+    for x in seconds {
+        if x < 0.0 || !x.is_finite() { fail Error { message: "invalid collection time" } }
+    }
+    for i in 0..5 { session.runtime.memory.times[i] += seconds[i] }
+}
+
+priv fn gc_timing(mut memory: Memory, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    for i in 0..args.len() {
+        if args[i].kind == .Missing { fail Error { message: "argument ${i+1} is empty" } }
+    }
+    let enabled = true
+    if !args.is_empty() {
+        if !names.is_empty() && !(names[0] is "" | "o" | "on") {
+            fail Error { message: "supplied argument name '${names[0]}' does not match 'on'" }
+        }
+        let x = args[0]
+        let n = x.len()
+        let bad = "NA in coercion to boolean"
+        if !(x.kind is .Character | .Integer | .Double | .Logical | .Complex | .Raw) { fail Error { message: bad } }
+        if n > 1 { fail Error { message: "'length = $n' in coercion to 'logical(1)'" } }
+        if n == 0 || x.is_na(0) || x.is_nan(0) { fail Error { message: bad } }
+        if x.kind == .Character {
+            enabled = match x.strings[0] {
+                "T" | "TRUE" | "True" | "true" => true
+                "F" | "FALSE" | "False" | "false" => false
+                _ => fail Error { message: bad }
+            }
+        } else if x.kind is .Integer | .Logical | .Double | .Raw | .Complex {
+            enabled = x.numeric_at(0) != 0.0 || (x.kind == .Complex && x.imag[0] != 0.0)
+        } else { fail Error { message: bad } }
+    }
+    memory.timing = enabled
+    Value { kind: .Double,nums: memory.times.clone() }
+}

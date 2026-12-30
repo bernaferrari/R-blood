@@ -1,0 +1,205 @@
+namespace rblood
+
+priv fn loess_lowesc(lmat: Vec<f64>, n: u64) -> (f64, f64, f64) {
+    let trl: f64 = 0.0
+    for i in 0..n { trl += lmat[i + i * n] }
+    // M = L - I
+    let m = lmat.clone()
+    for i in 0..n { m[i + i * n] -= 1.0 }
+    // LL = M * M^T
+    let ll: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        for j in 0..=i {
+            let acc: f64 = 0.0
+            for k in 0..n { acc += m[i + k * n] * m[j + k * n] }
+            ll[i + j * n] = acc
+            ll[j + i * n] = acc
+        }
+    }
+    let delta1: f64 = 0.0
+    let delta2: f64 = 0.0
+    for i in 0..n {
+        delta1 += ll[i + i * n]
+        let acc: f64 = 0.0
+        for k in 0..n { acc += ll[i + k * n] * ll[k + i * n] }
+        delta2 += acc
+    }
+    (trl, delta1, delta2)
+}
+
+priv fn loess_ehg106(il: u64, ir: u64, k: u64, p: Vec<f64>, mut pi: Vec<u64>) {
+    let l = il
+    let r = ir
+    while l < r {
+        let t = p[pi[k] - 1]
+        let i = l
+        let j = r
+        let ii = pi[l]; pi[l] = pi[k]; pi[k] = ii
+        if t < p[pi[r] - 1] {
+            let ii2 = pi[l]; pi[l] = pi[r]; pi[r] = ii2
+        }
+        while i < j {
+            let ii3 = pi[i]; pi[i] = pi[j]; pi[j] = ii3
+            i += 1
+            j -= 1
+            while p[pi[i] - 1] < t { i += 1 }
+            while t < p[pi[j] - 1] { j -= 1 }
+        }
+        if p[pi[l] - 1] == t {
+            let ii4 = pi[l]; pi[l] = pi[j]; pi[j] = ii4
+        } else {
+            j += 1
+            let ii5 = pi[r]; pi[r] = pi[j]; pi[j] = ii5
+        }
+        if j <= k { l = j + 1 }
+        if k <= j {
+            if j == 0 { break }
+            r = j - 1
+        }
+    }
+}
+
+priv fn loess_lowesw_work(res: Vec<f64>, n: u64) -> (Vec<f64>, Vec<u64>) {
+    if n == 0 { return ([], []) }
+    let rw: Vec<f64> = Vec.from_fn(n) { i => res[i].abs() }
+    let pi: Vec<u64> = Vec.from_fn(n) { i => i + 1 }
+    let nh = n / 2
+    loess_ehg106(0, n - 1, nh, rw, mut pi)
+    let cmad = if n % 2 == 0 {
+        loess_ehg106(0, nh - 1, nh - 1, rw, mut pi)
+        3.0 * (rw[pi[nh] - 1] + rw[pi[nh - 1] - 1])
+    } else {
+        6.0 * rw[pi[nh] - 1]
+    }
+    let rsmall: f64 = 2.2250738585072014e-308
+    if cmad < rsmall {
+        for i in 0..n { rw[i] = 1.0 }
+    } else {
+        for i in 0..n {
+            if cmad * 0.999 < rw[i] {
+                rw[i] = 0.0
+            } else if cmad * 0.001 < rw[i] {
+                let u = rw[i] / cmad
+                let t = 1.0 - u * u
+                rw[i] = t * t
+            } else {
+                rw[i] = 1.0
+            }
+        }
+    }
+    (rw, pi)
+}
+
+priv fn loess_lowesp_work(n: u64, y: Vec<f64>, yhat: Vec<f64>, pwgts: Vec<f64>, rwgts: Vec<f64>) -> (Vec<u64>, Vec<f64>) {
+    if n == 0 { return ([], []) }
+    let ytilde: Vec<f64> = Vec.from_fn(n) { i => (y[i] - yhat[i]).abs() * pwgts[i].sqrt() }
+    let pi: Vec<u64> = Vec.from_fn(n) { i => i + 1 }
+    let m = n / 2
+    loess_ehg106(0, n - 1, m, ytilde, mut pi)
+    let mad = if n % 2 == 0 {
+        loess_ehg106(0, m - 1, m - 1, ytilde, mut pi)
+        (ytilde[pi[m - 1] - 1] + ytilde[pi[m] - 1]) / 2.0
+    } else {
+        ytilde[pi[m] - 1]
+    }
+    let c = (6.0 * mad) * (6.0 * mad) / 5.0
+    for i in 0..n {
+        let d = y[i] - yhat[i]
+        ytilde[i] = (1.0 - (d * d * pwgts[i]) / c) * rwgts[i].sqrt()
+    }
+    let sum: f64 = 0.0
+    let k = n
+    while k > 0 {
+        k -= 1
+        sum += ytilde[k]
+    }
+    let scale = n.to_f64() / sum
+    for i in 0..n {
+        ytilde[i] = yhat[i] + (scale * rwgts[i]) * (y[i] - yhat[i])
+    }
+    (pi, ytilde)
+}
+
+// Exact lowesp pseudovalues for the symmetric family scale estimate.
+priv fn loess_lowesp(y: Vec<f64>, yhat: Vec<f64>, pwgts: Vec<f64>, rwgts: Vec<f64>) -> Vec<f64> {
+    let n = y.len()
+    let yt: Vec<f64> = Vec.from_fn(n) { i => (y[i] - yhat[i]).abs() * pwgts[i].sqrt() }
+    sample_sort(mut yt)
+    let mad = if n % 2 == 0 {
+        0.5 * (yt[n / 2 - 1] + yt[n / 2])
+    } else {
+        yt[n / 2]
+    }
+    let c = (6.0 * mad) * (6.0 * mad) / 5.0
+    if c <= 0.0 { return yhat.clone() }
+    let wts: Vec<f64> = Vec.from_fn(n) { i =>
+        let d = y[i] - yhat[i]
+        (1.0 - d * d * pwgts[i] / c) * rwgts[i].sqrt()
+    }
+    let sum: f64 = 0.0
+    let k = n
+    while k > 0 {
+        k -= 1
+        sum += wts[k]
+    }
+    let cnorm = if sum != 0.0 { n.to_f64() / sum } else { 0.0 }
+    Vec.from_fn(n) { i => yhat[i] + (cnorm * rwgts[i]) * (y[i] - yhat[i]) }
+}
+
+// Exact ehg176/ehg141/lowesa approximate delta statistics (matching loessf.f).
+priv fn loess_ehg176(z: f64) -> f64 {
+    let a: Vec<i64> = [0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]
+    let xi: Vec<f64> = [0.0, 0.3705, 0.2017, 0.5591, 0.1204, 0.2815, 0.4536, 0.7132, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.8751, 0.0, 0.0]
+    let lo: Vec<i64> = [0, 2, 4, 6, 8, 10, 12, 14, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0]
+    let hi: Vec<i64> = [0, 3, 5, 7, 9, 11, 13, 15, 0, 0, 0, 0, 0, 0, 0, 17, 0, 0]
+    let c1: Vec<i64> = [0, 1, 1, 3, 1, 4, 3, 5, 1, 6, 4, 7, 3, 8, 5, 9, 9, 10]
+    let c2: Vec<i64> = [0, 2, 3, 2, 4, 3, 5, 2, 6, 4, 7, 3, 8, 5, 9, 2, 10, 2]
+    let vert: Vec<f64> = [0.0, -0.005, 1.005, 0.3705, 0.2017, 0.5591, 0.1204, 0.2815, 0.4536, 0.7132, 0.8751]
+    let vv0: Vec<f64> = [0.0, -0.090572, -0.010856, -0.053718, 0.026152, -0.058387, 0.095807, -0.031926, -0.06417, -0.020636, 0.040172]
+    let vv1: Vec<f64> = [0.0, 4.4844, -0.7736, -0.3495, -0.7286, 0.1611, -0.7978, -0.4457, 0.032813, 0.335, -0.041032]
+    let j: u64 = 1
+    while a[j] != 0 {
+        j = if z <= xi[j] { lo[j].to_u64() } else { hi[j].to_u64() }
+    }
+    let lo_v = c1[j].to_u64()
+    let hi_v = c2[j].to_u64()
+    let vlo = vert[lo_v]
+    let vhi = vert[hi_v]
+    let h = (z - vlo) / (vhi - vlo)
+    let phi0 = (1.0 - h) * (1.0 - h) * (1.0 + 2.0 * h)
+    let phi1 = h * h * (3.0 - 2.0 * h)
+    let psi0 = h * (1.0 - h) * (1.0 - h)
+    let psi1 = h * h * (h - 1.0)
+    phi0 * vv0[lo_v] + phi1 * vv0[hi_v] + (psi0 * vv1[lo_v] + psi1 * vv1[hi_v]) * (vhi - vlo)
+}
+
+priv fn loess_ehg141(trl: f64, n: u64, deg: u64, k: u64, d: u64) -> (f64, f64, u64) {
+    let c: Vec<f64> = [
+        0.2971620, 0.3802660, 0.5886043, 0.4263766, 0.3346498, 0.6271053, 0.5241198, 0.3484836,
+        0.6687687, 0.6338795, 0.4076457, 0.7207693, 0.1611761, 0.3091323, 0.4401023, 0.2939609,
+        0.3580278, 0.5555741, 0.3972390, 0.4171278, 0.6293196, 0.4675173, 0.4699070, 0.6674802,
+        0.2848308, 0.2254512, 0.2914126, 0.5393624, 0.2517230, 0.3898970, 0.7603231, 0.2969113,
+        0.4740130, 0.9664956, 0.3629838, 0.5348889, 0.2075670, 0.2822574, 0.2369957, 0.3911566,
+        0.2981154, 0.3623232, 0.5508869, 0.3501989, 0.4371032, 0.7002667, 0.4291632, 0.4930370,
+    ]
+    let dk = if deg == 0 { 1u64 } else if deg == 1 { d + 1 } else { ((d + 2) * (d + 1)) / 2 }
+    let corx = (k.to_f64() / n.to_f64()).sqrt()
+    let z0 = ((k.to_f64() / trl).sqrt() - corx) / (1.0 - corx)
+    let z = z0.clamp(0.0, 1.0)
+    let c4 = loess_ehg176(z).exp()
+    let i = 1 + 3 * (std.num.min(d, 4u64) - 1 + 4 * (deg - 1))
+    let c1 = c[i - 1]; let c2 = c[i]; let c3 = c[i + 1]
+    let delta1 = n.to_f64() - trl * (c1 * z.pow(c2) * (1.0 - z).pow(c3) * c4).exp()
+    let j = i + 24
+    let d1 = c[j - 1]; let d2 = c[j]; let d3 = c[j + 1]
+    let delta2 = n.to_f64() - trl * (d1 * z.pow(d2) * (1.0 - z).pow(d3) * c4).exp()
+    (delta1, delta2, dk)
+}
+
+priv fn loess_lowesa(trl: f64, n: u64, d: u64, tau: u64) -> (f64, f64) {
+    let a = loess_ehg141(trl, n, 1, tau, d)
+    let b = loess_ehg141(trl, n, 2, tau, d)
+    if b.2 == a.2 { return (a.0, a.1) }
+    let alpha = (tau.to_f64() - a.2.to_f64()) / (b.2.to_f64() - a.2.to_f64())
+    ((1.0 - alpha) * a.0 + alpha * b.0, (1.0 - alpha) * a.1 + alpha * b.1)
+}

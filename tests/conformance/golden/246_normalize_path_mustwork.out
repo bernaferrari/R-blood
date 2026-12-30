@@ -1,0 +1,7 @@
+[1] 2
+exists-dir: TRUE
+abs-suffix: TRUE
+missing-passthrough: TRUE
+named-canonical: TRUE
+[1] TRUE
+[1] "ERR TRUE"

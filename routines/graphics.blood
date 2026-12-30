@@ -1,0 +1,170 @@
+namespace rblood
+
+priv fn coordinate_unit(x: Value) -> Value fails { Error } {
+    let code = internal_natural(x)?
+    let units = ["","device","ndc","","","","","nic","nfc","","","","","user","inches","lines","chars","npc"]
+    if code >= units.len() || units[code].is_empty() { fail Error { message: "invalid coordinate system" } }
+    string(units[code])
+}
+
+priv fn histogram_counts(a: Vec<Value>) -> Value fails { Error } {
+    let bins = bin_codes(a,["","","",""])?
+    let out = empty_vector(.Integer,a[1].len()-1)
+    for i in 0..bins.len() {
+        if !bins.is_na(i) { out.nums[bins.nums[i].to_u64()-1] += 1.0 }
+    }
+    out
+}
+
+priv fn device_copy(mut s: Runtime, id: u64) -> Value fails { Error } {
+    if !s.device.active { fail Error { message: "no current graphics device" } }
+    let plot = Value { kind: .List,classes: ["recordedplot"] }
+    let found = false
+    for surface in s.device.idle {
+        if surface.number == id { plot.items = surface.display.clone(); found = true; break }
+    }
+    if !found { fail Error { message: "invalid source device" } }
+    replay_display(mut s.device,mut s.heap.files,plot)?
+    Value {}
+}
+
+// Graphics wrappers supply fixed positional arguments followed by named
+// parameters. Rebuild tags before invoking the same drawing and recording
+// code used for direct calls. A NULL style leaves the device default intact.
+priv fn graphics_routine(mut s: Runtime, key: str, input: Vec<Value>, labels: Vec<str>) -> Value fails { Error } {
+    let a = dense_arguments(input)?
+    if key == "C_BinCount" { return histogram_counts(a)? }
+    if key == "RunregisterBase" { return Value {} }
+    if key == "C_contourDef" { return Value { kind: .List } }
+    if key == "C_StemLeaf" {
+        let x = numeric_slice(a[0])
+        x.sort_by { u, v => if u < v { .Less } else if u > v { .Greater } else { .Equal } }
+        let out = ""
+        for v in x { out.push("${v.round().to_i64()} |\n") }
+        emit_output(mut s, out)?
+        return Value {}
+    }
+    if key == "C_contour" && a.len() >= 4 {
+        let lines = contour_lines(numeric_slice(a[0]), numeric_slice(a[1]), numeric_slice(a[2]), numeric_slice(a[3]))?
+        for item in lines.items {
+            let xs = model_field(item, "x") ?? Value {}
+            let ys = model_field(item, "y") ?? Value {}
+            let _ = graphics_builtin(mut s.device, mut s.heap.files, "lines", [xs, ys], ["x", "y"])?
+        }
+        return Value {}
+    }
+    if key == "C_filledcontour" && a.len() >= 5 {
+        let lines = contour_lines(numeric_slice(a[0]), numeric_slice(a[1]), numeric_slice(a[2]), numeric_slice(a[3]))?
+        for item in lines.items {
+            let xs = model_field(item, "x") ?? Value {}
+            let ys = model_field(item, "y") ?? Value {}
+            let _ = graphics_builtin(mut s.device, mut s.heap.files, "polygon", [xs, ys], ["x", "y"])?
+        }
+        return Value {}
+    }
+    if key == "C_image" && a.len() >= 4 {
+        return graphics_builtin(mut s.device, mut s.heap.files, "image", a, ["x", "y", "z", "col"])?
+    }
+    if key == "C_raster" && a.len() >= 5 {
+        return grid_builtin(mut s.device, mut s.heap.files, "rasterImage", a, ["image", "xleft", "ybottom", "xright", "ytop"])?
+    }
+    if key == "C_strWidth" {
+        if a.is_empty() { return number(0.0) }
+        let txt = a[0]
+        let out = Value { kind: .Double, nums: Vec.with_capacity(txt.len()) }
+        for i in 0..txt.len() { out.nums.push(txt.text(i).len().to_f64() * 0.015) }
+        return out
+    }
+    if key == "C_strHeight" {
+        if a.is_empty() { return number(0.0) }
+        return Value { kind: .Double, nums: Vec.filled(a[0].len(), 0.025) }
+    }
+    if key == "C_erase" {
+        s.device.current.body = ""
+        return Value {}
+    }
+    if key == "C_clip" && a.len() >= 4 {
+        s.device.current.viewport.xmin = a[0].numeric_at(0)
+        s.device.current.viewport.xmax = a[1].numeric_at(0)
+        s.device.current.viewport.ymin = a[2].numeric_at(0)
+        s.device.current.viewport.ymax = a[3].numeric_at(0)
+        return Value {}
+    }
+    if key == "C_path" && a.len() >= 2 {
+        return graphics_builtin(mut s.device, mut s.heap.files, "polygon", [a[0].clone(), a[1].clone()], ["x", "y"])?
+    }
+    if key == "C_xspline" && a.len() >= 2 {
+        return graphics_builtin(mut s.device, mut s.heap.files, "lines", [a[0].clone(), a[1].clone()], ["x", "y"])?
+    }
+    if key == "C_symbols" && a.len() >= 2 {
+        return graphics_builtin(mut s.device, mut s.heap.files, "points", [a[0].clone(), a[1].clone()], ["x", "y"])?
+    }
+    if key == "C_persp" && a.len() >= 3 {
+        let xs = numeric_slice(a[0])
+        let ys = numeric_slice(a[1])
+        let z = numeric_slice(a[2])
+        let nx = xs.len()
+        let ny = ys.len()
+        if nx >= 2 && ny >= 2 && z.len() == nx * ny {
+            let v = s.device.current.viewport
+            for i in 0..nx {
+                for j in 0..(ny - 1) {
+                    let x0 = xs[i] + 0.35 * ys[j]
+                    let y0 = z[i + j * nx] + 0.35 * ys[j]
+                    let x1 = xs[i] + 0.35 * ys[j + 1]
+                    let y1 = z[i + (j + 1) * nx] + 0.35 * ys[j + 1]
+                    plot_segment(mut s.device.current.body, v, x0, y0, x1, y1, "black")
+                }
+            }
+        }
+        return Value {}
+    }
+    if key is "C_dend" | "C_dendwindow" | "C_identify" | "C_locator" {
+        return Value {}
+    }
+    if key is "C_convertX" | "C_convertY" {
+        let op = if key == "C_convertX" { "grconvertX" } else { "grconvertY" }
+        let args: Vec<Value> = [a[0].clone(),coordinate_unit(a[1])?,coordinate_unit(a[2])?]
+        return graphics_builtin(mut s.device,mut s.heap.files,op,args,["x","from","to"])?
+    }
+    if key == "C_layout" {
+        if a.len() < 6 { fail Error { message: "missing layout parameters" } }
+        let mat = a[2].clone()
+        mat.dim = [internal_natural(a[0])?,internal_natural(a[1])?]
+        let args: Vec<Value> = [move mat,a[4].clone(),a[5].clone()]
+        return graphics_builtin(mut s.device,mut s.heap.files,"layout",args,["mat","widths","heights"])?
+    }
+    let op = match key {
+        "C_plotXY" => "points"
+        "C_plot_window" => "plot.window"
+        "C_plot_new" => "plot.new"
+        _ => key[2..].clone()
+    }
+    let fields: Vec<str> = match key {
+        "C_plot_new" => []
+        "C_plot_window" => ["xlim","ylim","log","asp"]
+        "C_plotXY" => ["x","type","pch","lty","col","bg","cex","lwd"]
+        "C_axis" => ["side","at","labels","tick","line","pos","outer","font","lty","lwd","lwd.ticks","col","col.ticks","hadj","padj","gap.axis"]
+        "C_box" => ["which","lty"]
+        "C_abline" => ["a","b","h","v","untf","col","lty","lwd"]
+        "C_arrows" => ["x0","y0","x1","y1","length","angle","code","col","lty","lwd"]
+        "C_segments" => ["x0","y0","x1","y1","col","lty","lwd"]
+        "C_mtext" => ["text","side","line","outer","at","adj","padj","cex","col","font"]
+        "C_text" => ["x","labels","adj","pos","offset","vfont","cex","col","font"]
+        "C_title" => ["main","sub","xlab","ylab","line","outer"]
+        "C_polygon" => ["x","y","col","border","lty"]
+        "C_rect" => ["xleft","ybottom","xright","ytop","col","border","lty","lwd"]
+        "C_par" => [""]
+        _ => fail Error { message: "unknown graphics operation" }
+    }
+    if a.len() < fields.len() { fail Error { message: "missing arguments to '$key'" } }
+    let args: Vec<Value> = []
+    let tags: Vec<str> = []
+    for i in 0..a.len() {
+        if a[i].kind == .Null { continue }
+        let tag = if i < fields.len() { fields[i].clone() } else { labels.get_cloned(i) ?? "" }
+        tags.push(move tag)
+        args.push(a[i].clone())
+    }
+    graphics_builtin(mut s.device,mut s.heap.files,op,args,tags)?
+}

@@ -1,0 +1,86 @@
+namespace rblood
+
+// A live range has an immutable descriptor. A materialized descendant
+// retains provenance only, so check every element before compacting it.
+priv fn compact_stream_sequence(x: Value) -> bool {
+    if x.sequence is .Some(seq) {
+        return valid_range(x.kind,seq.first,seq.step,seq.count)
+    }
+    if !x.compact || !(x.kind is .Integer | .Double) || x.nums.len() < 2 { return false }
+    let first = x.nums[0]
+    let step = x.nums[1]-first
+    let last = x.nums[x.nums.len()-1]
+    if !first.is_finite() || first.trunc() != first || step.abs() != 1.0 ||
+        first < -2147483647.0 || first > 2147483647.0 || last < -2147483647.0 || last > 2147483647.0 { return false }
+    for i in 0..x.nums.len() {
+        if x.is_na(i) || x.nums[i].to_bits() != (first+step*i.to_f64()).to_bits() { return false }
+    }
+    true
+}
+
+priv fn stream_sequence(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+    let code: i64 = 238
+    if !x.classes.is_empty() { code += 256 }
+    if x.s4 { code += 65536 }
+    stream_int(mut w,code)
+    let kind: i64 = if x.kind == .Integer { 13 } else { 14 }
+    let label = if x.kind == .Integer { "compact_intseq" } else { "compact_realseq" }
+    let info = Value { kind: .List,pairlist: true,items: [symbol(label),symbol("base"),integer(kind)] }
+    stream_pairs(mut s,mut w,info,false,depth+1)?
+    let first = x.numeric_at(0)
+    let step = if x.sequence is .Some(seq) { seq.step } else { x.numeric_at(1)-first }
+    let state = Value { kind: .Double,nums: [x.len().to_f64(),first,step] }
+    stream_object(mut s,mut w,state,depth+1)?
+    // GNU always writes an attribute item for ALTREP, including nil.
+    stream_pairs(mut s,mut w,attributes(x),false,depth+1)?
+}
+
+// The deferred_string state is a dotted pair (source . scipen), unlike
+// the proper pairlist used for the ALTREP class descriptor.
+priv fn stream_deferred_text(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+    let flags: i64 = 238
+    if !x.classes.is_empty() { flags += 256 }
+    if x.s4 { flags += 65536 }
+    stream_int(mut w,flags)
+    let info = Value { kind: .List,pairlist: true,items: [symbol("deferred_string"),symbol("base"),integer(16)] }
+    stream_pairs(mut s,mut w,info,false,depth+1)?
+    stream_int(mut w,2)
+    let source = deferred_source(x)
+    stream_object(mut s,mut w,source,depth+2)?
+    let options = integer(0)
+    if x.deferred is .Some(format) {
+        options = integer(format.scipen.to_i64())
+        if format.mark != "." { options.attrs.insert("OutDec",string(format.mark)) }
+    }
+    stream_object(mut s,mut w,options,depth+2)?
+    stream_pairs(mut s,mut w,attributes(x),false,depth+1)?
+}
+
+priv fn stream_wrapper(mut s: Runtime, mut w: RWriter, x: Value, meta: WrapperMeta, depth: u64) fails { Error, Jump } {
+    validate_wrapper(x)?
+    let flags: i64 = 238
+    if !x.classes.is_empty() { flags += 256 }
+    if x.s4 { flags += 65536 }
+    stream_int(mut w,flags)
+    let info = Value { kind: .List,pairlist: true,items: [symbol(wrapper_name(x.kind)),symbol("base"),integer(x.sexptype().code())] }
+    stream_pairs(mut s,mut w,info,false,depth+1)?
+    stream_int(mut w,2)
+    let data = x.clone()
+    data.wrapper = .None
+    // Attributes belong on the outer object. Sending them twice would
+    // duplicate subgraphs and change the stream reference numbering.
+    data.names.clear()
+    data.name_na.clear()
+    data.name_bytes.clear()
+    data.attrs.clear()
+    data.dim.clear()
+    data.classes.clear()
+    data.levels.clear()
+    data.missing_level = .None
+    data.s4 = false
+    stream_object(mut s,mut w,data,depth+2)?
+    let words = Value { kind: .Integer,nums: [meta.sorted.to_f64(),math_truth(meta.no_na)] }
+    if meta.sorted == NA_INTEGER { words.mark_na(0) }
+    stream_object(mut s,mut w,words,depth+2)?
+    stream_pairs(mut s,mut w,attributes(x),false,depth+1)?
+}

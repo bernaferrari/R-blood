@@ -1,0 +1,231 @@
+namespace rblood
+
+// Input is a session resource. Hosts can feed text without giving R code
+// permission to read process descriptors or the debugger command stream.
+priv struct HostInput {
+    lines: Value = Value { kind: .Character }
+    next: u64 = 0
+    choices: Vec<str> = []
+    choice: u64 = 0
+    arguments: Vec<str> = ["rblood"]
+    timing: Vec<f64> = [0.0,0.0,0.0,0.0,0.0]
+}
+
+pub fn Session.set_stdin(mut s: Session, move text: str) {
+    s.runtime.input.lines = Value { kind: .Character, strings: text.lines() }
+    s.runtime.input.next = 0
+}
+
+pub fn Session.set_command_args(mut s: Session, move args: Vec<str>) {
+    s.runtime.input.arguments = move args
+}
+
+pub fn Session.set_process_time(mut s: Session, user: f64, system: f64, elapsed: f64, children_user: f64, children_system: f64) fails { Error } {
+    let reading: Vec<f64> = [user,system,elapsed,children_user,children_system]
+    for t in reading {
+        if t < 0.0 || !t.is_finite() { fail Error { message: "invalid process time" } }
+    }
+    s.runtime.input.timing = reading
+}
+
+priv fn stdin_lines(mut source: HostInput, n: f64, ok: bool) -> Value fails { Error } {
+    if !n.is_finite() || n > MAX_LENGTH.to_f64() { fail Error { message: "invalid 'n' argument" } }
+    let available = source.lines.len()-source.next
+    let wanted = if n < 0.0 { available } else { n.to_u64() }
+    let count = std.num.min(available,wanted)
+    if count > MAX_LENGTH { fail Error { message: "too many input lines" } }
+    let data = gather(source.lines,Vec.from_fn<u64>(count) { i => source.next+i },false)
+    source.next += count
+    if !ok && wanted > count { fail Error { message: "too few lines read in readLines" } }
+    data
+}
+
+priv fn terminal_connection(index: u64) -> Value {
+    Value { kind: .Integer,nums: [index.to_f64()],classes: ["terminal","connection"],id: std.u64.MAX }
+}
+
+priv fn connection_summary(fs: Files, x: Value) -> Value fails { Error } {
+    let desc = ""
+    let class = ""
+    let mode = ""
+    let text = true
+    let open = true
+    if x.classes.contains("terminal") {
+        let k = internal_natural(x)?
+        if k > 2 { fail Error { message: "invalid connection" } }
+        desc = if k == 0 { "stdin" } else if k == 1 { "stdout" } else { "stderr" }
+        class = "terminal"
+        mode = if k == 0 { "r" } else { "w" }
+    } else {
+        let id = handle(fs,x)?
+        let c = fs.connections[id]
+        desc = c.path.clone()
+        class = if c.codec=="url" { "url-libcurl" } else { x.classes.get_cloned(0) ?? "file" }
+        mode = c.mode.clone()
+        open = c.entry.is_some()
+        text = !c.raw && !mode.contains("b")
+    }
+    Value { kind: .List,names: ["description","class","mode","text","opened","can read","can write"],
+        items: [string(desc),string(class),string(mode),string(if text { "text" } else { "binary" }),
+            string(if open { "opened" } else { "closed" }),string(if connection_can_read(mode) { "yes" } else { "no" }),
+            string(if connection_can_write(mode) { "yes" } else { "no" })] }
+}
+
+/// Queue guest paths for file.choose(). A blank entry cancels one request.
+pub fn Session.set_file_choices(mut s: Session, move paths: Vec<str>) {
+    s.runtime.input.choices = move paths
+    s.runtime.input.choice = 0
+}
+
+priv fn choose_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let slots = match_evaluated(["new"],args,names)?
+    let create = lookup_flag(lookup_option(args,slots[0],logical(false)),"new",false)?
+    let path = s.input.choices.get_cloned(s.input.choice) ?? ""
+    if s.input.choice < s.input.choices.len() { s.input.choice += 1 }
+    if path.is_empty() { fail Error { message: "file choice cancelled" } }
+    initialize_files(mut s.heap.files)
+    if !create && entry_id(s.heap.files,path).is_none() { fail Error { message: "file does not exist" } }
+    string(canonical(s.heap.files,path))
+}
+
+priv fn portable_name(name: str) -> bool {
+    name is "download.file" | "curlGetHeaders" | "nsl" | "system" | "system2" | "file.choose" | "Sys.glob" | "Sys.which" | "Sys.localeconv" | "l10n_info" | "R.home" | "capabilities" | "memory.profile" |
+        "proc.time" | "commandArgs" | "memCompress" | "memDecompress" | "readline" |
+        "getAllConnections" | "isatty" | "summary.connection" | "setFileTime" | "Sys.setFileTime"
+}
+
+priv fn portable_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error,Jump } {
+    if name is "download.file" | "curlGetHeaders" { return download_operation(mut s,name,args,names)? }
+    if name == "nsl" {
+        let slot = match_evaluated(["hostname"],args,names)?
+        return guest_nsl(s.heap.files,lookup_option(args,slot[0],Value {}))?
+    }
+    if name is "system" | "system2" { return system_command(mut s,name,args,names)? }
+    if name == "file.choose" { return choose_file(mut s,args,names)? }
+    if name == "memory.profile" { return heap_profile(s.heap) }
+    if name == "capabilities" { return guest_capabilities(args) }
+    if name == "Sys.localeconv" { return guest_locale() }
+    if name == "l10n_info" {
+        let utf8=s.ctype_locale!="C"
+        return Value { kind: .List,names: ["MBCS","UTF-8","Latin-1","codeset"],
+            items: [logical(utf8),logical(utf8),logical(false),string(if utf8 { "UTF-8" } else { "ASCII" })] }
+    }
+    if name == "R.home" {
+        package_library_setup(mut s)?
+        let component = io_string(args,names,"component",0,"home")
+        if component == "home" { return string("/rport") }
+        if component == "library" { return string(PACKAGE_LIBRARY) }
+        if !(component is "bin" | "doc" | "etc" | "modules" | "share" | "include") { fail Error { message: "invalid R.home component" } }
+        return string("/rport/$component")
+    }
+    if name is "Sys.glob" | "Sys.which" {
+        initialize_files(mut s.heap.files)
+        if name == "Sys.which" {
+            if args.is_empty() { fail Error { message: "missing command names" } }
+            return guest_which(s.heap.files,args[0])?
+        }
+        let .Some(i) = argument(names,"paths",0) else { fail Error { message: "missing paths" } }
+        return guest_glob(s.heap.files,args[i],io_flag(args,names,"dirmark",1,false))?
+    }
+    if name == "proc.time" {
+        return Value { kind: .Double,classes: ["proc_time"],nums: s.input.timing.clone(),
+            names: ["user.self","sys.self","elapsed","user.child","sys.child"] }
+    }
+    if name == "commandArgs" {
+        let argv = s.input.arguments
+        let first: u64 = 0
+        if io_flag(args,names,"trailingOnly",0,false) {
+            first = argv.len()
+            for i in 0..argv.len() { if argv[i] == "--args" { first = i+1; break } }
+        }
+        return Value { kind: .Character,strings: argv.slice(first,argv.len()) }
+    }
+    if name == "readline" {
+        let prompt = io_string(args,names,"prompt",0,"")
+        if !prompt.is_empty() { emit_output(mut s,prompt)? }
+        let line = stdin_lines(mut s.input,1.0,true)?
+        return string((line.strings.get_cloned(0) ?? "").trim())
+    }
+    if name == "getAllConnections" {
+        let out = Value { kind: .Integer,nums: [0.0,1.0,2.0] }
+        for i in 0..s.heap.files.connections.len() {
+            if !s.heap.files.connections[i].closed { out.nums.push((i+3).to_f64()) }
+        }
+        return out
+    }
+    if args.is_empty() { fail Error { message: "missing argument" } }
+    if name == "isatty" { return logical(s.debugger.terminal && args[0].classes.contains("terminal")) }
+    if name == "summary.connection" { return connection_summary(s.heap.files,args[0])? }
+    if name is "memCompress" | "memDecompress" { return memory_codec(name,args,names)? }
+    if args.len() != 2 || args[0].kind != .Character || !args[1].is_numeric() {
+        fail Error { message: "invalid file time arguments" }
+    }
+    if args[0].len() == 0 { return Value { kind: .Logical } }
+    if args[1].len() == 0 { fail Error { message: "'time' must be of length at least one" } }
+    for j in 0..args[1].len() {
+        if args[1].is_na(j) || !args[1].nums[j].is_finite() {
+            fail Error { message: "invalid 'time' argument" }
+        }
+    }
+    let out = Value { kind: .Logical }
+    for i in 0..args[0].len() {
+        let j = i%args[1].len()
+        let path = args[0].text(i)
+        if !args[0].is_na(i) && !args[1].is_na(j) && args[1].nums[j].is_finite() && entry_id(s.heap.files,path) is .Some(id) {
+            s.heap.files.entries[id].modified = args[1].nums[j]
+            out.nums.push(1.0)
+        } else { out.nums.push(0.0) }
+    }
+    s.visible = false
+    out
+}
+
+priv fn memory_codec(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let encode = name == "memCompress"
+    let source = args[0]
+    let bytes: Vec<u8> = []
+    if encode && source.kind == .Character {
+        let text = std.text.join(source.strings,"\n")
+        if text.len() > MAX_LENGTH { fail Error { message: "input too large" } }
+        bytes = Vec.from_fn(text.len()) { i => text.byte(i) }
+    } else if source.kind == .Raw { bytes = source.nums.map { n => n.to_u8() } }
+    else { fail Error { message: "expected raw data" } }
+    let codec = match argument(names,"type",1) {
+        .Some(i) if args[i].kind is .Integer | .Double => match internal_natural(args[i])? {
+            1 => "none"
+            2 => "gzip"
+            3 => "bzip2"
+            4 => "xz"
+            5 if !encode => "unknown"
+            _ => fail Error { message: "unsupported compression method" }
+        }
+        .Some(_) => io_string(args,names,"type",1,if encode { "gzip" } else { "unknown" })
+        .None => if encode { "gzip" } else { "unknown" }
+    }
+    if !encode && codec == "unknown" {
+        codec = if is_bzip2(bytes) { "bzip2" }
+            else if bytes.len() >= 6 && get_word(bytes,0,6,false) == 0x005a587a37fd { "xz" }
+            else if bytes.len() >= 2 && ((bytes[0] == 31 && bytes[1] == 139) ||
+                ((bytes[0] & 15) == 8 && (bytes[0].to_u64()*256+bytes[1].to_u64())%31 == 0)) { "gzip" }
+            else { "none" }
+    }
+    let data = match codec {
+        "none" => bytes.clone()
+        "gzip" if encode => std.compress.deflate.deflate_zlib(bytes.view_of())
+        "gzip" if bytes.len() > 1 && bytes[0] == 31 && bytes[1] == 139 => decompress_input(bytes)?
+        "gzip" => {
+            let options = std.compress.deflate.Options.default()
+            options.max_out = MAX_LENGTH
+            std.compress.deflate.inflate_zlib(bytes.view_of(),options) catch {
+                _ => fail Error { message: "invalid zlib stream" }
+            }
+        }
+        "bzip2" => if encode { bzip2_store(bytes)? } else { decompress_bzip2(bytes,MAX_LENGTH)? }
+        "xz" => if encode { xz_store(bytes) } else { xz_unpack(bytes)? }
+        _ => fail Error { message: "unsupported compression method '$codec'" }
+    }
+    if data.len() > MAX_LENGTH { fail Error { message: "compression result too large" } }
+    let raw = Value { kind: .Raw,nums: data.map { b => b.to_f64() } }
+    if !encode && io_flag(args,names,"asChar",2,false) { return raw_convert("rawToChar",[raw],[""])? }
+    raw
+}

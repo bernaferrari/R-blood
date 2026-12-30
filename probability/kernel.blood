@@ -1,0 +1,449 @@
+namespace rblood
+
+// Common logarithmic kernels for densities and both probability tails.
+// A complement is taken only after computing the smaller tail directly.
+priv fn prob_log_add(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() { return std.f64.NAN }
+    if x == -std.f64.INFINITY { return y }
+    if y == -std.f64.INFINITY { return x }
+    let hi = x.max(y)
+    hi+(x.min(y)-hi).exp().log1p()
+}
+
+priv fn prob_softplus(x: f64) -> f64 {
+    if x <= 0.0 { x.exp().log1p() } else { x+(-x).exp().log1p() }
+}
+
+// R's bd0 expansion. Work in v = (x-m)/(x+m) near the mode, where the
+// leading terms of x log(x/m) + m - x nearly cancel.
+priv fn prob_deviance(x: f64, mean: f64) -> f64 {
+    if x == mean { return 0.0 }
+    if x == 0.0 { return mean }
+    if mean == 0.0 || mean.is_infinite() { return std.f64.INFINITY }
+    let difference = x-mean
+    if difference.abs() < 0.1*x+0.1*mean {
+        let v = (0.5*difference)/(0.5*x+0.5*mean)
+        let sum = difference*v
+        let term = (x*v)*2.0
+        for j in 1..=24 {
+            term *= v*v
+            let previous = sum
+            sum += term/(2*j+1).to_f64()
+            if sum == previous { break }
+        }
+        return sum
+    }
+    let ratio = x/mean
+    let lr = if ratio.is_finite() && ratio > 0.0 { ratio.ln() } else { x.ln()-mean.ln() }
+    x*lr-difference
+}
+
+priv fn prob_stirling(x: f64) -> f64 {
+    if x < 8.0 { return log_gamma(x)-(x-0.5)*x.ln()+x-0.9189385332046727 }
+    let z = 1.0/(x*x)
+    let series = -3617.0/122400.0
+    series = 1.0/156.0+z*series
+    series = -691.0/360360.0+z*series
+    series = 1.0/1188.0+z*series
+    series = -1.0/1680.0+z*series
+    series = 1.0/1260.0+z*series
+    series = -1.0/360.0+z*series
+    (1.0/12.0+z*series)/x
+}
+
+priv fn prob_log_poisson(x: f64, mean: f64) -> f64 {
+    if x == 0.0 { return -mean }
+    if x < 0.0 || mean == 0.0 || mean.is_infinite() { return -std.f64.INFINITY }
+    if x < 8.0 { return x*mean.ln()-mean-log_gamma(x+1.0) }
+    -0.9189385332046727-0.5*x.ln()-prob_stirling(x)-prob_deviance(x,mean)
+}
+
+// log(x^a exp(-x)/Gamma(a)). Use the same scaling in gamma tails,
+// chi-square mixtures and the change of variables for noncentral t.
+priv fn prob_gamma_scale(x: f64, a: f64) -> f64 {
+    if x.is_infinite() { return -std.f64.INFINITY }
+    if a < 8.0 { return a*x.ln()-x-log_gamma(a) }
+    0.5*a.ln()-0.9189385332046727-prob_stirling(a)-prob_deviance(a,x)
+}
+
+priv fn prob_log_beta(a: f64, b: f64) -> f64 {
+    if a < 0.0 || b < 0.0 || a.is_nan() || b.is_nan() { return std.f64.NAN }
+    if a == 0.0 || b == 0.0 { return std.f64.INFINITY }
+    if a.is_infinite() || b.is_infinite() { return -std.f64.INFINITY }
+    let lo = a.min(b)
+    let hi = a.max(b)
+    if hi < 8.0 { return log_gamma(lo)+log_gamma(hi)-log_gamma(a+b) }
+    let log_ratio = (lo/hi).log1p()
+    let correction = prob_stirling(hi)-prob_stirling(a+b)
+    if lo < 8.0 {
+        return log_gamma(lo)+correction+lo-lo*hi.ln()-(hi-0.5)*log_ratio-lo*log_ratio
+    }
+    let log_fraction = (lo/hi).ln()-log_ratio
+    0.9189385332046727-0.5*hi.ln()+correction+prob_stirling(lo)+(lo-0.5)*log_fraction-hi*log_ratio
+}
+
+// log(x^a (1-x)^b/B(a,b)). lx and ly need not be recovered from one
+// another, which matters for F ratios with one coordinate near 1.
+priv fn prob_beta_scale(lx: f64, ly: f64, a: f64, b: f64) -> f64 {
+    let total = a+b
+    if a >= 8.0 && b >= 8.0 && total.is_finite() && lx > -700.0 && ly > -700.0 {
+        let adjustment = prob_stirling(total)-prob_stirling(a)-prob_stirling(b)
+        let center = 0.5*(a.ln()+b.ln()-total.ln())-0.9189385332046727
+        return center+adjustment-prob_deviance(a,total*lx.exp())-prob_deviance(b,total*ly.exp())
+    }
+    a*lx+b*ly-prob_log_beta(a,b)
+}
+
+priv fn prob_log_binomial(x: f64, n: f64, p: f64) -> f64 {
+    if x == 0.0 { return log_product(n,(-p).log1p()) }
+    if x == n { return n*p.ln() }
+    if p == 0.0 || p == 1.0 { return -std.f64.INFINITY }
+    let y = n-x
+    let correction = prob_stirling(n)-prob_stirling(x)-prob_stirling(y)
+    let center = 0.5*(n.ln()-x.ln()-y.ln())-0.9189385332046727
+    if n > 1e150 && x >= 8.0 && y >= 8.0 {
+        let s = x/n
+        let t = y/n
+        return center+correction-n*(prob_deviance(s,p)+prob_deviance(t,1.0-p))
+    }
+    center+correction-prob_deviance(x,n*p)-prob_deviance(y,n*(1.0-p))
+}
+
+// Temme's leading uniform correction around x = a. The power series
+// removes the common pole of 1/(x/a-1) and 1/eta near the center.
+priv fn prob_gamma_large(x: f64, a: f64, lower: bool) -> f64 {
+    let d = (x-a)/a
+    let z = (2.0*prob_deviance(a,x)).sqrt().copysign(d)
+    let c0 = if d.abs() < 0.001 {
+        -1.0/3.0+d*(1.0/12.0+d*(-23.0/540.0+d*(353.0/12960.0-d*589.0/30240.0)))
+    } else { 1.0/d-a.sqrt()/z }
+    let direct = z < 0.0
+    let normal = normal_log_tail(-z.abs())
+    let ratio = (-0.5*z*z-0.9189385332046727-normal).exp()/a.sqrt()
+    let adjustment = if direct { -c0*ratio } else { c0*ratio }
+    log_tail(normal+adjustment.log1p(),direct == lower)
+}
+
+priv fn prob_gamma_log_x(lx: f64, a: f64, lower: bool) -> f64 {
+    if lx < -700.0 && a > 0.0 { return log_tail(a*lx-log_gamma(a+1.0),lower) }
+    gamma_probability(lx.exp(),a,lower)
+}
+
+priv fn poly_lg1p(u: f64) -> f64 {
+    let c: [f64; 9] = [-0.5772156649015329, 0.8224670334241132, -0.40068563438653143,
+        0.27058080842778455, -0.20738555102867398, 0.1695571769974082,
+        -0.1440498967688461, 0.12550966952474304, -0.11133426586956469]
+    let acc: f64 = 0.0
+    for i in 0..9 { acc = (acc + c[8 - i]) * u }
+    acc
+}
+
+// log Gamma(1+a+b) - log Gamma(1+a) - log Gamma(1+b) for
+// a+b <= 1/2. Remove the first four factors of the Euler product.
+// The remaining coefficients are (-1)^k zeta(k,5)/k for k=2..19.
+// Mixed powers avoid subtracting nearly equal values for unequal shapes.
+priv fn beta_small_normalizer(a: f64, b: f64) -> f64 {
+    let weights: [f64;18] = [
+        0.11066147786855766,-0.008131622040852417,0.0008928261746981281,
+        -0.00011719326118427333,1.7029874494381083e-05,-2.642122120744157e-06,
+        4.289523257458498e-07,-7.198504347761753e-08,1.2386569324880043e-08,
+        -2.173297353293997e-09,3.8727000949893895e-10,-6.988022376862925e-11,
+        1.2740019828455195e-11,-2.3426713081166198e-12,4.3389892494301903e-13,
+        -8.085962995380276e-14,1.5148216571801548e-14,-2.850810215871053e-15
+    ]
+    let total = a+b
+    let ab = a*b
+    let sum = 0.0
+    for i in 1..=4 {
+        let n = i.to_f64()
+        sum += (ab/(n*(n+total))).log1p()
+    }
+    let mixed = 0.0
+    let u = ab
+    let v = ab
+    for i in 0..18 {
+        mixed = total*mixed+u+v
+        sum += mixed*weights[i]
+        u *= a
+        v *= b
+    }
+    sum
+}
+
+priv fn prob_beta_linear_tiny_b(x: f64, a: f64, b: f64) -> f64 {
+    let u = 1.0 + a
+    let lg_diff = if a+b <= 0.5 { beta_small_normalizer(a,b) } else if b < 1e-4 {
+        b * (psi_value(u, 0.0) + b * (0.5 * psi_value(u, 1.0) + (b / 6.0) * psi_value(u, 2.0))) - poly_lg1p(b)
+    } else {
+        log_gamma(u + b) - log_gamma(u) - log_gamma(1.0 + b)
+    }
+    let coef: f64 = 1.0
+    let sum: f64 = 0.0
+    for k_i in 1..=250 {
+        let k = k_i.to_f64()
+        coef *= (k - b) * x / k
+        let term = coef / (a + k)
+        sum += term
+        if (a * term).abs() <= 1e-16 * (1.0 + (a * sum).abs()) && k_i >= 4 { break }
+    }
+    x.pow(a) * (b / (a + b)) * lg_diff.exp() * (1.0 + a * sum)
+}
+
+priv fn dd_two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b
+    let v = s - a
+    let e = (a - (s - v)) + (b - v)
+    (s, e)
+}
+
+priv fn dd_two_prod(a: f64, b: f64) -> (f64, f64) {
+    let split: f64 = 134217729.0
+    let ca = split * a
+    let ah = ca - (ca - a)
+    let al = a - ah
+    let cb = split * b
+    let bh = cb - (cb - b)
+    let bl = b - bh
+    let p = a * b
+    let e = ((ah * bh - p) + ah * bl + al * bh) + al * bl
+    (p, e)
+}
+
+priv fn dd_add(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let (s1, s2) = dd_two_sum(a.0, b.0)
+    let (t1, t2) = dd_two_sum(a.1, b.1)
+    let (h1, h2) = dd_two_sum(s1, s2 + t1)
+    dd_two_sum(h1, h2 + t2)
+}
+
+priv fn dd_mul(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let (p1, p2) = dd_two_prod(a.0, b.0)
+    let p2_ = p2 + (a.0 * b.1 + a.1 * b.0)
+    dd_two_sum(p1, p2_)
+}
+
+priv fn dd_div(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let q1 = a.0 / b.0
+    let prod = dd_mul((q1, 0.0), b)
+    let r = dd_add(a, (-prod.0, -prod.1))
+    let q2 = r.0 / b.0
+    dd_two_sum(q1, q2)
+}
+
+// 106-bit natural log for positive finite x.
+priv fn dd_ln(x: f64) -> (f64, f64) {
+    let bits = x.to_bits()
+    let exp_biased = ((bits >> 52) & 0x7ff).to_i64()
+    let k = exp_biased - 1023
+    let mant_bits = (bits & 0x000fffffffffffff) | (1023u64 << 52)
+    let m = f64.from_bits(mant_bits)
+    if m > 1.4142135623730951 {
+        m *= 0.5
+        k += 1
+    }
+    let num = dd_two_sum(m, -1.0)
+    let den = dd_two_sum(m, 1.0)
+    let t = dd_div(num, den)
+    let t2 = dd_mul(t, t)
+    let pow = t
+    let sum = t
+    for i in 1..=22 {
+        pow = dd_mul(pow, t2)
+        let term = dd_div(pow, ((2 * i + 1).to_f64(), 0.0))
+        sum = dd_add(sum, term)
+    }
+    let ln_m: (f64, f64) = (sum.0 * 2.0, sum.1 * 2.0)
+    let ln2: (f64, f64) = (0.6931471805599453, 2.3190468138462996e-17)
+    dd_add(ln_m, dd_mul((k.to_f64(), 0.0), ln2))
+}
+
+priv fn prob_deviance_dd(x: f64, mean: f64) -> (f64, f64) {
+    let lx = dd_ln(x)
+    let lm = dd_ln(mean)
+    let diff_l = dd_add(lx, (-lm.0, -lm.1))
+    let term1 = dd_mul((x, 0.0), diff_l)
+    let term2 = dd_two_sum(mean, -x)
+    dd_add(term1, term2)
+}
+
+priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
+    if lx == -std.f64.INFINITY { return log_boundary(!lower) }
+    if ly == -std.f64.INFINITY { return log_boundary(lower) }
+    if b == 1.0 && lx < 0.0 { return log_tail(a*lx,lower) }
+    if a == 1.0 && ly < 0.0 { return log_tail(b*ly,!lower) }
+    if a.is_infinite() || b.is_infinite() {
+        if a == b { return log_boundary((lx >= ly) == lower) }
+        return log_boundary(b.is_infinite() == lower)
+    }
+    if (a > 1e300 && b > 1e300) || !(a + b).is_finite() {
+        let diff = (lx - ly) - (a.ln() - b.ln())
+        if diff < -1e-12 { return log_boundary(!lower) }
+        if diff > 1e-12 { return log_boundary(lower) }
+    }
+    if a == b && lx == ly { return -0.6931471805599453 }
+    if lx < -30.0 && b > 1e16 * std.num.max(1.0, a * a) && a > 0.0 && a.is_finite() && b.is_finite() {
+        return prob_gamma_log_x(lx + b.ln(), a, lower)
+    }
+    if ly < -30.0 && a > 1e16 * std.num.max(1.0, b * b) && b > 0.0 && b.is_finite() && a.is_finite() {
+        return prob_gamma_log_x(ly + a.ln(), b, !lower)
+    }
+    if a+b <= 0.5 && (lx < -1.2 || ly < -1.2) {
+        let flip = ly < lx
+        let small = if flip { b } else { a }
+        let other = if flip { a } else { b }
+        let log_x = if flip { ly } else { lx }
+        let z = log_x.exp()
+        let coef = 1.0
+        let sum = 0.0
+        for i in 1..=48 {
+            let k = i.to_f64()
+            coef *= ((k-other)/k)*z
+            let term = coef/(small+k)
+            sum += term
+            if term <= 1e-16*sum { break }
+        }
+        let ratio = if small <= other { -(small/other).log1p() }
+            else { other.ln()-small.ln()-(other/small).log1p() }
+        let lp = ratio+beta_small_normalizer(small,other)+small*log_x+(small*sum).log1p()
+        return log_tail(lp,lower != flip)
+    }
+    let reflect = lx+(b+1.0).ln() > ly+(a+1.0).ln()
+    let left = if reflect { b } else { a }
+    let right = if reflect { a } else { b }
+    let z = if reflect { ly.exp() } else { lx.exp() }
+    if left < 1e-4 && right > 0.0 && right.is_finite() && z <= 0.7 && right < 1e4 {
+        let lg1p_left = poly_lg1p(left)
+        let l_z = if reflect { ly } else { lx }
+        let ratio_diff = if right < 0.5 {
+            -(left / right).log1p() + poly_lg1p(left + right) - poly_lg1p(right)
+        } else if left < 1e-4 * right {
+            left * psi_value(right, 0.0)
+        } else {
+            log_gamma(left + right) - log_gamma(right)
+        }
+        let coef: f64 = 1.0
+        let sum: f64 = 0.0
+        for k_i in 1..=250 {
+            let k = k_i.to_f64()
+            coef *= (k - right) * z / k
+            let term = coef / (left + k)
+            sum += term
+            if (left * term).abs() <= 1e-16 * (1.0 + (left * sum).abs()) && k_i >= 4 { break }
+        }
+        return log_tail(left * l_z - lg1p_left + ratio_diff + (left * sum).log1p(), lower != reflect)
+    }
+    if right < 1e-4 && left > 0.0 && left < 1.0 && z <= 0.7 {
+        let l_z = if reflect { ly } else { lx }
+        let u = 1.0 + left
+        let lg_diff = right * (psi_value(u, 0.0) + right * (0.5 * psi_value(u, 1.0) + (right / 6.0) * psi_value(u, 2.0)))
+        let log_prefactor = lg_diff - (right / left).log1p() + right.ln() - left.ln() - poly_lg1p(right)
+        let coef: f64 = 1.0
+        let sum: f64 = 0.0
+        for k_i in 1..=250 {
+            let k = k_i.to_f64()
+            coef *= (k - right) * z / k
+            let term = coef / (left + k)
+            sum += term
+            if (left * term).abs() <= 1e-16 * (1.0 + (left * sum).abs()) && k_i >= 4 { break }
+        }
+        return log_tail(left * l_z + log_prefactor + (left * sum).log1p(), lower != reflect)
+    }
+    let scale = prob_beta_scale(lx,ly,a,b)-left.ln()
+    if z == 0.0 { return log_tail(scale,lower != reflect) }
+    if left > 1e10 && right > 1e10 {
+        let mean = 1.0/(1.0+right/left)
+        let one_minus_mean = 1.0/(1.0+left/right)
+        let sd = (mean*one_minus_mean/(left+right+1.0)).sqrt()
+        let delta = (if reflect { ly - lx } else { lx - ly }) - (left.ln() - right.ln())
+        let one_minus_z = if reflect { lx.exp() } else { ly.exp() }
+        let t = if delta.abs() < 1.0 {
+            delta.expm1()*mean*one_minus_z/sd
+        } else {
+            (z-mean)/sd
+        }
+        if t.abs() < 12.0 {
+            let skew = 2.0*(1.0-2.0*mean)/((left+right+2.0)*sd)
+            let corrected = t+skew*(1.0-t*t)/6.0
+            return normal_log_tail(if lower != reflect { corrected } else { -corrected })
+        }
+    }
+    let c: f64 = 1.0
+    // For skewed tails near one, 1 + odd loses most of its significant
+    // digits. Combine each even/odd pair before division and form the
+    // small complement from the original log probability.
+    let paired = z > 0.75 && right < 8.0
+    let q = if reflect { -ly.expm1() } else { -lx.expm1() }
+    let initial = if paired { q+z*((1.0-right)/(left+1.0)) }
+        else { 1.0-(left*z+right*z)/(left+1.0) }
+    let d = 1.0/nonzero_fraction(initial)
+    let fraction = d
+    for i in 1..=40000 {
+        let k = i.to_f64()
+        let n = left+2.0*k
+        let even = (k/(n-1.0))*((right-k)*z/n)
+        if paired {
+            let gap = q+z*(k/n+((left+k)/n)*((k+1.0-right)/(n+1.0)))
+            let u = even/c
+            let v = even*d
+            let correction = (gap+u)/nonzero_fraction(gap+v)
+            c = nonzero_fraction((gap+u)/(1.0+u))
+            d = (1.0+v)/nonzero_fraction(gap+v)
+            fraction *= correction
+            if (correction-1.0).abs() < 1e-15 { return log_tail(scale+fraction.ln(),lower != reflect) }
+            continue
+        }
+        let odd = -((left+k)/n)*((left*z+right*z+k*z)/(n+1.0))
+        c = nonzero_fraction(1.0+even/c)
+        d = 1.0/nonzero_fraction(1.0+even*d)
+        fraction *= c*d
+        c = nonzero_fraction(1.0+odd/c)
+        d = 1.0/nonzero_fraction(1.0+odd*d)
+        let correction = c*d
+        fraction *= correction
+        if (correction-1.0).abs() < 1e-15 { return log_tail(scale+fraction.ln(),lower != reflect) }
+    }
+    std.f64.NAN
+}
+
+// The ordinary positive series divides by a. Near zero, factor that
+// term out and use log Gamma(1+a) directly to retain the small upper tail.
+priv fn prob_gamma_small(x: f64, a: f64, lower: bool) -> f64 {
+    let c: [f64;9] = [-0.5772156649015329,0.8224670334241132,-0.40068563438653143,
+        0.27058080842778455,-0.20738555102867398,0.1695571769974082,
+        -0.1440498967688461,0.12550966952474304,-0.11133426586956469]
+    let gamma: f64 = 0.0
+    for i in 0..9 { gamma = (gamma+c[8-i])*a }
+    let term: f64 = 1.0
+    let sum: f64 = 0.0
+    for k in 1..=48 {
+        term *= -x/k.to_f64()
+        let delta = term/(a+k.to_f64())
+        sum += delta
+        if delta.abs() <= 1e-16*sum.abs() { break }
+    }
+    log_tail(a*x.ln()-gamma+(a*sum).log1p(),lower)
+}
+
+// TOMS 708 uses an alternating power series on this part of the log
+// beta tail. Keep its cancellation diagnostic even when the continued
+// fraction can recover a finite answer. Detect cancellation by evaluating
+// the correction itself, without exponentiating the log probability.
+priv fn beta_series_underflow(x: f64, a: f64, b: f64) -> bool {
+    if !(a > 1.0 && b > 1.0 && x > 0.0 && x < 1.0 && a.is_finite() && b.is_finite()) { return false }
+    let far = a*(1.0-x)-b*x
+    let u = if far < 0.0 { 1.0-x } else { x }
+    let first = if far < 0.0 { b } else { a }
+    let second = if far < 0.0 { a } else { b }
+    if second >= 40.0 || far.abs() <= 650.0 { return false }
+    let tolerance = 1.0e-15/first
+    let c = 1.0
+    let sum = 0.0
+    for k in 1..=4096 {
+        let n = k.to_f64()
+        c *= (0.5-second/n+0.5)*u
+        let w = c/(first+n)
+        sum += w
+        if w.abs() <= tolerance { return first*sum <= -1.0 }
+    }
+    false
+}

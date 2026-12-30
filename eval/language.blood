@@ -1,0 +1,1171 @@
+namespace rblood
+
+/// Append an independently parsed unit to this session's syntax arena.
+/// Rebase every edge exactly once, including defaults and nested calls.
+priv fn install_source(mut s: Runtime, source: str) -> Vec<u64> fails { Error } {
+    let parsed = rblood.syntax.parse(source) catch {
+        rblood.syntax.Error { message,offset } => fail parse_diagnostic(source,offset,message)
+    }
+    install_parsed_source(mut s,source,move parsed)
+}
+
+priv fn install_parsed_source(mut s: Runtime, source: str, move parsed: rblood.syntax.Program) -> Vec<u64> {
+    // A script may enable keep.source before evaluating a declaration.
+    // Store the source once and allocate a srcfile only on first use.
+    let unit = s.source_units.len()
+    let found = false
+    for node in mut parsed.nodes {
+        if node.kind is .Function | .Call { node.source_unit = .Some(unit); found = true }
+    }
+    if found {
+        s.source_units.push(SourceUnit { text:source.clone(),directives:std.mem.take(mut parsed.directives) })
+    }
+    install_program(mut s,move parsed)
+}
+
+priv fn install_program(mut s: Runtime, move parsed: rblood.syntax.Program) -> Vec<u64> {
+    let base = s.code.len()
+    for node in move parsed.nodes {
+        for child in mut node.args { child += base }
+        s.code.push(move node)
+    }
+    parsed.roots.map { id => base + id }
+}
+
+priv fn quote_string(text: str) -> str {
+    let escaped = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+    "\"$escaped\""
+}
+
+priv fn is_syntactic_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    if name is "if" | "else" | "repeat" | "while" | "function" | "for" | "in" | "next" | "break" |
+        "TRUE" | "FALSE" | "NULL" | "Inf" | "NaN" | "NA" | "NA_integer_" | "NA_real_" |
+        "NA_complex_" | "NA_character_" {
+        return false
+    }
+    let first = name.byte(0)
+    let ok_start = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '.'
+    if !ok_start { return false }
+    if first == '.' && name.len() > 1 {
+        let second = name.byte(1)
+        if second >= '0' && second <= '9' { return false }
+    }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn quote_name(name: str) -> str {
+    if is_syntactic_name(name) { return name.clone() }
+    let out = "`"
+    for c in name.chars() {
+        match c {
+            '\\' => out.push("\\\\")
+            '`' => out.push("\\`")
+            '\n' => out.push("\\n")
+            '\r' => out.push("\\r")
+            '\t' => out.push("\\t")
+            _ => out.push(std.text.from_scalar(c))
+        }
+    }
+    out.push("`")
+    out
+}
+
+priv fn argument_text(name: str, value: str) -> str {
+    if name.is_empty() { return value.clone() }
+    "${quote_name(name)} = $value"
+}
+
+priv fn call_text(head: str, fields: Vec<str>) -> str {
+    if fields.len() == 2 {
+        if head is "%%" | "%/%" { return "${fields[0]}$head${fields[1]}" }
+        if head is "+" | "-" | "*" | "/" | "%*%" | "%o%" | "%x%" | "%in%" | "==" | "!=" | "<" | "<=" | ">" | ">=" |
+            "&" | "&&" | "|" | "||" | "<-" | "<<-" | "=" | "~" {
+            return "${fields[0]} $head ${fields[1]}"
+        }
+        if head is "^" | ":" | "$" | "::" | ":::" | "@" { return "${fields[0]}$head${fields[1]}" }
+    }
+    if fields.len() == 1 && head is "+" | "-" | "!" | "~" { return "$head${fields[0]}" }
+    if head == "{" { return "{\n    ${std.text.join(fields, "\n    ")}\n}" }
+    if head == "(" && fields.len() == 1 { return "(${fields[0]})" }
+    if head is "[" | "[[" && !fields.is_empty() {
+        let end = if head == "[" { "]" } else { "]]" }
+        let inside = std.text.join(fields.slice(1, fields.len()), ", ")
+        return "${fields[0]}$head$inside$end"
+    }
+    if head == "if" && fields.len() >= 2 {
+        let tail = if fields.len() == 3 { " else ${fields[2]}" } else { "" }
+        return "if (${fields[0]}) ${fields[1]}$tail"
+    }
+    if head == "while" && fields.len() == 2 { return "while (${fields[0]}) ${fields[1]}" }
+    if head == "for" && fields.len() == 3 { return "for (${fields[0]} in ${fields[1]}) ${fields[2]}" }
+    if head is "break" | "next" && fields.is_empty() { return head.clone() }
+    if head == "?" { return "`?`(${std.text.join(fields, ", ")})" }
+    "$head(${std.text.join(fields, ", ")})"
+}
+
+priv fn deparse_complex_element(v: Value, i: u64, has_non_na: bool, digits17: bool) -> str {
+    let re = v.nums.get_cloned(i) ?? 0.0
+    let im = imaginary_part(v, i)
+    let re_na = is_na_real(re)
+    let im_na = is_na_real(im)
+    let prec: u64 = if digits17 { 17 } else { 15 }
+    if v.is_na(i) {
+        if (re_na && !im_na) || (!re_na && im_na) {
+            let r_s = if re_na { "NA" } else { decimal(re, prec) }
+            let i_s = if im_na { "NA" } else { decimal(im, prec) }
+            return "complex(real=$r_s, imaginary=$i_s)"
+        }
+        return if has_non_na && v.len() > 1 { "NA" } else { "NA_complex_" }
+    }
+    if !re.is_finite() || !im.is_finite() {
+        return "complex(real=${decimal(re, prec)}, imaginary=${decimal(im, prec)})"
+    }
+    if digits17 {
+        let r_s = decimal(re, 17)
+        if im < 0.0 || (im == 0.0 && (1.0 / im) < 0.0) { "$r_s${decimal(im, 17)}i" }
+        else { "$r_s+${decimal(im, 17)}i" }
+    } else { v.text(i) }
+}
+
+priv fn deparse_value(v: Value) -> str {
+    if v.s4 { return deparse_instance(v) }
+    if v.sequence.is_some() { return compact_deparse(v) }
+    if v.custom is .Some(c) && c.count > MAX_LENGTH {
+        if c.cls.package == "rblood" { return deparse_runs(c.data[0]) }
+        return "<${c.cls.package}::${c.cls.name} length=${c.count}>"
+    }
+    if v.kind == .ExternalPtr { return "<pointer>" }
+    if v.kind == .WeakRef { return "<weak reference>" }
+    if v.kind is .Null { return "NULL" }
+    if v.kind is .Missing { return "" }
+    if v.kind == .Language && v.strings.is_empty() && !v.items.is_empty() {
+        let op = v.items[0].text(0)
+        if v.items.len() == 2 {
+            let inner = v.items[1]
+            let arg = deparse_value(inner)
+            if op == "-" || op == "+" {
+                let wrap = inner.kind == .Language && inner.strings.is_empty() && inner.items.len() == 3 &&
+                    (inner.items[0].text(0) is "/" | "+" | "-")
+                return if wrap { "$op($arg)" } else { "$op$arg" }
+            }
+            return "$op($arg)"
+        }
+        if v.items.len() == 3 {
+            let lhs = deparse_value(v.items[1])
+            let rhs_v = v.items[2]
+            let rhs = deparse_value(rhs_v)
+            if op == "/" {
+                let wrap = rhs_v.kind == .Language && rhs_v.strings.is_empty() && rhs_v.items.len() == 3 &&
+                    (rhs_v.items[0].text(0) is "+" | "-")
+                return if wrap { "$lhs/($rhs)" } else { "$lhs/$rhs" }
+            }
+            if op == "^" { return "$lhs^$rhs" }
+            return "$lhs $op $rhs"
+        }
+    }
+    if v.kind is .Symbol { return quote_name(v.strings.get_cloned(0) ?? "") }
+    if v.kind is .Language | .Expression | .Closure { return v.strings.get_cloned(0) ?? "" }
+    if v.kind is .Builtin { return ".Primitive(${quote_string(v.strings[0])})" }
+    if v.len() == 0 { return "${storage_name(v.kind)}(0)" }
+    if v.kind is .Environment { return "<environment>" }
+    let has_non_na = false
+    for i in 0..v.len() { if !v.is_na(i) { has_non_na = true; break } }
+    let has_na_name = false
+    for i in 0..v.name_na.len() { if v.name_na[i] { has_na_name = true; break } }
+    let int_seq = false
+    if v.kind is .Integer && v.na.is_empty() && v.len() > 1 {
+        let by = v.nums[1] - v.nums[0]
+        let ok = by.abs() == 1.0
+        for i in 1..v.len() { if v.nums[i] != v.nums[i-1] + by { ok = false; break } }
+        int_seq = ok
+    }
+    let fields: Vec<str> = []
+    for i in 0..v.len() {
+        let text = if v.kind == .Complex {
+            deparse_complex_element(v, i, has_non_na, false)
+        } else if v.is_na(i) {
+            match v.kind {
+                .Integer => if has_non_na && v.len() > 1 { "NA" } else { "NA_integer_" }
+                .Character => if has_non_na && v.len() > 1 { "NA" } else { "NA_character_" }
+                .Double => if has_non_na && v.len() > 1 { "NA" } else { "NA_real_" }
+                _ => "NA"
+            }
+        } else {
+            match v.kind {
+                .Character => quote_string(v.text(i))
+                .Integer => "${v.text(i)}L"
+                .Raw => "0x${v.text(i)}"
+                .List => deparse_value(v.at(i))
+                _ => v.text(i)
+            }
+        }
+        let nm = if i < v.name_na.len() && v.name_na[i] { "" } else { v.names.get_cloned(i) ?? "" }
+        fields.push(argument_text(nm, text))
+    }
+    if v.kind is .List { return call_text(if v.pairlist { "pairlist" } else { "list" }, fields) }
+    if v.kind is .Raw { return if v.len() == 1 && v.names.is_empty() { "as.raw(${fields[0]})" } else { "as.raw(${call_text("c", fields)})" } }
+    if v.len() == 1 && v.names.is_empty() { return fields[0].clone() }
+    if int_seq && v.names.is_empty() { return "${v.text(0)}:${v.text(v.len()-1)}" }
+    if int_seq && !v.names.is_empty() && v.names.len() == v.len() && !has_na_name {
+        let nms = v.names.map { nm => quote_string(nm) }
+        return "structure(${v.text(0)}:${v.text(v.len()-1)}, names = ${call_text("c", nms)})"
+    }
+    if has_na_name && v.names.len() == v.len() {
+        let bare: Vec<str> = []
+        let nms: Vec<str> = []
+        for i in 0..v.len() {
+            let text = if v.kind == .Complex {
+                deparse_complex_element(v, i, has_non_na, false)
+            } else if v.is_na(i) {
+                if has_non_na && v.len() > 1 { "NA" }
+                else { match v.kind { .Integer => "NA_integer_", .Character => "NA_character_", .Double => "NA_real_", _ => "NA" } }
+            } else {
+                match v.kind { .Character => quote_string(v.text(i)), .Integer => "${v.text(i)}L", .Raw => "0x${v.text(i)}", _ => v.text(i) }
+            }
+            bare.push(text)
+            if i < v.name_na.len() && v.name_na[i] { nms.push("NA") } else { nms.push(quote_string(v.names[i])) }
+        }
+        return "structure(${call_text("c", bare)}, names = ${call_text("c", nms)})"
+    }
+    call_text("c", fields)
+}
+
+// dput preserves the metadata required to reconstruct a value. A language
+// object must be quoted to avoid evaluating it while reading it back.
+priv fn dput_text(x: Value) -> str {
+    if x.s4 { return deparse_instance(x) }
+    if x.kind is .Language | .Symbol { return "quote(${deparse_value(x)})" }
+    let attrs = attributes(x)
+    let parts: Vec<str> = [deparse_value(x)]
+    for i in 0..attrs.len() {
+        if attrs.names[i] == "names" { continue }
+        parts.push(argument_text(attrs.names[i],deparse_value(attrs.items[i])))
+    }
+    if parts.len() == 1 { return parts[0].clone() }
+    call_text("structure",parts)
+}
+
+priv fn deparse_rank(op: str, arity: u64) -> u64 {
+    if arity == 1 {
+        if op is "+" | "-" { return 14 }
+        if op == "!" { return 8 }
+        if op == "~" { return 5 }
+        return 0
+    }
+    if arity != 2 || op is "(" | "[" | "[[" { return 0 }
+    rblood.syntax.precedence(op)
+}
+
+priv fn group_operand(head: str, arity: u64, index: u64, child: Value) -> bool {
+    if child.kind != .Language || child.items.is_empty() || child.items[0].kind != .Symbol { return false }
+    let outer = deparse_rank(head,arity)
+    if outer == 0 { return false }
+    if child.items[0].text(0)=="if" { return true }
+    let inner = deparse_rank(child.items[0].text(0),child.items.len()-1)
+    if inner == 0 { return false }
+    if inner != outer { return inner < outer }
+    if arity == 1 { return false }
+    if outer == 9 { return true }
+    if head is "^" | "<-" | "<<-" | "=" | ":=" { return index == 1 }
+    index == 2
+}
+
+priv fn as_call(move items: Vec<Value>, move names: Vec<str>) -> Value fails { Error } {
+    if items.is_empty() { fail Error { message: "invalid length 0 argument" } }
+    let fields: Vec<str> = []
+    for i in 1..items.len() {
+        fields.push(argument_text(names.get_cloned(i) ?? "", deparse_value(items[i])))
+    }
+    let head = if items[0].kind == .Symbol { items[0].text(0) } else { deparse_value(items[0]) }
+    if items[0].kind == .Symbol {
+        for i in 1..items.len() {
+            if group_operand(head,items.len()-1,i,items[i]) { fields[i-1] = "(${fields[i-1]})" }
+        }
+    }
+    if items.len() == 3 && items[0].kind == .Symbol && (head is "*" | "/" | "^" | ":" | "%%" | "%/%" | "%*%" | "%o%" | "%x%" | "%in%") {
+        for k in 0..2 {
+            if items[k + 1].kind == .Complex && items[k + 1].len() == 1 && !items[k + 1].is_na(0) && (names.get_cloned(k + 1) ?? "").is_empty() {
+                fields[k] = "(${fields[k]})"
+            }
+        }
+    }
+    let text = if items.len() >= 3 && items[0].kind == .Symbol && items[0].text(0) == "function" {
+        function_text(items[1],items[2])
+    } else if items.len() == 3 && items[0].kind == .Symbol && !(head is "%%" | "%/%") && head.len() >= 2 && head.starts_with("%") && head.ends_with("%") {
+        if (names.get_cloned(1) ?? "").is_empty() && (names.get_cloned(2) ?? "").is_empty() {
+            "${fields[0]} $head ${fields[1]}"
+        } else {
+            "${quote_name(head)}(${std.text.join(fields, ", ")})"
+        }
+    } else { call_text(head, fields) }
+    let result = Value { kind: .Language, items, strings: [text] }
+    for name in names { if !name.is_empty() { result.names = names.clone(); break } }
+    result
+}
+
+priv fn as_expression(move items: Vec<Value>, move names: Vec<str>) -> Value {
+    let fields: Vec<str> = []
+    for i in 0..items.len() { fields.push(argument_text(names.get_cloned(i) ?? "", deparse_value(items[i]))) }
+    let text = call_text("expression", fields)
+    let result = Value { kind: .Expression, items, strings: [text] }
+    for name in names { if !name.is_empty() { result.names = names.clone(); break } }
+    result
+}
+
+priv fn symbol(text: str) -> Value { Value { kind: .Symbol, strings: [text.clone()] } }
+
+/// Quote walks syntax without forcing promises. Substitution reads a promise's
+/// original code even if an earlier expression has already forced its value.
+priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Value fails { Error, Jump } {
+    if depth > 160 { fail Error { message: "expression nested too deeply" } }
+    if id >= s.code.len() { fail stale_sexp() }
+    let node = s.code[id].clone()
+    if node.kind == .Constant { return s.literals[node.literal].clone() }
+    if node.kind is .Symbol | .Quoted {
+        if named_constant(node) is .Some(x) { return x.clone() }
+        if mode == "substitute" && env != 0 {
+            if node.text == "..." && substitution_dots(mut s,env)? is .Some(dots) {
+                if dots.is_empty() { return Value {} }
+                return promise_expression(mut s,dots[0].promise)?
+            }
+            if substitution_binding(mut s,env,node.text)? is .Some(x) { return x.clone() }
+        }
+        return symbol(node.text)
+    }
+    if node.kind is .Function {
+        let params = Value {}
+        if !node.names.is_empty() {
+            params = Value { kind: .List, pairlist: true, names: node.names.clone() }
+            // substitute() leaves the formal pairlist untouched. bquote()
+            // traverses defaults, including a single formal argument.
+            let defaults = if mode == "substitute" { "quote" } else { mode.clone() }
+            for i in 0..node.names.len() {
+                params.items.push(quoted(mut s,env,node.args[i],defaults,depth+1)?)
+            }
+        }
+        let body = quoted(mut s,env,node.args[node.names.len()],mode,depth+1)?
+        if option_flag(s,"keep.source") && closure_source(mut s,id)? is .Some(reference) {
+            let span=reference.clone()
+            // REPL inputs are parsed one expression at a time. Explicitly
+            // parsed source files already carry their own line numbering.
+            if node.source_ref.is_none() && s.stack.is_empty() && span.nums.len()>=8 {
+                let first=span.nums[0]-1.0
+                let physical=span.nums[6]-1.0
+                span.nums[0]-=first
+                span.nums[2]-=first
+                span.nums[6]-=physical
+                span.nums[7]-=physical
+            }
+            return as_call([symbol("function"),params,body,span],[])?
+        }
+        return as_call([symbol("function"),params,body],[])?
+    }
+    if node.kind==.Call && mode=="quote" && node.args.len()==3 && s.code[node.args[0]].text is "+" | "-" {
+        // Formula expansions frequently have a long left spine. Its
+        // arguments can be quoted in order without recursive descent.
+        let chain: Vec<u64> = []
+        let k=id
+        while s.code[k].kind==.Call && s.code[k].args.len()==3 &&
+              (s.code[s.code[k].args[0]].text is "+" | "-") {
+            chain.push(k)
+            k=s.code[k].args[1]
+        }
+        let left=quoted(mut s,env,k,mode,depth+1)?
+        while !chain.is_empty() {
+            let j=chain.pop() ?? id
+            let part=s.code[j].clone()
+            let op=symbol(s.code[part.args[0]].text)
+            let right=quoted(mut s,env,part.args[2],mode,depth+1)?
+            let tags: Vec<str> = [""]
+            for tag in part.names { tags.push(tag.clone()) }
+            let next=as_call([move op,move left,move right],move tags)?
+            left=move next
+        }
+        return left
+    }
+    if node.kind is .Call { return quoted_call(mut s,env,node,mode,depth)? }
+    literal_value(node)?
+}
+
+priv fn language_special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    if name == "expression" {
+        // A literal expression(...) keeps the symbol. It is substitute()
+        // around such a call that splices a function's tagged promises.
+        let items: Vec<Value> = []
+        for i in 1..call.args.len() { items.push(quoted(mut s, env, call.args[i], "quote", 0)?) }
+        s.visible = true
+        return as_expression(move items, call.names.clone())
+    }
+    if name == "~" {
+        let items: Vec<Value> = [symbol("~")]
+        for i in 1..call.args.len() { items.push(quoted(mut s, env, call.args[i], "quote", 0)?) }
+        let x = as_call(move items, [])?
+        x.classes = ["formula"]
+        x.attrs.insert(".Environment", Value { kind: .Environment, id: env })
+        s.captures += 1
+        return x
+    }
+    if call.args.len() < 2 { fail Error { message: "argument is missing, with no default" } }
+    let x = if name == "substitute" { substitute_call(mut s,env,call)? }
+        else if name == "bquote" { backquote_call(mut s,env,call)? }
+        else { quoted(mut s,env,call.args[1],"quote",0)? }
+    s.visible = true
+    x
+}
+
+priv fn eval_text(mut s: Runtime, env: u64, text: str) -> Value fails { Error, Jump } {
+    let roots = install_source(mut s, text)?
+    let result = Value {}
+    for root in roots { result = eval(mut s, env, root)? }
+    result
+}
+
+priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name is "body" | "formals" {
+        let target: Value = if args.is_empty() || args[0].kind == .Missing {
+            let fid: Option<u64> = if s.frames[env].function_id is .Some(f) {
+                .Some(f)
+            } else if !s.stack.is_empty() {
+                s.frames[s.stack[s.stack.len() - 1]].function_id
+            } else { .None }
+            let .Some(fun) = fid else { return Value {} }
+            if fun >= s.closures.len() { return Value {} }
+            let closure = s.closures[fun]
+            Value { kind: .Closure, id: fun, strings: [syntax_text(s, closure.node, 0)], plan: closure.plan, bytecode: closure.bytecode }
+        } else {
+            let t = args[0].clone()
+            if t.kind == .Character && t.len() == 1 && !t.is_na(0) {
+                lookup_symbol(mut s, env, t.text(0), true)?
+            } else { t }
+        }
+        if target.kind != .Closure {
+            if target.kind == .Builtin && (target.strings.get_cloned(0) ?? "") is "identity" | "force" {
+                return if name == "formals" { builtin_formals(target.strings[0]) ?? Value {} } else { Value { kind: .Symbol,strings: ["x"] } }
+            }
+            if name=="formals" && target.kind==.Builtin && target.strings.get_cloned(0) is .Some(key) && key is "as.vector" | "unlist" {
+                return basic_parameters(key) ?? Value {}
+            }
+            if name == "formals" && target.kind == .Builtin && ((target.strings.get_cloned(0) ?? "") is "ls" | "objects") {
+                return eval_text(mut s, 2, "as.pairlist(alist(name = , pos = -1L, envir = as.environment(pos), all.names = FALSE, pattern = , sorted = TRUE))")?
+            }
+            if target.kind != .Builtin {
+                signal(mut s, "warning", "argument is not a function")?
+            }
+            return Value {}
+        }
+        let fun = s.code[s.closures[target.id].node].clone()
+        if name == "body" { return quoted(mut s,env,fun.args[fun.names.len()],"quote",0)? }
+        if fun.names.is_empty() { return Value {} }
+        let params = Value { kind: .List, pairlist: true, names: fun.names.clone() }
+        for i in 0..fun.names.len() {
+            params.items.push(quoted(mut s,env,fun.args[i],"quote",0)?)
+        }
+        return params
+    }
+    if args.is_empty() { fail Error { message: "argument is missing, with no default" } }
+    let x = args[0]
+    match name {
+        "is.recursive" => logical(x.kind is .List | .Language | .Expression | .Environment | .Closure | .Builtin)
+        "parse" => parse_input(mut s,env,args,names)?
+        "eval" => eval_in_scope(mut s,env,args,names)?
+        "call" => {
+            let items = args.clone()
+            items[0] = symbol(x.text(0))
+            as_call(move items, names.clone())?
+        }
+        "as.call" => as_call(x.items.clone(), x.names.clone())?
+        "as.name" | "as.symbol" => {
+            let txt = x.text(0)
+            if txt.is_empty() { fail Error { message: "attempt to use zero-length variable name" } }
+            symbol(txt)
+        }
+        "is.symbol" | "is.name" => logical(x.kind is .Symbol)
+        "is.call" => logical(x.kind is .Language)
+        "is.language" => logical(x.kind is .Symbol | .Language | .Expression)
+        "is.expression" => logical(x.kind == .Expression && x.bytecode.is_none())
+        "deparse1" | "deparse" => {
+            let want_quote = false
+            let want_digits17 = false
+            let hex_numeric = false
+            let s_compat = false
+            let show_attrs = true
+            let backtick = io_flag(args, names, "backtick", 2, x.kind is .Language | .Expression | .Closure)
+            if name == "deparse" {
+                for ci in [2u64, 3u64] {
+                    if argument(names, "control", ci) is .Some(k) && args[k].kind == .Character {
+                        for m in 0..args[k].len() {
+                            let ctl = args[k].text(m)
+                            if ctl is "all" | "quoteExpressions" { want_quote = true }
+                            if ctl is "all" | "digits17" { want_digits17 = true }
+                            if ctl is "exact" | "hexNumeric" { hex_numeric = true }
+                            if ctl == "S_compatible" { s_compat = true }
+                        }
+                    }
+                }
+            }
+            let cut = 60.0
+            if name == "deparse" && argument(names, "width.cutoff", 1) is .Some(wi) && args[wi].kind != .Null {
+                let bad = args[wi].len() == 0 || !args[wi].is_numeric() || args[wi].is_na(0) || args[wi].is_nan(0)
+                if !bad { cut = args[wi].numeric_at(0) }
+                if bad || cut < 20.0 || cut > 500.0 {
+                    signal(mut s, "warning", "invalid 'cutoff' value for 'deparse', using default")?
+                    cut = 60.0
+                }
+            }
+            let cutoff = cut.to_u64()
+            if name == "deparse" && x.kind == .Language && show_attrs && !x.classes.contains("formula") {
+                let attrs = attributes(x)
+                let extra = false
+                for ai in 0..attrs.len() {
+                    if !(attrs.names[ai] is "names" | "srcref" | "wholeSrcref" | "srcfile") { extra = true; break }
+                }
+                if extra {
+                    signal(mut s, "warning", "deparse may be incomplete")?
+                    show_attrs = false
+                }
+            }
+            let text = if hex_numeric && x.kind!=.Symbol && !x.s4 {
+                let db = DeparseBuf { cutoff,show_attributes:show_attrs,quote_expressions:want_quote,
+                    trailing_comma_space:true,backtick,digits17:want_digits17,hex_numeric:true }
+                dput_write_value(mut db,x,true)
+                db.out
+            } else if name == "deparse" && x.kind == .Symbol {
+                let sym = x.strings.get_cloned(0) ?? ""
+                let t = if s_compat {
+                    if is_syntactic_name(sym) { sym } else { quote_string(sym) }
+                } else if backtick {
+                    quote_name(sym)
+                } else {
+                    sym
+                }
+                if want_quote { "quote($t)" } else { t }
+            } else if name == "deparse" && (((x.kind is .Language | .Expression) && !x.items.is_empty() && x.bytecode.is_none()) || x.kind == .List || (want_digits17 && x.kind is .Double | .Complex) || (show_attrs && (attributes(x).len() > 0 || x.empty_names)) || !x.names.is_empty()) {
+                dput_formatted_bt_d17(x, cutoff, show_attrs, want_quote, true, backtick, want_digits17)
+            } else {
+                let t = deparse_value(x)
+                if want_quote && ((x.kind == .Language && !is_formula_call(x)) || x.kind == .Symbol) { "quote($t)" } else { t }
+            }
+            if name == "deparse" {
+                return Value { kind: .Character, strings: text.split("\n") }
+            }
+            string(text)
+        }
+        "source" | "sys.source" | "dget" => {
+            let echo = io_flag(args, names, "echo", std.u64.MAX, false)
+            let prompt = (s.options.lookup("prompt") ?? string("> ")).text(0)
+            let exprs_arg = argument(names, "exprs", std.u64.MAX)
+            if exprs_arg.is_none() { exprs_arg = argument(names, "expr", std.u64.MAX) }
+            if name == "source" && exprs_arg is .Some(ei) {
+                let exprs = args[ei]
+                let scope: u64 = 0
+                if argument(names, "local", 1) is .Some(j) {
+                    if args[j].kind is .Environment { scope = args[j].id }
+                    else if condition_true(args[j])? { scope = env }
+                }
+                let last = Value {}
+                let last_vis = false
+                for i in 0..exprs.len() {
+                    let item = exprs.at(i)
+                    if echo { emit_output(mut s, "$prompt${deparse_value(item)}\n")? }
+                    let root = install_language(mut s, item, 0)?
+                    last = eval(mut s, scope, root)?
+                    last_vis = s.visible
+                    if echo && last_vis { emit_output(mut s, render(last))? }
+                }
+                s.visible = false
+                return Value { kind: .List, names: ["value", "visible"], items: [last, logical(last_vis)] }
+            }
+            let path = if x.kind == .Character { canonical(s.heap.files,x.text(0)) } else { "" }
+            let input = read_source_lines(mut s.heap.files,x,name,args,names)?
+            let text = std.text.join(input.value.strings,"\n")
+            if name == "dget" { return eval_text(mut s, env, text)? }
+            let scope: u64 = 0
+            if argument(names, if name == "sys.source" { "envir" } else { "local" }, 1) is .Some(j) {
+                if args[j].kind is .Environment { scope = args[j].id }
+                else if condition_true(args[j])? { scope = env }
+            }
+            let saved = s.heap.files.cwd.clone()
+            let chdir = io_flag(args, names, "chdir", std.u64.MAX, false)
+            defer { if chdir { s.heap.files.cwd = saved.clone() } }
+            if chdir {
+                s.heap.files.cwd = std.path.parent(path) ?? saved.clone()
+            }
+            let value = eval_text(mut s, scope, text)?
+            let show = s.visible
+            s.visible = false
+            if name == "sys.source" { return Value {} }
+            Value { kind: .List, names: ["value", "visible"], items: [value, logical(show)] }
+        }
+        "dput" => {
+            let path = io_string(args, names, "file", 1, "")
+            let text = "${dput_formatted(x, 60)}\n"
+            if argument(names,"file",1) is .Some(i) && args[i].classes.contains("connection") {
+                let con = args[i]
+                let transient = !con.classes.contains("terminal") && s.heap.files.connections[handle(s.heap.files,con)?].entry.is_none()
+                stream_write(mut s,con,text)?
+                if transient {
+                    let id = handle(s.heap.files,con)?
+                    // Finalize the encoder or pipe, then leave the handle reusable.
+                    let _ = connection_op(mut s.heap.files,"close",[con.clone()],["con"])?
+                    s.heap.files.connections[id].closed = false
+                    s.heap.files.connections[id].backing = .None
+                    s.heap.files.connections[id].position = 0
+                    s.heap.files.connections[id].mode = ""
+                    flush_pipe_streams(mut s)?
+                }
+            } else if path.is_empty() { emit_output(mut s,text)? }
+            else { file_cat(mut s.heap.files, path, text, false)? }
+            s.visible = false
+            x.clone()
+        }
+        _ => fail Error { message: "unsupported language function '$name'" }
+    }
+}
+
+/// Diagnostics must never force promises or run user code to print the call.
+priv fn syntax_text(s: Runtime, id: u64, depth: u64) -> str {
+    syntax_display(s,id,depth,false)
+}
+
+// Printed labels use compact division. Format the operator itself so
+// quoted strings and backtick-quoted identifiers are never rewritten.
+priv fn syntax_display(s: Runtime, id: u64, depth: u64, label: bool) -> str {
+    if depth > 100 { return "..." }
+    let node = s.code[id]
+    match node.kind {
+        .Call => {
+            let fields: Vec<str> = []
+            for i in 1..node.args.len() {
+                fields.push(argument_text(node.names[i-1], syntax_display(s,node.args[i],depth+1,label)))
+            }
+            let head = syntax_display(s,node.args[0],depth+1,label)
+            if label && head=="/" && fields.len()==2 { "${fields[0]}/${fields[1]}" }
+            else { call_text(head,fields) }
+        }
+        .Function => {
+            let fields: Vec<str> = []
+            for i in 0..node.names.len() {
+                if s.code[node.args[i]].kind is .Missing { fields.push(node.names[i].clone()) }
+                else { fields.push(argument_text(node.names[i], syntax_text(s, node.args[i], depth+1))) }
+            }
+            "function(${std.text.join(fields, ", ")}) ${syntax_text(s, node.args[node.names.len()], depth+1)}"
+        }
+        .Constant => deparse_value(s.literals[node.literal])
+        .String => quote_string(node.text)
+        .Integer => "${node.text}L"
+        .Imaginary => "${node.text}i"
+        .Quoted => "`${node.text}`"
+        _ => node.text.clone()
+    }
+}
+
+priv fn missing_argument(s: Runtime, env: u64, name: str) -> Error {
+    let call = if s.frames[env].invocation is .Some(id) { syntax_text(s, id, 0) } else { "" }
+    Error { message: "argument \"$name\" is missing, with no default", call }
+}
+
+// R's default deparse cutoff is a soft break after a completed element.
+// Delimiters in quoted strings, escaped identifiers and nested calls are data.
+// GNU R deparse.c DeparseBuf model (col, indent, cutoff).
+priv struct DeparseBuf {
+    out: str = ""
+    col: u64 = 0
+    indent: u64 = 0
+    cutoff: u64 = 60
+    incurly: u64 = 0
+    inlist: bool = false
+    show_attributes: bool = true
+    quote_expressions: bool = false
+    trailing_comma_space: bool = false
+    backtick: bool = true
+    digits17: bool = false
+    hex_numeric: bool = false
+}
+
+priv fn db_push(mut db: DeparseBuf, s: str) {
+    db.out.push(s)
+    if s.contains("\n") {
+        let parts = s.split("\n")
+        db.col = parts[parts.len() - 1].len()
+    } else {
+        db.col += s.len()
+    }
+}
+
+priv fn db_newline(mut db: DeparseBuf) {
+    db.out.push("\n")
+    let pad = "    ".repeat(db.indent)
+    db.out.push(pad)
+    db.col = pad.len()
+}
+
+priv fn dput_element_text(v: Value, i: u64, has_non_na: bool, digits17: bool, hex_numeric: bool) -> str {
+    if v.kind == .Complex { return deparse_complex_element(v, i, has_non_na, digits17) }
+    if v.is_na(i) {
+        return match v.kind {
+            .Integer => if has_non_na && v.len() > 1 { "NA" } else { "NA_integer_" }
+            .Character => if has_non_na && v.len() > 1 { "NA" } else { "NA_character_" }
+            .Double => if has_non_na && v.len() > 1 { "NA" } else { "NA_real_" }
+            _ => "NA"
+        }
+    }
+    match v.kind {
+        .Character => quote_string(v.text(i))
+        .Integer => "${v.text(i)}L"
+        .Raw => "0x${v.text(i)}"
+        .Double => if hex_numeric && v.nums[i].is_finite() { stream_hex_real(v.nums[i]) }
+            else { decimal(v.nums[i], if digits17 { 17 } else { 15 }) }
+        .Logical => if v.nums[i] != 0.0 { "TRUE" } else { "FALSE" }
+        _ => v.text(i)
+    }
+}
+
+priv fn dput_write_atomic(mut db: DeparseBuf, v: Value) {
+    if v.len() == 0 {
+        let tname = if v.kind == .Double { "numeric" } else { storage_name(v.kind) }
+        if v.empty_names {
+            db_push(mut db, "structure($tname(0), names = character(0))")
+        } else {
+            db_push(mut db, "$tname(0)")
+        }
+        return
+    }
+    let has_non_na = false
+    for i in 0..v.len() { if !v.is_na(i) { has_non_na = true; break } }
+    let has_na_name = false
+    for i in 0..v.name_na.len() { if v.name_na[i] { has_na_name = true; break } }
+    let int_seq = false
+    if v.kind is .Integer && v.na.is_empty() && v.len() > 1 {
+        let by = v.nums[1] - v.nums[0]
+        let ok = by.abs() == 1.0
+        for i in 1..v.len() { if v.nums[i] != v.nums[i - 1] + by { ok = false; break } }
+        int_seq = ok
+    }
+    if v.kind is .Raw {
+        if v.len() == 1 && v.names.is_empty() {
+            db_push(mut db, "as.raw(0x${v.text(0)})")
+            return
+        }
+        db_push(mut db, "as.raw(")
+    }
+    if v.len() == 1 && v.names.is_empty() {
+        db_push(mut db, dput_element_text(v, 0, has_non_na, db.digits17, db.hex_numeric))
+        if v.kind is .Raw { db_push(mut db, ")") }
+        return
+    }
+    if int_seq && v.names.is_empty() {
+        db_push(mut db, "${v.text(0)}:${v.text(v.len() - 1)}")
+        return
+    }
+    if int_seq && !v.names.is_empty() && v.names.len() == v.len() && !has_na_name && db.show_attributes {
+        db_push(mut db, "structure(${v.text(0)}:${v.text(v.len() - 1)}, names = ")
+        let nm_v = Value { kind: .Character, strings: v.names.clone(), na: v.name_na.clone() }
+        dput_write_atomic(mut db, nm_v)
+        db_push(mut db, ")")
+        return
+    }
+    if int_seq && !db.show_attributes {
+        db_push(mut db, "${v.text(0)}:${v.text(v.len() - 1)}")
+        return
+    }
+    if has_na_name && !v.names.is_empty() && v.names.len() == v.len() && db.show_attributes {
+        db_push(mut db, "structure(")
+        let plain = v.clone()
+        plain.names.clear()
+        plain.name_na.clear()
+        dput_write_atomic(mut db, plain)
+        db_push(mut db, ", names = ")
+        let nm_v = Value { kind: .Character, strings: v.names.clone(), na: v.name_na.clone() }
+        dput_write_atomic(mut db, nm_v)
+        db_push(mut db, ")")
+        return
+    }
+    db_push(mut db, "c(")
+    for i in 0..v.len() {
+        let nm = if db.show_attributes { v.names.get_cloned(i) ?? "" } else { "" }
+        let piece = if !nm.is_empty() { "${quote_name(nm)} = ${dput_element_text(v, i, has_non_na, db.digits17, db.hex_numeric)}" }
+            else { dput_element_text(v, i, has_non_na, db.digits17, db.hex_numeric) }
+        if i > 0 {
+            db_push(mut db, ",")
+            if db.col >= db.cutoff {
+                if db.trailing_comma_space { db_push(mut db, " ") }
+                db_newline(mut db)
+            } else {
+                db_push(mut db, " ")
+            }
+        }
+        db_push(mut db, piece)
+    }
+    if db.col >= db.cutoff { db_newline(mut db) }
+    db_push(mut db, ")")
+    if v.kind is .Raw { db_push(mut db, ")") }
+}
+
+priv fn is_curly_call(v: Value) -> bool {
+    v.kind == .Language && !v.items.is_empty() && v.items[0].kind == .Symbol && v.items[0].text(0) == "{"
+}
+
+priv fn dput_write_language(mut db: DeparseBuf, x: Value) {
+    if x.kind == .Expression {
+        db_push(mut db, "expression(")
+        for i in 0..x.items.len() {
+            if i > 0 { db_push(mut db, ", ") }
+            let nm = x.names.get_cloned(i) ?? ""
+            if !nm.is_empty() { db_push(mut db, "${quote_name(nm)} = ") }
+            dput_write_value(mut db, x.items[i], false)
+        }
+        db_push(mut db, ")")
+        return
+    }
+    if x.items.is_empty() {
+        db_push(mut db, x.strings.get_cloned(0) ?? "")
+        return
+    }
+    let head = if x.items[0].kind == .Symbol { x.items[0].text(0) } else { "" }
+    if head == "{" {
+        db_push(mut db, "{")
+        db.incurly += 1
+        db.indent += 1
+        if x.items.len() > 1 {
+            for i in 1..x.items.len() {
+                db_newline(mut db)
+                dput_write_value(mut db, x.items[i], false)
+            }
+        }
+        db.indent -= 1
+        db_newline(mut db)
+        db_push(mut db, "}")
+        db.incurly -= 1
+        return
+    }
+    if head == "if" && x.items.len() >= 3 {
+        db_push(mut db, "if (")
+        dput_write_value(mut db, x.items[1], false)
+        db_push(mut db, ") ")
+        let lookahead = is_curly_call(x.items[2])
+        if db.incurly > 0 && !db.inlist && !lookahead {
+            db.indent += 1
+            db_newline(mut db)
+        }
+        dput_write_value(mut db, x.items[2], false)
+        if x.items.len() >= 4 {
+            if db.incurly > 0 && !db.inlist {
+                if !lookahead { db.indent -= 1 }
+                db_newline(mut db)
+            } else {
+                db_push(mut db, " ")
+            }
+            db_push(mut db, "else ")
+            dput_write_value(mut db, x.items[3], false)
+        } else if db.incurly > 0 && !lookahead && !db.inlist {
+            db.indent -= 1
+        }
+        return
+    }
+    if head is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "%*%" | "%o%" | "%x%" | "%in%" | "==" | "!=" | "<" | "<=" | ">" | ">=" |
+        "&" | "&&" | "|" | "||" | "<-" | "<<-" | "=" | "~" | ":" | "$" | "::" | ":::" | "@" | "!" | "while" | "for" |
+        "function" | "break" | "next" | "[" | "[[" | "(" | "?" {
+        db_push(mut db, x.strings.get_cloned(0) ?? deparse_value(x))
+        return
+    }
+    if x.items.len() == 3 && x.items[0].kind == .Symbol && !(head is "%%" | "%/%") && head.len() >= 2 && head.starts_with("%") && head.ends_with("%") &&
+        (x.names.get_cloned(1) ?? "").is_empty() && (x.names.get_cloned(2) ?? "").is_empty() {
+        dput_write_value(mut db, x.items[1], false)
+        db_push(mut db, " $head ")
+        dput_write_value(mut db, x.items[2], false)
+        return
+    }
+    if x.items[0].kind == .Symbol {
+        db_push(mut db, quote_name(x.items[0].text(0)))
+    } else {
+        dput_write_value(mut db, x.items[0], false)
+    }
+    db_push(mut db, "(")
+    let lbreak = false
+    for i in 1..x.items.len() {
+        if i > 1 {
+            if db.trailing_comma_space {
+                db_push(mut db, ", ")
+                if db.col > db.cutoff {
+                    if !lbreak { lbreak = true; db.indent += 1 }
+                    db_newline(mut db)
+                }
+            } else {
+                db_push(mut db, ",")
+                if db.col > db.cutoff {
+                    if !lbreak { lbreak = true; db.indent += 1 }
+                    db_newline(mut db)
+                } else {
+                    db_push(mut db, " ")
+                }
+            }
+        }
+        let nm = x.names.get_cloned(i) ?? ""
+        if !nm.is_empty() { db_push(mut db, "${quote_name(nm)} = ") }
+        dput_write_value(mut db, x.items[i], false)
+    }
+    if lbreak { db.indent -= 1 }
+    db_push(mut db, ")")
+}
+
+priv fn is_dput_int_seq(v: Value) -> bool {
+    if !(v.kind is .Integer && v.na.is_empty() && v.len() > 1) { return false }
+    let by = v.nums[1] - v.nums[0]
+    if by.abs() != 1.0 { return false }
+    for i in 1..v.len() { if v.nums[i] != v.nums[i - 1] + by { return false } }
+    true
+}
+
+priv fn is_formula_call(x: Value) -> bool {
+    x.kind == .Language && (x.classes.contains("formula") || (!x.items.is_empty() && x.items[0].kind == .Symbol && x.items[0].text(0) == "~"))
+}
+
+priv fn dput_needs_lifted_names(names: Vec<str>) -> bool {
+    for nm in names {
+        if nm.is_empty() || nm == "recursive" || nm == "use.names" { return true }
+    }
+    false
+}
+
+priv fn deparse_s4_closure(x: Value) -> str {
+    let plain = x.clone()
+    plain.s4 = false
+    plain.classes.clear()
+    plain.attrs.clear()
+    let attrs = attributes(x)
+    if attrs.len() == 0 { return "asS4(${deparse_value(plain)})" }
+    let parts: Vec<str> = [deparse_value(plain)]
+    for i in 0..attrs.len() {
+        parts.push(argument_text(attrs.names[i], deparse_value(attrs.items[i])))
+    }
+    "asS4(${call_text("structure", parts)})"
+}
+
+priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
+    if x.s4 {
+        if x.kind == .Closure { db_push(mut db, deparse_s4_closure(x)) }
+        else { db_push(mut db, deparse_instance_d17(x, db.digits17)) }
+        return
+    }
+    if x.kind == .Symbol {
+        let sym = x.strings.get_cloned(0) ?? ""
+        let text = if db.backtick { quote_name(sym) } else { sym }
+        if db.quote_expressions { db_push(mut db, "quote($text)") } else { db_push(mut db, text) }
+        return
+    }
+    if x.kind == .Language && !x.items.is_empty() {
+        if db.quote_expressions && !is_formula_call(x) {
+            db_push(mut db, "quote(")
+            db.quote_expressions = false
+            dput_write_language(mut db, x)
+            db.quote_expressions = true
+            db_push(mut db, ")")
+        } else {
+            dput_write_language(mut db, x)
+        }
+        return
+    }
+    if x.kind == .Expression && x.bytecode.is_some() {
+        db_push(mut db, deparse_value(x))
+        return
+    }
+    if x.kind is .Null | .Builtin | .Environment | .Closure | .ExternalPtr | .WeakRef | .Missing {
+        db_push(mut db, deparse_value(x))
+        return
+    }
+    let attrs = if db.show_attributes { attributes(x) } else { Value { kind: .List } }
+    let needs_lift_names = db.show_attributes && !(x.kind is .List) && !x.names.is_empty() && x.names.len() == x.len() &&
+        (is_dput_int_seq(x) || x.name_na.contains(true) || dput_needs_lifted_names(x.names))
+    let empty_named_atomic = !(x.kind is .List) && x.len() == 0 && x.empty_names && db.show_attributes
+    let has_struct = needs_lift_names || empty_named_atomic
+    for i in 0..attrs.len() {
+        if attrs.names[i] != "names" { has_struct = true; break }
+    }
+    if x.kind is .List && x.items.is_empty() && x.empty_names && db.show_attributes && !has_struct {
+        db_push(mut db, "structure(list(), names = character(0))")
+        return
+    }
+    if has_struct { db_push(mut db, "structure(") }
+    let lift_names = has_struct && (needs_lift_names || empty_named_atomic)
+    if x.formal && !x.s4 {
+        db_push(mut db,".OBJSXP()")
+    } else if x.kind is .List {
+        let has_missing_arg = false
+        if x.pairlist {
+            for item in x.items {
+                if item.kind == .Missing { has_missing_arg = true; break }
+            }
+        }
+        let head = if has_missing_arg { "as.pairlist(alist(" } else if x.pairlist { "pairlist(" } else { "list(" }
+        db_push(mut db, head)
+        let saved_q = db.quote_expressions
+        if has_missing_arg { db.quote_expressions = false }
+        let lbreak = false
+        for i in 0..x.items.len() {
+            if i == 0 && !top && db.col > db.cutoff {
+                lbreak = true
+                db.indent += 1
+                db_newline(mut db)
+            } else if i > 0 {
+                if db.trailing_comma_space {
+                    db_push(mut db, ", ")
+                    if db.col > db.cutoff {
+                        if !lbreak {
+                            lbreak = true
+                            db.indent += 1
+                        }
+                        db_newline(mut db)
+                    }
+                } else {
+                    db_push(mut db, ",")
+                    if db.col > db.cutoff {
+                        if !lbreak {
+                            lbreak = true
+                            db.indent += 1
+                        }
+                        db_newline(mut db)
+                    } else {
+                        db_push(mut db, " ")
+                    }
+                }
+            }
+            let nm = x.names.get_cloned(i) ?? ""
+            if !nm.is_empty() {
+                let key = if db.backtick { quote_name(nm) } else if is_syntactic_name(nm) { nm } else { "\"$nm\"" }
+                db_push(mut db, "$key = ")
+            }
+            dput_write_value(mut db, x.items[i], false)
+        }
+        if lbreak {
+            db.indent -= 1
+        }
+        if has_missing_arg { db.quote_expressions = saved_q }
+        db_push(mut db, if has_missing_arg { "))" } else { ")" })
+    } else if x.kind == .Expression {
+        let saved_q = db.quote_expressions
+        db.quote_expressions = false
+        dput_write_language(mut db, x)
+        db.quote_expressions = saved_q
+    } else if lift_names {
+        let plain = x.clone()
+        plain.names.clear()
+        plain.name_na.clear()
+        plain.empty_names = false
+        dput_write_atomic(mut db, plain)
+    } else {
+        dput_write_atomic(mut db, x)
+    }
+    if has_struct {
+        let defer_class = x.classes.contains("data.frame") && attrs.names.contains("row.names")
+        let factor_contrasts = x.classes.contains("factor") && attrs.names.contains("contrasts")
+        let class_idx: Option<u64> = .None
+        if lift_names {
+            let emitted_names = false
+            for i in 0..attrs.len() {
+                if attrs.names[i] == "names" {
+                    emitted_names = true
+                    db_push(mut db, ", names = ")
+                    dput_write_value(mut db, attrs.items[i], false)
+                }
+            }
+            if !emitted_names && empty_named_atomic {
+                db_push(mut db, ", names = character(0)")
+            }
+        }
+        if factor_contrasts {
+            for i in 0..attrs.len() {
+                if attrs.names[i] == "contrasts" {
+                    db_push(mut db, ", contrasts = ")
+                    dput_write_value(mut db, attrs.items[i], false)
+                }
+            }
+        }
+        for i in 0..attrs.len() {
+            if attrs.names[i] == "names" { continue }
+            if factor_contrasts && attrs.names[i] == "contrasts" { continue }
+            if defer_class && attrs.names[i] == "class" {
+                class_idx = .Some(i)
+                continue
+            }
+            db_push(mut db, ", ${quote_name(attrs.names[i])} = ")
+            dput_write_value(mut db, attrs.items[i], false)
+        }
+        if class_idx is .Some(ci) {
+            db_push(mut db, ", class = ")
+            dput_write_value(mut db, attrs.items[ci], false)
+        }
+        db_push(mut db, ")")
+    }
+}
+
+priv fn dput_formatted_bt_d17(x: Value, cutoff: u64, show_attributes: bool, quote_expressions: bool, trailing_comma_space: bool, backtick: bool, digits17: bool) -> str {
+    if x.s4 {
+        if x.kind == .Closure { return wrap_dump(deparse_s4_closure(x)) }
+        return wrap_dump(deparse_instance_d17(x, digits17))
+    }
+    let db = DeparseBuf { cutoff, show_attributes, quote_expressions, trailing_comma_space, backtick, digits17 }
+    dput_write_value(mut db, x, true)
+    db.out
+}
+
+priv fn dput_formatted_bt(x: Value, cutoff: u64, show_attributes: bool, quote_expressions: bool, trailing_comma_space: bool, backtick: bool) -> str {
+    dput_formatted_bt_d17(x, cutoff, show_attributes, quote_expressions, trailing_comma_space, backtick, false)
+}
+
+priv fn dput_formatted_opts(x: Value, cutoff: u64, show_attributes: bool, quote_expressions: bool, trailing_comma_space: bool) -> str {
+    dput_formatted_bt(x, cutoff, show_attributes, quote_expressions, trailing_comma_space, true)
+}
+
+priv fn dput_formatted(x: Value, cutoff: u64) -> str {
+    dput_formatted_opts(x, cutoff, true, false, true)
+}
+
+priv fn wrap_dump(text: str) -> str {
+    if text.len() <= 60 { return text.clone() }
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    let quote: u8 = 0
+    let escaped = false
+    let indent = if text.starts_with("new(") { "    " } else { "" }
+    while i < text.len() {
+        let b = text.byte(i)
+        i += 1
+        if escaped { escaped = false; continue }
+        if quote != 0 {
+            if b == 92 { escaped = true }
+            else if b == quote { quote = 0 }
+        } else if b == 34 || b == 39 || b == 96 { quote = b }
+        else if b == 44 && i < text.len() && text.byte(i) == 32 && i - start > 60 {
+            i += 1
+            out.push(text[start..i])
+            out.push("\n")
+            out.push(indent)
+            start = i
+        }
+    }
+    out.push(text[start..])
+    out
+}
+
+
+// A path can be reopened when source() is given several candidate encodings.
+// Never retry a live connection whose cursor might already have advanced.
+priv fn read_source_lines(mut fs: Files, x: Value, name: str, args: Vec<Value>, names: Vec<str>) -> LineReport fails { Error } {
+    let encoding=io_string(args,names,"encoding",std.u64.MAX,"")
+    if name=="source" && x.kind==.Character && argument(names,"encoding",std.u64.MAX) is .Some(ei) && args[ei].len()>1 {
+        let last=args[ei].len()-1
+        for j in 0..last {
+            let label=args[ei].text(j)
+            if (try read_line_report(mut fs,[x.clone(),string(label)],["con","encoding"],0)) is .Ok(report) { return report }
+        }
+        encoding=args[ei].text(last)
+    }
+    read_line_report(mut fs,[x.clone(),string(encoding)],["con","encoding"],0)?
+}

@@ -1,0 +1,327 @@
+namespace rblood
+
+// Dynamic handlers are stacked in reverse argument order. Each exiting
+// handler has a distinct unwind target; a handler cannot catch itself.
+// Calling handlers run at the signal site and resume the search on return.
+@derive(Copy, Eq)
+priv enum HandlerMode {
+    Calling
+    Exiting
+    Suppress
+    Returning
+    TryRestart
+}
+
+priv struct Handler {
+    name: str
+    fun: Value = Value {}
+    env: u64
+    // do.call can install a temporary invocation in the protected frame.
+    invocation: Option<u64> = .None
+    mode: HandlerMode = .Calling
+    id: u64 = 0
+    classes: Vec<str> = []
+    owner: Option<u64> = .None
+    target: Option<u64> = .None
+}
+
+priv fn handler_expr(call: rblood.syntax.Node) -> u64 fails { Error } {
+    if argument(call.names,"expr",std.u64.MAX) is .Some(i) { return i+1 }
+    for i in 0..call.names.len() {
+        if call.names[i].is_empty() { return i+1 }
+    }
+    fail Error { message: "argument \"expr\" is missing, with no default" }
+}
+
+priv fn next_target(mut s: Runtime) -> u64 fails { Error } {
+    if s.restart_id == std.u64.MAX { fail Error { message: "too many condition contexts" } }
+    s.restart_id += 1
+    s.restart_id
+}
+
+// Force handler expressions before any of this call's handlers are
+// installed. Forwarded dots retain their original promise environments.
+priv fn handler_arguments(mut s: Runtime, env: u64, call: rblood.syntax.Node, expr: u64, finally: bool) -> Value fails { Error, Jump } {
+    let out = Value { kind: .List }
+    for i in 1..call.args.len() {
+        if i == expr || (finally && call.names[i-1] == "finally") { continue }
+        let node = s.code[call.args[i]]
+        if node.kind == .Symbol && node.text == "..." {
+            let scope = dots_frame(s,env)?
+            let forwarded = s.frames[scope].dots.clone()
+            for item in forwarded {
+                out.items.push(force_promise(mut s,item.promise,item.name,env)?)
+                out.names.push(item.name.clone())
+            }
+        } else {
+            out.names.push(call.names[i-1].clone())
+            out.items.push(eval(mut s,env,call.args[i])?)
+        }
+    }
+    out
+}
+
+priv fn handler_specs(mut s: Runtime, env: u64, specs: Value, mode: HandlerMode) -> Vec<Handler> fails { Error } {
+    let entries: Vec<Handler> = []
+    for i in 0..specs.items.len() {
+        let name = specs.names.get_cloned(i) ?? ""
+        if name.is_empty() { fail Error { message: "condition handlers must be specified with a condition class" } }
+        if !(specs.items[i].kind is .Closure | .Builtin) {
+            fail Error { message: "condition handlers must be functions" }
+        }
+        let id = if mode == .Exiting { next_target(mut s)? } else { 0u64 }
+        entries.push(Handler { name,fun: specs.items[i].clone(),env,invocation: s.frames[env].invocation,mode,id })
+    }
+    entries
+}
+
+priv fn calling_handlers(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let select = handler_expr(call)?
+    let specs = handler_arguments(mut s,env,call,select,false)?
+    let entries = handler_specs(mut s,env,specs,.Calling)?
+    let base = s.handlers.len()
+    defer { s.handlers.truncate(base) }
+    while (try entries.pop()) is .Ok(h) { s.handlers.push(move h) }
+    eval(mut s,env,call.args[select])?
+}
+
+priv fn handler_list(entries: Vec<Handler>) -> Value {
+    let handlers = Value { kind: .List }
+    let i = entries.len()
+    while i > 0 {
+        i -= 1
+        handlers.names.push(entries[i].name.clone())
+        handlers.items.push(entries[i].fun.clone())
+    }
+    handlers
+}
+
+priv fn global_handlers(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { return handler_list(s.global_handlers) }
+    if args.len() == 1 && args[0].kind == .Null {
+        if !s.handlers.is_empty() { fail Error { message: "should not be called with handlers on the stack" } }
+        s.visible = false
+        let prior = handler_list(s.global_handlers)
+        s.global_handlers.clear()
+        return prior
+    }
+    let specs = if args.len() == 1 && args[0].kind == .List { args[0].clone() }
+        else { Value { kind: .List,items: args.clone(),names: names.clone() } }
+    let entries = handler_specs(mut s,0,specs,.Calling)?
+    if !s.handlers.is_empty() { fail Error { message: "should not be called with handlers on the stack" } }
+    s.visible = false
+    while (try entries.pop()) is .Ok(h) {
+        let i = s.global_handlers.len()
+        while i > 0 {
+            i -= 1
+            let old = s.global_handlers[i]
+            if old.name == h.name && session_identical(s, [old.fun.clone(), h.fun.clone()], ["", ""]).numeric_at(0) != 0.0 {
+                let _ = s.global_handlers.remove(i) ?? h.clone()
+            }
+        }
+        s.global_handlers.push(move h)
+    }
+    Value {}
+}
+
+priv fn suppress_condition(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    let select = handler_expr(call)?
+    let key = if name == "suppressWarnings" { "warning" }
+        else if name == "suppressMessages" { "message" }
+        else { "packageStartupMessage" }
+    let classes: Vec<str> = [key.clone()]
+    if argument(call.names,"classes",1) is .Some(i) && i+1 != select {
+        let labels = eval(mut s,env,call.args[i+1])?
+        if labels.kind != .Character { fail Error { message: "'what' must be a character vector" } }
+        classes = move labels.strings
+    }
+    let base = s.handlers.len()
+    defer { s.handlers.truncate(base) }
+    s.handlers.push(Handler { name: key,classes,mode: .Suppress,env })
+    eval(mut s,env,call.args[select])?
+}
+
+priv fn call_handler(mut s: Runtime, h: Handler, cond: Value, simple_error: bool) fails { Error, Jump } {
+    if h.mode == .Suppress {
+        for label in h.classes {
+            if cond.classes.contains(label) {
+                let name = if h.name == "warning" { "muffleWarning" } else { "muffleMessage" }
+                let _ = restart_builtin(mut s,h.env,"tryInvokeRestart",[string(name)],[""])?
+                return
+            }
+        }
+        return
+    }
+    if simple_error && cond.classes.contains("simpleError") && h.fun.kind == .Closure {
+        let helper = lookup_symbol(mut s,2,".handleSimpleError",true)?
+        let fields: Vec<Value> = [h.fun.clone(),condition_field(cond,"message"),condition_field(cond,"call")]
+        let _ = invoke_handler(mut s,h.env,helper,fields,["","",""])?
+    } else {
+        let _ = invoke_handler(mut s,h.env,h.fun,[cond.clone()],[""])?
+    }
+}
+
+// A signal raised inside a calling handler sees only handlers established
+// earlier. Hide both the selected entry and intervening entries until the
+// callback returns. Dynamic handlers precede process-style global handlers.
+priv fn dispatch_condition_at(mut s: Runtime, cond: Value, location: Value, simple_error: bool) -> bool fails { Error, Jump } {
+    let visible = s.visible
+    defer { s.visible = visible }
+    let signaled = false
+    let i = s.handlers.len()
+    while i > 0 {
+        i -= 1
+        let h = s.handlers[i].clone()
+        if !cond.classes.contains(h.name) { continue }
+        if h.mode == .Exiting {
+            if simple_error { s.last_error = condition_field(cond,"message") }
+            fail Jump.Resume { id: h.id,args: [cond.clone()],names: [""] }
+        }
+        if h.mode is .Returning | .TryRestart {
+            return return_to_handler(s,h,cond,location,simple_error)?
+        }
+        let suspended = s.handlers.slice(i,s.handlers.len())
+        s.handlers.truncate(i)
+        defer { for item in suspended.clone() { s.handlers.push(item.clone()) } }
+        signaled = true
+        call_handler(mut s,h,cond,simple_error)?
+    }
+    if s.global_handlers.is_empty() { return signaled }
+    let local = s.handlers.clone()
+    s.handlers = []
+    defer { s.handlers = move local }
+    i = s.global_handlers.len()
+    while i > 0 {
+        i -= 1
+        let h = s.global_handlers[i].clone()
+        if !cond.classes.contains(h.name) { continue }
+        // Restore the complete previous stack even if a callback changes
+        // global handlers. The remaining search cursor belongs to it.
+        let previous = s.global_handlers.clone()
+        s.global_handlers = previous.slice(0,i)
+        defer { s.global_handlers = move previous }
+        signaled = true
+        call_handler(mut s,h,cond,simple_error)?
+    }
+    signaled
+}
+
+// A nonlocal transfer only reaches the matching activation after nested
+// calls and on.exit actions have unwound. Later handlers in the same call
+// still surround the selected handler, exactly as nested tryCatch calls do.
+priv fn catch_layer(mut s: Runtime, env: u64, expr: u64, entries: Vec<Handler>, n: u64, mut invoked: bool) -> Value fails { Error, Jump } {
+    if n == 0 { return eval(mut s,env,expr)? }
+    if n > 160 { fail Error { message: "too many condition handlers" } }
+    let handler = entries[n-1]
+    let base = s.handlers.len()
+    defer { s.handlers.truncate(base) }
+    s.handlers.push(handler.clone())
+    catch_layer(mut s,env,expr,entries,n-1,mut invoked) catch {
+        Jump.Resume { id,args,names } if id == handler.id => {
+            s.handlers.truncate(base)
+            invoked = true
+            invoke_handler(mut s,env,handler.fun,args,names)?
+        }
+        _ => ?
+    }
+}
+
+priv fn try_catch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    defer run_finally(mut s,env,call)?
+    let select = handler_expr(call)?
+    let captures = s.captures
+    let start = s.closures.len()
+    let specs = handler_arguments(mut s,env,call,select,true)?
+    let entries = handler_specs(mut s,env,specs,.Exiting)?
+    let stack_base = s.stack.len()
+    if !entries.is_empty() {
+        let prev_caller = env
+        for step in 0..4 {
+            let fid = s.frames.len()
+            let inv: Option<u64> = if step == 0 { s.current_call } else { .None }
+            s.frames.push(Frame { parent: .Some(env), caller: prev_caller, invocation: inv, own_env: true })
+            s.stack.push(fid)
+            prev_caller = fid
+        }
+    }
+    defer { s.stack.truncate(stack_base) }
+    let invoked = false
+    let result = catch_layer(mut s,env,call.args[select],entries,entries.len(),mut invoked)?
+    // Only uninvoked, direct function literals are private to this call.
+    // Saving the handler stack counts as a capture. Forwarded and computed
+    // handlers may have been published even before registration.
+    if !invoked && s.captures == captures+entries.len() && s.closures.len() == start+entries.len() {
+        for i in 1..call.args.len() {
+            if i != select && call.names[i-1] != "finally" && s.code[call.args[i]].kind != .Function {
+                return result
+            }
+        }
+        s.closures.truncate(start)
+        s.captures = captures
+    }
+    result
+}
+
+priv fn run_finally(mut s: Runtime, env: u64, call: rblood.syntax.Node) fails { Error, Jump } {
+    if argument(call.names,"finally",std.u64.MAX) is .Some(i) {
+        let visible = s.visible
+        let _ = eval(mut s,env,call.args[i+1])?
+        s.visible = visible
+    }
+}
+
+priv fn try_expression(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let select = handler_expr(call)?
+    let id = next_target(mut s)?
+    let base = s.handlers.len()
+    defer { s.handlers.truncate(base) }
+    // The base wrapper contains a literal primitive and forwards promises.
+    let wrapped = !(s.code[call.args[0]].kind is .Symbol | .Quoted | .String)
+    let site = if wrapped { s.frames[env].invocation } else { s.current_call }
+    let caller = if wrapped { s.frames[env].caller } else { env }
+    s.handlers.push(Handler { name: "error",env: caller,invocation: s.frames[caller].invocation,mode: .Exiting,id })
+    eval(mut s,env,call.args[select]) catch {
+        Jump.Resume { id: target,args,.. } if target == id => {
+            s.handlers.truncate(base)
+            let cond = args[0]
+            let message = condition_access(mut s,env,cond,"conditionMessage")?
+            let msg = message.text(0)
+            let location = condition_access(mut s,env,cond,"conditionCall")?
+            let shown = if location.kind == .Null { "" }
+                else if deparse_value(location).starts_with("doTryCatch(") && site is .Some(cid) && cid < s.code.len() { syntax_text(s,cid,0) }
+                else { deparse_value(location) }
+            let prefix = if shown.is_empty() { "Error : " }
+                else if 14 + std.text.str_width(shown) + std.text.str_width(msg.lines().get_cloned(0) ?? "") > 75 {
+                    "Error in $shown : \n  "
+                } else { "Error in $shown : " }
+            let text = "$prefix$msg\n"
+            let result = string(text)
+            if has_raw_bytes(message,0) {
+                let raw = std.bytes.of_str(prefix)
+                raw.append_copy(value_raw_bytes(message,0))
+                raw.push('\n')
+                set_raw_slot(mut result,0,raw)
+            }
+            s.last_error = error_buffer(result,8191)
+            let silent = if argument(call.names,"silent",1) is .Some(i) {
+                condition_true(eval(mut s,env,call.args[i+1])?)?
+            } else { false }
+            let show = s.options.lookup("show.error.messages") ?? logical(true)
+            if !silent && (condition_true(show) ?? false) {
+                let target: Option<Value> = if argument(call.names,"outFile",2) is .Some(i) {
+                    .Some(eval(mut s,env,call.args[i+1])?)
+                } else { s.options.lookup("try.outFile") }
+                if target is .Some(file) {
+                    if file.kind == .Character { file_cat(mut s.heap.files,file.text(0),text,false)? }
+                    else if file.classes.contains("connection") { stream_write(mut s,file,text)? }
+                    else { fail Error { message: "invalid 'outFile' argument" } }
+                } else { emit_diagnostic(mut s,text)? }
+            }
+            result.classes = ["try-error"]
+            result.attrs.insert("condition",cond.clone())
+            s.visible = false
+            result
+        }
+        _ => ?
+    }
+}

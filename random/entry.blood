@@ -1,0 +1,147 @@
+namespace rblood
+
+priv fn multinomial_sample(mut rng: Random, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = checked_count(math_arg(args,names,"n",0,0.0)?)?
+    let size = checked_count(math_arg(args,names,"size",1,0.0)?)?
+    let .Some(j) = argument(names,"prob",2) else { fail Error { message: "missing probabilities" } }
+    let p = args[j]
+    if p.len() == 0 || !p.is_numeric() { fail Error { message: "invalid probabilities" } }
+    let total: f64 = 0.0
+    for k in 0..p.len() {
+        if p.is_na(k) || !p.nums[k].is_finite() || p.nums[k] < 0.0 { fail Error { message: "invalid probabilities" } }
+        if p.nums[k] > 0.0 { total += p.nums[k] }
+    }
+    if total <= 0.0 || !total.is_finite() { fail Error { message: "too few positive probabilities" } }
+    let probs: Vec<f64> = Vec.from_fn(p.len()) { k => p.nums[k] / total }
+    let p_tot: f64 = 0.0
+    let p_comp_init: f64 = 0.0
+    for pk in probs {
+        let y = pk - p_comp_init
+        let t = p_tot + y
+        p_comp_init = (t - p_tot) - y
+        p_tot = t
+    }
+    let out = Value { kind: .Integer, dim: [p.len(),n], nums: Vec.with_capacity(matrix_count([p.len(),n])?) }
+    for _ in 0..n {
+        let remaining = size.to_f64()
+        let mass = p_tot
+        let m_comp = p_comp_init
+        for k in 0..probs.len() {
+            let pk = probs[k]
+            let count = if remaining <= 0.0 || pk == 0.0 { 0.0 }
+                else if k + 1 == probs.len() { remaining }
+                else {
+                    let pp = pk / mass
+                    if pp < 1.0 { draw_binomial(mut rng, remaining, pp) } else { remaining }
+                }
+            out.nums.push(count)
+            remaining -= count
+            let y = -pk - m_comp
+            let t = mass + y
+            m_comp = (t - mass) - y
+            mass = t
+        }
+    }
+    label_matrix(mut out,p.names.clone(),[])
+    out
+}
+
+priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() != names.len() { fail Error { message: "invalid random generator arguments" } }
+    if name is "nextRNGStream" | "nextRNGSubStream" {
+        internal_arity(name,args.len(),1)?
+        return rng_stream(args[0],name == "nextRNGSubStream")?
+    }
+    if name == "max.col" { return max_columns(mut s,args,names)? }
+    if name != "set.seed" { import_random(mut s)? }
+    if name is "RNGkind" | "set.seed" { return configure_random(mut s,name == "set.seed",args,names)? }
+    if args.is_empty() { fail Error { message: "argument \"n\" is missing, with no default" } }
+    defer { export_random(mut s) }
+    if name == "r2dtable" { return random_tables(mut s.random,args,names)? }
+    if name == "rsmirnov" { return random_smirnov(mut s.random,args,names)? }
+    if name is "sample" | "sample.int" { return sample_values(mut s.random,name,args,names)? }
+    if name == "rmultinom" { return multinomial_sample(mut s.random,args,names)? }
+    let .Some(family) = family_of("q${name[1..]}") else { fail Error { message: "unknown random generator '$name'" } }
+    let keys: Vec<str> = [if family is .Hypergeometric | .Wilcoxon | .SignedRank { "nn" } else { "n" }]
+    for key in move distribution_parameters(family) { keys.push(move key) }
+    let slots = match_evaluated(keys,args,names)?
+    let .Some(first) = slots[0] else { fail Error { message: "missing sample size" } }
+    let count = args[first]
+    let n = if count.len() != 1 { count.len() } else if count.is_numeric() && !count.is_na(0) {
+        checked_count(count.nums[0])?
+    } else { fail Error { message: "invalid arguments" } }
+    let discrete = family is .Binomial | .Geometric | .Poisson | .NegativeBinomial | .Hypergeometric | .SignedRank | .Wilcoxon
+    let out = Value { kind: if discrete { .Integer } else { .Double }, nums: Vec.with_capacity(n) }
+    let defaults: [f64; 4] = [0.0,0.0,0.0,0.0]
+    for k in 1..keys.len() {
+        if slots[k] is .Some(j) && args[j].kind != .Missing {
+            if !args[j].is_numeric() { fail Error { message: "invalid arguments" } }
+        } else {
+            slots[k] = .None
+            defaults[k] = match keys[k] {
+                "mean" | "meanlog" | "location" | "min" | "ncp" | "mu" => 0.0
+                "sd" | "sdlog" | "scale" | "max" | "rate" => 1.0
+                "prob" if family == .NegativeBinomial && slots[3].is_some() => 0.0
+                _ => fail Error { message: "argument \"${keys[k]}\" is missing, with no default" }
+            }
+        }
+    }
+    if family == .NegativeBinomial && slots[2].is_some() && slots[3].is_some() { fail Error { message: "specify 'mu' or 'prob', not both" } }
+    if family == .Gamma && slots[2].is_some() && slots[3].is_some() { fail Error { message: "specify 'rate' or 'scale', not both" } }
+    if family == .Beta && slots[3].is_some() { return sample_noncentral_beta(mut s.random,n,args,slots) }
+    for i in 0..n {
+        let values = defaults
+        for k in 1..keys.len() {
+            if slots[k] is .Some(j) {
+                let x = args[j]
+                if x.len() == 0 || x.is_na(i%x.len()) { values[k] = std.f64.NAN }
+                else { values[k] = x.nums[i%x.len()] }
+            }
+        }
+        if family == .Gamma { values[2] = if slots[3].is_some() { values[3] } else { 1.0/values[2] } }
+        let result = if family == .NegativeBinomial && slots[3].is_some() {
+            draw_negative_binomial_mu(mut s.random,values[1],values[3])
+        } else { draw_variate(mut s.random,family,values[1],values[2],values[3]) }
+        if discrete && result.is_nan() { append_na(mut out) }
+        else {
+            if discrete && !fits_integer(result) { out.kind = .Double }
+            out.nums.push(result)
+        }
+    }
+    out
+}
+
+// Synchronize .Random.seed before calling handlers. A handler can
+// inspect, consume or replace the stream without a second writeback.
+priv fn random_with_conditions(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let out = random_builtin(mut s,name,args,names)?
+    if name is "set.seed" | "RNGkind" {
+        let seed = name == "set.seed"
+        let offset: u64 = if seed { 1 } else { 0 }
+        let slots = random_choices(seed,args,names)?
+        let warnings: Vec<str> = []
+        if slots[offset+1].is_some() && s.random.normal == 0 {
+            warnings.push("buggy version of Kinderman-Ramage generator used")
+        }
+        if slots[offset+2].is_some() && s.random.rounding { warnings.push("non-uniform 'Rounding' sampler used") }
+        if slots[offset+3].is_some() && s.random.btpe_buggy { warnings.push("Buggy BTPE algorithm used for rbinom()") }
+        if slots[offset].is_some() && s.random.kind == 1 {
+            warnings.push("RNGkind: Marsaglia-Multicarry has poor statistical properties")
+        }
+        if slots[offset+1].is_some() && s.random.kind == 1 {
+            if s.random.normal == 5 { warnings.push("RNGkind: severe deviations from normality for Kinderman-Ramage + Marsaglia-Multicarry") }
+            if s.random.normal == 1 { warnings.push("RNGkind: deviations from normality for Ahrens-Dieter + Marsaglia-Multicarry") }
+        }
+        let visible = s.visible
+        for warning in warnings { signal(mut s,"warning",warning)? }
+        s.visible = visible
+    } else if !(name is "nextRNGStream" | "nextRNGSubStream" | "max.col" | "sample" | "sample.int" | "rmultinom" | "r2dtable") {
+        for i in 0..out.len() {
+            if out.is_na(i) || out.is_nan(i) {
+                signal(mut s,"warning","NAs produced")?
+                break
+            }
+        }
+    }
+    out
+}

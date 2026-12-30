@@ -1,0 +1,251 @@
+namespace rblood
+
+// R's default Mersenne-Twister, following crates/r-core/src/rng.rs.
+// Word arithmetic is modulo 2^32. A wider lane keeps every shift defined.
+priv struct Random {
+    words: Vec<u64> = []
+    cursor: u64 = 624
+    kind: u64 = 3
+    normal: u64 = 4
+    rounding: bool = false
+    spare: f64 = 0.0
+    btpe_buggy: bool = false
+}
+
+priv fn seed_random(mut rng: Random, seed: i64) {
+    let x = (seed + 4294967296).to_u64() & 0xffffffff
+    rng.spare = 0.0
+    for _ in 0..50 { x = (69069*x+1) & 0xffffffff }
+    if rng.kind == 4 || rng.kind == 6 {
+        knuth_start(mut rng,x%1073741821)
+        return
+    }
+    if rng.kind == 3 { x = (69069*x+1) & 0xffffffff }
+    let n = state_size(rng.kind)
+    rng.words = Vec.with_capacity(n)
+    for _ in 0..n {
+        x = (69069*x+1) & 0xffffffff
+        if rng.kind == 7 { while x >= 4294944443 { x = (69069*x+1) & 0xffffffff } }
+        rng.words.push(x)
+    }
+    rng.cursor = n
+    normalize_state(mut rng)
+}
+
+priv fn uniform(mut rng: Random) -> f64 {
+    if rng.words.is_empty() { seed_random(mut rng,1) }
+    if rng.kind != 3 { return alternate_uniform(mut rng) }
+    if rng.cursor == 624 {
+        for i in 0..624 {
+            let y = (rng.words[i] & 0x80000000) | (rng.words[(i+1) % 624] & 0x7fffffff)
+            let twist: u64 = if (y & 1) == 0 { 0 } else { 0x9908b0df }
+            rng.words[i] = rng.words[(i+397) % 624] ^ (y >> 1) ^ twist
+        }
+        rng.cursor = 0
+    }
+    let y = rng.words[rng.cursor]
+    rng.cursor += 1
+    y ^= y >> 11
+    y ^= (y << 7) & 0x9d2c5680
+    y ^= (y << 15) & 0xefc60000
+    y ^= y >> 18
+    if y == 0 { return 0.5 / 4294967295.0 }
+    y.to_f64() / 4294967296.0
+}
+
+priv fn draw_index(mut rng: Random, n: u64) -> u64 {
+    if rng.rounding { return std.num.min(n-1,(uniform(mut rng)*n.to_f64()).floor().to_u64()) }
+    let mask: u64 = 0
+    let bits: u64 = 0
+    while mask + 1 < n { mask = mask * 2 + 1; bits += 1 }
+    loop {
+        let x: u64 = 0
+        let k: u64 = 0
+        while k <= bits {
+            x = 65536 * x + (uniform(mut rng) * 65536.0).to_u64()
+            k += 16
+        }
+        let j = x & mask
+        if j < n { return j }
+    }
+}
+
+// Exact port of GNU R src/main/sort.c revsort() (descending heapsort).
+priv fn revsort_pool(mut a: Vec<f64>, mut ib: Vec<u64>) {
+    let n = a.len()
+    if n <= 1 { return }
+    let l = (n >> 1) + 1
+    let ir = n
+    loop {
+        let ra: f64 = 0.0
+        let ii: u64 = 0
+        if l > 1 {
+            l -= 1
+            ra = a[l - 1]
+            ii = ib[l - 1]
+        } else {
+            ra = a[ir - 1]
+            ii = ib[ir - 1]
+            a[ir - 1] = a[0]
+            ib[ir - 1] = ib[0]
+            ir -= 1
+            if ir == 1 {
+                a[0] = ra
+                ib[0] = ii
+                return
+            }
+        }
+        let i = l
+        let j = l << 1
+        while j <= ir {
+            if j < ir && a[j - 1] > a[j] { j += 1 }
+            if ra > a[j - 1] {
+                a[i - 1] = a[j - 1]
+                ib[i - 1] = ib[j - 1]
+                i = j
+                j += i
+            } else {
+                j = ir + 1
+            }
+        }
+        a[i - 1] = ra
+        ib[i - 1] = ii
+    }
+}
+
+priv fn sample_values(mut rng: Random, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let range = name == "sample.int" || (x.is_numeric() && x.len() == 1 && !x.is_na(0) && x.nums[0] >= 1.0 && x.classes.is_empty())
+    let n = if range { checked_count(math_arg(args, names, "n", 0, 0.0)?)? } else { x.len() }
+    let size = checked_count(math_arg(args, names, "size", 1, n.to_f64())?)?
+    let replace = math_arg(args, names, "replace", 2, 0.0)? != 0.0
+    if !replace && size > n {
+        fail Error { message: "cannot take a sample larger than the population when 'replace = FALSE'" }
+    }
+    if size > 0 && n == 0 { fail Error { message: "invalid first argument" } }
+    let weights: Vec<f64> = []
+    if argument(names, "prob", 3) is .Some(i) && !(args[i].kind is .Null) {
+        if !args[i].is_numeric() || args[i].len() != n { fail Error { message: "incorrect number of probabilities" } }
+        let positive: u64 = 0
+        for j in 0..n {
+            let w = args[i].nums[j]
+            if args[i].is_na(j) || !w.is_finite() { fail Error { message: "NA in probability vector" } }
+            if w < 0.0 { fail Error { message: "negative probability" } }
+            if w > 0.0 { positive += 1 }
+            weights.push(w)
+        }
+        if positive == 0 || (!replace && positive < size) {
+            fail Error { message: "too few positive probabilities", call: "sample.int(length(x), size, replace, prob)" }
+        }
+    }
+    if !weights.is_empty() && replace {
+        let total: f64 = 0.0
+        for w in weights { total += w }
+        let p: Vec<f64> = Vec.from_fn(n) { i => weights[i] / total }
+        let nc: u64 = 0
+        for i in 0..n {
+            if n.to_f64() * p[i] > 0.1 { nc += 1 }
+        }
+        if nc > 200 {
+            let hl: Vec<u64> = Vec.filled(n, 0)
+            let q: Vec<f64> = Vec.filled(n, 0.0)
+            let a: Vec<u64> = Vec.filled(n, 0)
+            let h_ptr: u64 = 0
+            let l_ptr: u64 = n
+            for i in 0..n {
+                q[i] = p[i] * n.to_f64()
+                if q[i] < 1.0 { hl[h_ptr] = i; h_ptr += 1 }
+                else { l_ptr -= 1; hl[l_ptr] = i }
+            }
+            if h_ptr > 0 && l_ptr < n {
+                for k in 0..(n - 1) {
+                    let i = hl[k]
+                    let j = hl[l_ptr]
+                    a[i] = j
+                    q[j] += q[i] - 1.0
+                    if q[j] < 1.0 { l_ptr += 1 }
+                    if l_ptr >= n { break }
+                }
+            }
+            for i in 0..n { q[i] += i.to_f64() }
+            let indices = Value { kind: .Integer, nums: Vec.with_capacity(size) }
+            for _ in 0..size {
+                let k: u64 = 0
+                let r_u: f64 = 0.0
+                if rng.rounding {
+                    r_u = uniform(mut rng) * n.to_f64()
+                    k = std.num.min(r_u.to_u64(), n - 1)
+                } else {
+                    k = draw_index(mut rng, n)
+                    r_u = k.to_f64() + uniform(mut rng)
+                }
+                let idx = if r_u < q[k] { k } else { a[k] }
+                indices.nums.push((idx + 1).to_f64())
+            }
+            if range { return indices }
+            let .Some(answer) = vectors("[", [x.clone(), indices], ["", ""])? else {
+                fail Error { message: "invalid sample" }
+            }
+            return answer
+        }
+    }
+    let pool: Vec<u64> = []
+    if !replace || !weights.is_empty() { pool = Vec.from_fn(n) { i => i } }
+    if !weights.is_empty() {
+        let sorted_w = weights.clone()
+        revsort_pool(mut sorted_w, mut pool)
+    }
+    let indices = Value { kind: .Integer, nums: Vec.with_capacity(size) }
+    let left = n
+    for _ in 0..size {
+        let pos: u64 = 0
+        if weights.is_empty() { pos = draw_index(mut rng, left) }
+        else {
+            let mass: f64 = 0.0
+            for j in 0..left { mass += weights[pool[j]] }
+            let target = uniform(mut rng) * mass
+            while pos + 1 < left && target > weights[pool[pos]] {
+                target -= weights[pool[pos]]
+                pos += 1
+            }
+        }
+        let index = if pool.is_empty() { pos } else { pool[pos] }
+        indices.nums.push((index+1).to_f64())
+        if !replace {
+            left -= 1
+            if weights.is_empty() { pool[pos] = pool[left] }
+            else { for j in pos..left { pool[j] = pool[j+1] } }
+        }
+    }
+    if range { return indices }
+    let .Some(answer) = vectors("[", [x.clone(), indices], ["", ""])? else {
+        fail Error { message: "invalid sample" }
+    }
+    answer
+}
+
+test "Mersenne-Twister seeds and rejection draws match R" {
+    let rng = Random {}
+    seed_random(mut rng, 1)
+    assert uniform(mut rng) == 0.2655086631421000
+    assert (uniform(mut rng) - 0.37212389963679016).abs() < 1e-15
+    seed_random(mut rng, 42)
+    let result = sample_values(mut rng, "sample.int", [integer(10), integer(5)], ["", ""])?
+    assert result.nums == [1.0, 5.0, 10.0, 8.0, 2.0]
+}
+
+// The sample2 contract bounds occupancy. No allocation scales with n.
+priv fn sparse_sample(mut s: Runtime, args: Vec<Value>) -> Value fails { Error } {
+    let n = internal_natural(args[0])?
+    let k = internal_natural(args[1])?
+    if k > n/2 || k > MAX_LENGTH { fail Error { message: "invalid sample size" } }
+    import_random(mut s)?
+    defer { export_random(mut s) }
+    let result = Value { kind: if n > 2147483647 { .Double } else { .Integer } }
+    let seen: Set<u64> = Set.new()
+    while result.nums.len() < k {
+        let j = draw_index(mut s.random,n)
+        if seen.insert(j) { result.nums.push((j+1).to_f64()) }
+    }
+    result
+}

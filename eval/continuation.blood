@@ -1,0 +1,128 @@
+namespace rblood
+
+// Build the base closure once from language objects. The escape closure
+// writes its argument into this invocation, then forces a promise whose
+// return target is the original callCC frame. Normal unwinding runs all
+// intervening cleanup, and invoking an escape after that frame left fails.
+priv fn install_call_cc(mut s: Runtime) -> Value fails { Error, Jump } {
+    let params = Value { kind: .List,pairlist: true,names: ["fun"],items: [Value { kind: .Missing }] }
+    let arg = Value { kind: .List,pairlist: true,names: ["v"],items: [Value { kind: .Missing }] }
+    let initialize = as_call([symbol("<-"),symbol("value"),Value {}],[])?
+    let transfer = as_call([symbol("return"),symbol("value")],[])?
+    let delay = as_call([symbol("delayedAssign"),string("throw"),move transfer],[])?
+    let store = as_call([symbol("<<-"),symbol("value"),symbol("v")],[])?
+    let escape_body = as_call([symbol("{"),move store,symbol("throw")],[])?
+    let escape = as_call([symbol("function"),move arg,move escape_body],[])?
+    let invoke = as_call([symbol("fun"),move escape],[])?
+    let body = as_call([symbol("{"),move initialize,move delay,move invoke],[])?
+    let fun = build_function(mut s,2,params,body)?
+    store_local(mut s,2,"callCC",fun.clone())?
+    fun
+}
+
+priv fn install_difftime(mut s: Runtime) -> Value fails { Error, Jump } {
+    let src = "function(time1, time2, tz, units = c(\"auto\", \"secs\", \"mins\", \"hours\", \"days\", \"weeks\")) { if (missing(tz)) { time1 <- as.POSIXct(time1); time2 <- as.POSIXct(time2) } else { time1 <- as.POSIXct(time1, tz = tz); time2 <- as.POSIXct(time2, tz = tz) }; z <- unclass(time1) - unclass(time2); attr(z, \"tzone\") <- NULL; if (length(z) == 0L && (!is.null(names(time1)) || !is.null(names(time2)))) names(z) <- character(); units <- match.arg(units); if (units == \"auto\") { units <- if (all(is.na(z))) \"secs\" else { zz <- min(abs(z), na.rm = TRUE); if (!is.finite(zz) || zz < 60) \"secs\" else if (zz < 3600) \"mins\" else if (zz < 86400) \"hours\" else \"days\" } }; if (units == \"secs\") structure(z, class = \"difftime\", units = \"secs\") else if (units == \"mins\") structure(z / 60, class = \"difftime\", units = \"mins\") else if (units == \"hours\") structure(z / 3600, class = \"difftime\", units = \"hours\") else if (units == \"days\") structure(z / 86400, class = \"difftime\", units = \"days\") else structure(z / (7 * 86400), class = \"difftime\", units = \"weeks\") }"
+    let fun = eval_text(mut s, 2, src)?
+    store_local(mut s, 2, "difftime", fun.clone())?
+    fun
+}
+
+priv fn install_mean(mut s: Runtime) -> Value fails { Error, Jump } {
+    let fun = eval_text(mut s, 2, "function(x, ...) UseMethod(\"mean\")")?
+    store_local(mut s, 2, "mean", fun.clone())?
+    store_local(mut s, 2, "mean.default", Value { kind: .Builtin, strings: ["mean.default"] })?
+    fun
+}
+
+// Ordinary base closures expose defaults to formals() and preserve lazy
+// argument matching. The head of each forwarding call is the Blood builtin
+// value itself, so resolving the wrapper's own name cannot recurse.
+priv fn install_base_wrapper(mut s: Runtime, name: str) -> Value fails { Error, Jump } {
+    let fun = if name == "%||%" {
+        let params = Value { kind: .List,pairlist: true,names: ["x","y"],items: Vec.filled(2,Value { kind: .Missing }) }
+        let condition = as_call([symbol("is.null"),symbol("x")],[])?
+        let body = as_call([symbol("if"),move condition,symbol("y"),symbol("x")],[])?
+        build_function(mut s,2,params,body)?
+    } else if name=="provideDimnames" {
+        eval_text(mut s,2,"function(x, sep='', base=list(LETTERS), unique=TRUE, use.names=FALSE) .Primitive('provideDimnames')(x,sep,base,unique,use.names)")?
+    } else if name==".difftime" {
+        eval_text(mut s,2,"function(xx, units, cl='difftime') .Primitive('.difftime')(xx,units,cl)")?
+    } else if name == "simplify2array" {
+        eval_text(mut s,2,"function(x, higher = TRUE, except = c(0L, 1L)) { if (!length(x)) return(x); n <- unique(lengths(x)); if (length(n) != 1L) return(x); .Primitive('simplify2array')(x, higher, except) }")?
+    } else if name == "alist" {
+        eval_text(mut s,2,"function(...) as.list(sys.call())[-1L]")?
+    } else if name == "trace" {
+        eval_text(mut s,2,"function(what, tracer, exit, at, print = TRUE, signature = NULL, where = topenv(parent.frame()), edit = FALSE) { if (!is.character(what)) { wexpr <- substitute(what); what <- if (is.symbol(wexpr)) as.character(wexpr) else deparse(wexpr)[1L] }; has_tracer <- !missing(tracer) && !is.null(tracer); has_exit <- !missing(exit) && !is.null(exit); tr_expr <- if (has_tracer) tracer else NULL; ex_expr <- if (has_exit) exit else NULL; build_traced <- function(orig, label) { stmts <- list(quote(`{`)); if (isTRUE(print)) stmts[[length(stmts) + 1L]] <- as.call(list(quote(cat), paste0(\"Tracing \", label, \"\\n\"))); if (has_tracer) stmts[[length(stmts) + 1L]] <- if (is.function(tr_expr)) as.call(list(tr_expr)) else tr_expr; if (has_exit) { ex_call <- if (is.function(ex_expr)) as.call(list(ex_expr)) else ex_expr; stmts[[length(stmts) + 1L]] <- as.call(list(quote(on.exit), ex_call, add = TRUE)) }; ob <- body(orig); if (is.call(ob) && identical(ob[[1L]], quote(`{`))) { for (k in 2L:length(ob)) if (length(ob) >= 2L) stmts[[length(stmts) + 1L]] <- ob[[k]] } else { stmts[[length(stmts) + 1L]] <- ob }; w <- orig; body(w) <- as.call(stmts); attr(w, \"original\") <- orig; w }; if (!is.null(signature)) { orig <- selectMethod(what, signature = signature, optional = TRUE); if (is.null(orig)) stop(\"no method found for function '\", what, \"'\"); wrapped <- build_traced(orig, what); attr(wrapped, \"generic\") <- what; attr(wrapped, \"defined\") <- signature; attr(wrapped, \"target\") <- signature; class(wrapped) <- \"MethodDefinitionWithTrace\"; wrapped <- asS4(wrapped); setMethod(what, signature = signature, definition = wrapped); return(invisible(what)) }; orig <- get(what, envir = where); if (!is.function(orig)) stop(\"cannot trace non-function '\", what, \"'\"); wrapped <- build_traced(orig, what); class(wrapped) <- c(\"functionWithTrace\", \"function\"); wrapped <- asS4(wrapped); assign(what, wrapped, envir = where); invisible(what) }")?
+    } else if name == "untrace" {
+        eval_text(mut s,2,"function(what, signature = NULL, where = topenv(parent.frame())) { if (!is.character(what)) { wexpr <- substitute(what); what <- if (is.symbol(wexpr)) as.character(wexpr) else deparse(wexpr)[1L] }; if (!is.null(signature)) { cur <- selectMethod(what, signature = signature, optional = TRUE); orig <- attr(cur, \"original\"); if (!is.null(orig)) setMethod(what, signature = signature, definition = orig); return(invisible(what)) }; if (exists(what, envir = where, inherits = FALSE)) { cur <- get(what, envir = where, inherits = FALSE); orig <- attr(cur, \"original\"); if (!is.null(orig)) assign(what, orig, envir = where) }; invisible(what) }")?
+    } else if name == "close" {
+        eval_text(mut s,2,"function(con, ...) UseMethod(\"close\")")?
+    } else if name == "close.connection" {
+        let params = Value { kind: .List, pairlist: true, names: ["con", "type", "..."], items: [Value { kind: .Missing }, string("rw"), Value { kind: .Missing }] }
+        let body = as_call([Value { kind: .Builtin, strings: ["close.connection"] }, symbol("con"), symbol("type")], [])?
+        build_function(mut s, 2, params, body)?
+    } else if name == "close.winProgressBar" {
+        let params = Value { kind: .List, pairlist: true, names: ["con","..."], items: [Value { kind: .Missing },Value { kind: .Missing }] }
+        let body = as_call([Value { kind: .Builtin, strings: [name.clone()] },symbol("con")],[])?
+        build_function(mut s,2,params,body)?
+    } else if name == "close.txtProgressBar" {
+        eval_text(mut s,2,"function(con, ...) { con$$kill(); invisible(NULL) }")?
+    } else if name == "quantile" {
+        let _ = install_base_wrapper(mut s, "quantile.default")?
+        eval_text(mut s,2,"function(x, ...) UseMethod(\"quantile\")")?
+    } else if name == "quantile.default" {
+        let params = Value { kind: .List, pairlist: true, names: ["x", "probs", "na.rm", "names", "type", "digits", "..."], items: [Value { kind: .Missing }, as_call([symbol("seq"), number(0.0), number(1.0), number(0.25)], [])?, logical(false), logical(true), integer(7), integer(7), Value { kind: .Missing }] }
+        let call_named = as_call([Value { kind: .Builtin, strings: ["quantile.default"] }, symbol("x"), symbol("probs"), symbol("na.rm"), symbol("names"), symbol("type"), symbol("digits")], ["", "", "probs", "na.rm", "names", "type", "digits"])?
+        let call_unnamed = as_call([Value { kind: .Builtin, strings: ["quantile.default"] }, symbol("x"), symbol("probs"), symbol("na.rm"), logical(false), symbol("type")], ["", "", "probs", "na.rm", "names", "type"])?
+        let body = as_call([symbol("if"), symbol("names"), move call_named, move call_unnamed], [])?
+        build_function(mut s, 2, params, body)?
+    } else {
+        let params = Value { kind: .List,pairlist: true,names: ["x"],items: [Value { kind: .Missing }] }
+        if name == "try" {
+            params.names[0] = "expr"
+            model_add(mut params,"silent",logical(false))
+            let stderr = as_call([symbol("stderr")],[])?
+            model_add(mut params,"outFile",as_call([symbol("getOption"),string("try.outFile"),stderr],["","","default"])?)
+        } else if name == "dput" {
+            model_add(mut params,"file",string(""))
+            model_add(mut params,"control",as_call([symbol("c"),string("keepNA"),string("keepInteger"),string("niceNames"),string("showAttributes")],[])?)
+        } else {
+            model_add(mut params,"q",as_call([symbol("getOption"),string("useFancyQuotes")],[])?)
+        }
+        let items: Vec<Value> = [Value { kind: .Builtin,strings: [name.clone()] }]
+        for arg in params.names { items.push(symbol(arg)) }
+        let body = as_call(move items,[])?
+        build_function(mut s,2,params,body)?
+    }
+    store_local(mut s,2,name,fun.clone())?
+    fun
+}
+
+test "base wrapper defaults, field names and lazy syntax remain observable" {
+    let s = Session.new()
+    assert s.run("identical(body(alist),quote(as.list(sys.call())[-1L]))")?.nums == [1.0]
+    assert s.run("names(formals(sQuote))")?.strings == ["x","q"]
+    assert s.run("names(formals(dput))")?.strings == ["x","file","control"]
+    assert s.run("f <- function(...) match.call(expand.dots=FALSE); f(abc=1)$$...$$abc")?.nums == [1.0]
+    assert s.run("dQuote('x',c('<','>','[',']'))")?.text(0) == "[x]"
+}
+
+// These helpers are callable from baseenv(), including through get(). The
+// closure frame is observable when a calling error handler signals again.
+priv fn install_condition_helper(mut s: Runtime, name: str) -> Value fails { Error, Jump } {
+    let source = match name {
+        ".handleSimpleError" => "function(h, msg, call) h(simpleError(msg, call))"
+        "suppressWarnings" => "function(expr, classes='warning') withCallingHandlers(expr, warning=function(w) if(inherits(w,classes)) tryInvokeRestart('muffleWarning'))"
+        "suppressMessages" => "function(expr, classes='message') withCallingHandlers(expr, message=function(m) if(inherits(m,classes)) tryInvokeRestart('muffleMessage'))"
+        _ => fail Error { message: "unknown condition helper" }
+    }
+    let fun = eval_text(mut s,2,source)?
+    store_local(mut s,2,name,fun.clone())?
+    fun
+}
+
+test "dump and formatting share complete function text for an output connection" {
+    let s = Session.new()
+    let _ = s.run("fn <- simplify2array; a <- format(fn); con <- textConnection('saved','w');dump('fn',con);close(con);stopifnot(length(a)>3,identical(saved[-1],a),identical(a,capture.output(dput(fn))))")?
+    let _ = s.run("f <- function(key,default) getOption(key,default);stopifnot(is.null(f('absent.key')),identical(order(1:3,decreasing='TRUE'),3:1),identical(seq.default(9L,along.with=2:4),9:11),.valid.factor(factor(letters[1:3])))")?
+}

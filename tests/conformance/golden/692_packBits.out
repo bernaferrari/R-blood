@@ -1,0 +1,20 @@
+5
+1,0,0,0
+1
+2
+0
+1
+4,8
+254
+0
+0
+TRUE
+3
+5
+TRUE
+TRUE
+argument 'x' must be a multiple of 8 long
+argument 'x' must not contain NAs
+argument 'x' must be raw, integer or logical
+argument 'n' must be a small integer
+argument 'x' must be a raw vector

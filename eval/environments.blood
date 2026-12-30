@@ -1,0 +1,194 @@
+namespace rblood
+
+priv fn autoload_env(mut s: Runtime) -> Value {
+    for fid in 0..s.frames.len() {
+        if s.frames[fid].label == "Autoloads" { return Value { kind: .Environment, id: fid } }
+    }
+    let id = s.frames.len()
+    s.captures += 1
+    s.frames.push(Frame { parent: .Some(2), label: "Autoloads" })
+    Value { kind: .Environment, id }
+}
+
+// All R-visible writes use this path, including replacement, loop variables,
+// load() and superassignment. Only initial formal bindings bypass the checks.
+priv fn check_binding(s: Runtime, scope: u64, key: str) fails { Error } {
+    if scope == 1 { fail Error { message: "cannot assign values in the empty environment" } }
+    if s.frames[scope].locked_bindings.contains(key) {
+        fail Error { message: "cannot change value of locked binding for '$key'" }
+    }
+    if s.frames[scope].locked && !s.frames[scope].locals.contains(key) {
+        fail Error { message: "cannot add bindings to a locked environment" }
+    }
+}
+
+priv fn binding_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error } {
+    let whole = name is "environmentIsLocked" | "lockEnvironment"
+    let pos: u64 = if whole { 0 } else if name == "makeActiveBinding" { 2 } else { 1 }
+    if args.len() <= pos || args[pos].kind != .Environment { fail Error { message: "not an environment" } }
+    let id = args[pos].id
+    if name == "environmentIsLocked" { return logical(s.frames[id].locked) }
+    if name == "lockEnvironment" {
+        if args.len() > 1 && condition_true(args[1])? {
+            let keys: Vec<str> = []
+            for k in s.frames[id].locals.keys_view() { keys.push(k.clone()) }
+            for k in keys { let _ = s.frames[id].locked_bindings.insert(k.clone()) }
+        }
+        s.frames[id].locked = true
+        s.visible = false
+        return Value {}
+    }
+    let key = args[0].text(0)
+    if key.is_empty() { fail Error { message: "not a symbol" } }
+    if id==2 { ensure_base_binding(mut s,key)? }
+    if name == "makeActiveBinding" {
+        if !(args[1].kind is .Closure | .Builtin) { fail Error { message: "not a function" } }
+        check_binding(s,id,key)?
+        if s.frames[id].locals.lookup(key) is .Some(existing) && !(existing is .Active(_)) {
+            fail Error { message: "symbol already has a regular binding" }
+        }
+        s.frames[id].locals.insert(key.clone(),.Active(args[1].clone()))
+        s.visible = false
+        return Value {}
+    }
+    let .Some(binding) = s.frames[id].locals.lookup(key) else { fail Error { message: "no binding for \"$key\"" } }
+    if name == "activeBindingFunction" {
+        if binding is .Active(fun) { return fun.clone() }
+        fail Error { message: "no active binding for \"$key\"" }
+    }
+    if name == "bindingIsLocked" { return logical(s.frames[id].locked_bindings.contains(key)) }
+    if name == "bindingIsActive" { return logical(binding is .Active(_)) }
+    if name == "lockBinding" { let _ = s.frames[id].locked_bindings.insert(key.clone()) }
+    else { let _ = s.frames[id].locked_bindings.remove(key) }
+    s.visible = false
+    Value {}
+}
+
+priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+    if args.is_empty() { fail Error { message: "missing environment" } }
+    let x = args[0]
+    if name == "parent.env<-" {
+        if args.len() != 2 || x.kind != .Environment || args[1].kind != .Environment || x.id <= 2 || s.search.contains(x.id) {
+            fail Error { message: "invalid environment" }
+        }
+        let parent = args[1].id
+        loop {
+            if parent == x.id { fail Error { message: "cycle in parent environments" } }
+            let .Some(next) = s.frames[parent].parent else { break }
+            parent = next
+        }
+        s.frames[x.id].parent = .Some(args[1].id)
+        return x.clone()
+    }
+    if name == "pos.to.env" || (x.kind is .Integer | .Double && x.len() == 1 && x.numeric_at(0) == -1.0) {
+        if x.len() == 0 || x.len() > MAX_LENGTH { fail Error { message: "invalid 'pos' argument" } }
+        let out = Value { kind: .List }
+        for i in 0..x.len() {
+            let position = stack_index(x.at(i),"pos")?
+            let id = if position == -1 {
+                if s.stack.is_empty() { fail Error { message: "no enclosing environment" } }
+                s.captures += 1
+                s.frames[s.stack[s.stack.len()-1]].caller
+            } else {
+                search_pos_frame(s, position)?
+            }
+            out.items.push(Value { kind: .Environment,id })
+        }
+        if x.len() == 1 { return out.items[0].clone() }
+        return out
+    }
+    if x.kind == .Environment { return x.clone() }
+    if x.kind == .List {
+        if x.names.len() != x.items.len() { fail Error { message: "names(x) must be a character vector of the same length as x" } }
+        let id = s.frames.len()
+        s.captures += 1
+        s.frames.push(Frame { parent: .Some(1) })
+        return list_environment(mut s,x,id)?
+    }
+    if x.kind == .Character && x.len() == 1 && x.text(0) == "Autoloads" {
+        return autoload_env(mut s)
+    }
+    if x.kind == .Character && x.len() == 1 && x.text(0).starts_with("package:") {
+        let pkg = x.text(0)[8..].clone()
+        if pkg == "base" { return Value { kind: .Environment, id: 2 } }
+        let label = "package:$pkg"
+        for fid in s.search {
+            if s.frames[fid].label == label { return Value { kind: .Environment, id: fid } }
+        }
+        if standard_packages().contains(pkg) {
+            package_library_setup(mut s)?
+            let paths = s.lib_paths.clone()
+            let ns = package_load(mut s, pkg, paths)?
+            return package_attach(mut s, ns, 1)?
+        }
+    }
+    let pos = search_index(s,x)?
+    Value { kind: .Environment, id: s.search[pos] }
+}
+
+priv fn delayed_assign(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let slots = syntax_slots(s,call,["x","value","eval.env","assign.env"])?
+    let .Some(x) = slots[0] else { return lookup_failure(mut s,env,"x",.Missing)? }
+    let .Some(value) = slots[1] else { return lookup_failure(mut s,env,"value",.Missing)? }
+    let key = eval(mut s,env,call.args[x+1])?
+    if key.kind != .Character || key.len() != 1 || key.is_na(0) { fail Error { message: "invalid first argument" } }
+    let scopes: Vec<u64> = []
+    for tag in ["eval.env","assign.env"] {
+        if slots[scopes.len()+2] is .Some(i) && s.code[call.args[i+1]].kind != .Missing {
+            let scope = eval(mut s,env,call.args[i+1])?
+            if scope.kind != .Environment { fail Error { message: "invalid '$tag' argument" } }
+            scopes.push(scope.id)
+        } else { scopes.push(env) }
+    }
+    check_binding(s,scopes[1],key.text(0))?
+    s.captures += 1
+    let promise = s.promises.len()
+    s.promises.push(Promise { node: call.args[value+1], env: scopes[0] })
+    s.frames[scopes[1]].locals.insert(key.text(0),.Lazy(promise))
+    s.visible = false
+    Value {}
+}
+
+priv fn dots_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+    let arity = if name == "...elt" { 1u64 } else { 0u64 }
+    if args.len() != arity {
+        fail Error { message: "${args.len()} arguments passed to '$name' which requires $arity" }
+    }
+    let .Some(scope) = dots_scope(s, env) else {
+        if name == "...elt" {
+            let k_str = if !args.is_empty() && args[0].is_numeric() && args[0].len() == 1 && !args[0].is_na(0) {
+                "${args[0].numeric_at(0).trunc().to_i64()}"
+            } else { "1" }
+            fail Error { message: "..$k_str used in an incorrect context, no ... to look in" }
+        }
+        fail Error { message: "incorrect context: the current call has no '...' to look in" }
+    }
+    let n = s.frames[scope].dots.len()
+    if name == "...length" { return integer(n.to_i64()) }
+    if name == "...names" {
+        let labels: Vec<str> = []
+        let named = false
+        for item in s.frames[scope].dots {
+            labels.push(item.name.clone())
+            if !item.name.is_empty() { named = true }
+        }
+        if !named { return Value {} }
+        return Value { kind: .Character,strings: labels }
+    }
+    let index = args[0]
+    if index.len() != 1 || !index.is_numeric() || index.is_na(0) || index.classes.contains("factor") {
+        fail Error { message: "indexing '...' with an invalid index" }
+    }
+    let raw = index.numeric_at(0)
+    if !raw.is_finite() || raw <= -2147483648.0 || raw >= 2147483648.0 {
+        fail Error { message: "indexing '...' with an invalid index" }
+    }
+    let k = raw.trunc().to_i64()
+    if k <= 0 { fail Error { message: "indexing '...' with non-positive index $k" } }
+    if k.to_u64() > n {
+        let noun = if k == 1 { "element" } else { "elements" }
+        fail Error { message: "the ... list contains fewer than $k $noun" }
+    }
+    let item = s.frames[scope].dots[k.to_u64()-1].clone()
+    force_promise(mut s,item.promise,item.name,env)?
+}

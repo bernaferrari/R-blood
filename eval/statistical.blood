@@ -1,0 +1,93 @@
+namespace rblood
+
+// A call made with do.call may have no source expression for its first
+// argument. Keep its dimensions and class when deparsing the supplied value.
+priv fn statistical_input(s: Runtime,env: u64,name: str,x: Value) -> str {
+    let site = s.frames[env].invocation ?? (s.current_call ?? std.u64.MAX)
+    if site<s.code.len() && s.code[site].args.len()>1 && s.code[s.code[site].args[0]].text==name {
+        let id = s.code[site].args[1]
+        if s.code[id].text!="..." { return syntax_text(s,id,0) }
+    }
+    dput_text(x).replace("\n"," ")
+}
+
+priv fn statistical_test(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "chisq.test" {
+        let matched = match_evaluated(["x","y","correct","p","rescale.p","simulate.p.value","B"],args,names)?
+        if matched[5] is .Some(sim) && condition_true(args[sim])? {
+            import_random(mut s)?
+            defer { export_random(mut s) }
+            if args.is_empty() { fail Error { message: "missing 'x'" } }
+            return contingency_simulate(mut s.random,args[0],args,names)?
+        }
+        return count_test(name,args,names)?
+    }
+    if name == "ansari.test" {
+        let fit = rank_test(name,args,names)?
+        let y = test_second(args,names,"y")
+        let (a,b) = test_samples(args[0],y,false,false)?
+        let vals = a.clone()
+        for v in b { vals.push(v) }
+        let (_,ties) = midranks(vals)
+        let want_exact = if argument(names,"exact",3) is .Some(k) && args[k].kind != .Null {
+            math_arg(args,names,"exact",3,0.0)? != 0.0
+        } else { a.len() < 50 && b.len() < 50 }
+        if want_exact && ties > 0.0 {
+            signal(mut s,"warning","cannot compute exact p-value with ties")?
+        }
+        return fit
+    }
+    if name == "wilcox.test" {
+        let fit = rank_test(name, args, names)?
+        if (try model_field(fit, "p.value")) is .Ok(pv) && pv.len() > 0 && pv.numeric_at(0).is_nan() {
+            signal(mut s, "warning", "cannot compute exact p-value with zeroes")?
+        }
+        return fit
+    }
+    if name == "fisher.test" {
+        let out = if math_arg(args,names,"simulate.p.value",10,0.0)? != 0.0 {
+            import_random(mut s)?
+            defer { export_random(mut s) }
+            fisher_run(mut s.random,args,names)?
+        } else { fisher_test(args,names)? }
+        if !args.is_empty() {
+            model_add(mut out,"data.name",string(statistical_input(s,env,name,args[0])))
+        }
+        return out
+    }
+    let slots = match_evaluated(["x","y","...","alternative","exact","simulate.p.value","B"],args,names)?
+    let .Some(xpos) = slots[0] else { fail Error { message: "missing 'x'" } }
+    let .Some(ypos) = slots[1] else { fail Error { message: "missing 'y'" } }
+    let other = args[ypos]
+    if other.is_numeric() {
+        if math_flag(args,names,"simulate.p.value",false)? {
+            import_random(mut s)?
+            defer { export_random(mut s) }
+            return smirnov_run(mut s.random,args,names,Value {})?
+        }
+        return smirnov_test(args,names)?
+    }
+    let fun = if other.kind == .Character && other.len() == 1 {
+        lookup_symbol(mut s,env,other.strings[0],true)?
+    } else { other.clone() }
+    let x = clean_sample(args[xpos])?
+    if x.is_empty() { fail Error { message: "not enough 'x' data" } }
+    sample_sort(mut x)
+    for i in 1..x.len() {
+        if x[i] == x[i-1] {
+            signal(mut s,"warning","ties should not be present for the one-sample Kolmogorov-Smirnov test")?
+            break
+        }
+    }
+    let inputs: Vec<Value> = [Value { kind: .Double, nums: move x }]
+    let labels: Vec<str> = [""]
+    for i in 0..args.len() {
+        if slots.contains(.Some(i)) { continue }
+        inputs.push(args[i].clone())
+        labels.push(names[i].clone())
+    }
+    let cdf = invoke_values(mut s,env,fun,inputs,labels)?
+    if !cdf.is_numeric() { fail Error { message: "invalid distribution values" } }
+    s.visible = true
+    smirnov_run(mut s.random,args,names,cdf)?
+}

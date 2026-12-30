@@ -1,0 +1,597 @@
+namespace rblood
+
+// Positions are zero-based. NA is distinct from an out-of-range position,
+// which can extend the destination during replacement.
+priv const NA_INDEX: u64 = std.u64.MAX
+
+priv fn positions(n: u64) -> Vec<u64> { Vec.from_fn(n) { i => i } }
+
+priv fn name_index(labels: Vec<str>, needle: str, partial: bool) -> u64 {
+    if needle.is_empty() { return NA_INDEX }
+    let candidate: u64 = NA_INDEX
+    let matches: u64 = 0
+    for i in 0..labels.len() {
+        if labels[i] == needle { return i }
+        if partial && labels[i].starts_with(needle) {
+            candidate = i
+            matches += 1
+        }
+    }
+    if matches == 1 { candidate } else { NA_INDEX }
+}
+
+priv fn subscripts(sub: Value, n: u64, labels: Vec<str>) -> Vec<u64> fails { Error } {
+    // Dense selectors may address a long vector, but the output positions
+    // themselves must fit the dense limit. Compact slices bypass this path.
+    if sub.len() > MAX_LENGTH || (n > MAX_LENGTH && (sub.kind is .Missing | .Logical)) {
+        fail Error { message: "selection too large to materialize" }
+    }
+    if sub.kind is .Missing { return positions(n) }
+    let indices: Vec<u64> = []
+    if sub.len() == 0 { return indices }
+    if sub.kind is .Character {
+        for i in 0..sub.len() {
+            indices.push(if sub.is_na(i) { NA_INDEX } else { name_index(labels, sub.strings[i], false) })
+        }
+        return indices
+    }
+    if sub.kind is .Logical {
+        for i in 0..std.num.max(sub.len(), n) {
+            let j = i % sub.len()
+            if sub.is_na(j) { indices.push(NA_INDEX) }
+            else if sub.numeric_at(j) != 0.0 { indices.push(i) }
+        }
+        return indices
+    }
+    if !sub.is_numeric() { fail Error { message: "invalid subscript type '${storage_name(sub.kind)}'" } }
+    let excluded: Set<u64> = Set.new()
+    let negative = false
+    for i in 0..sub.len() {
+        let value = sub.numeric_at(i).trunc()
+        if sub.is_na(i) || !value.is_finite() {
+            indices.push(NA_INDEX)
+        } else if value < 0.0 {
+            negative = true
+            if -value <= n.to_f64() { let _ = excluded.insert((-value).to_u64() - 1) }
+        } else if value >= 1.0 {
+            let limit = std.num.max(n,MAX_LENGTH)
+            indices.push(if value > limit.to_f64() { limit } else { value.to_u64() - 1 })
+        }
+    }
+    if negative {
+        if !indices.is_empty() { fail Error { message: "only 0's may be mixed with negative subscripts" } }
+        if n-excluded.len() > MAX_LENGTH { fail Error { message: "selection too large to materialize" } }
+        for i in 0..n {
+            if !excluded.contains(i) { indices.push(i) }
+        }
+    }
+    indices
+}
+
+priv fn gather(v: Value, indices: Vec<u64>, named: bool) -> Value {
+    if v.is_reference() { return v.clone() }
+    let out = Value { kind: v.kind }
+    if v.classes.contains("factor") {
+        out.classes = v.classes.clone()
+        out.levels = v.levels.clone()
+        out.level_raw = v.level_raw.clone()
+        out.missing_level = v.missing_level
+        if v.attrs.lookup("contrasts") is .Some(contr) {
+            out.attrs.insert("contrasts", move contr)
+        }
+    } else if v.classes.contains("roman") || v.classes.contains("hexmode") || v.classes.contains("octmode") ||
+        v.classes.contains("simple.list") || v.classes.contains("listof") || v.classes.contains("Dlist") ||
+        v.classes.contains("bibentry") || v.classes.contains("person") || v.classes.contains("noquote") {
+        out.classes = v.classes.clone()
+    } else if v.classes.contains("Date") || v.classes.contains("POSIXct") || v.classes.contains("difftime") {
+        out.classes = v.classes.clone()
+        for key in ["tzone", "units"] {
+            if v.attrs.lookup(key) is .Some(value) { out.attrs.insert(key.clone(), move value) }
+        }
+    }
+    for i in indices {
+        append_element(mut out, v, i)
+        if named && !v.names.is_empty() { copy_selected_name(mut out,v,i) }
+    }
+    refresh_syntax(mut out)
+    out
+}
+
+priv fn axis_labels(v: Value, axis: u64) -> Vec<str> {
+    if v.attrs.get_view("dimnames") is .Some(d) {
+        if axis < d.items.len() { return d.items[axis].strings.clone() }
+    }
+    []
+}
+
+priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if !args.is_empty() && args[0].dots { fail Error { message:"object of type '...' is not subsettable" } }
+    if args.len()==1 && name=="[" {
+        if args[0].pairlist { return list_from_vector(args[0]) }
+        return args[0].clone()
+    }
+    if args.len() < 2 { fail Error { message: "no index specified" } }
+    let v = args[0]
+    if v.kind is .Null { return Value {} }
+    if v.formal && v.s4 { fail Error { message: "this S4 class is not subsettable" } }
+    if v.formal { fail Error { message: "object of type 'object' is not subsettable" } }
+    if v.is_reference() {
+        let tname = if v.kind == .Builtin && primitive_special(v.strings.get_cloned(0) ?? "") {
+            "special"
+        } else { storage_name(v.kind) }
+        fail Error { message: "object of type '$tname' is not subsettable" }
+    }
+    if name == "$" {
+        if !(v.kind is .List | .Language | .Expression) { fail Error { message: "$$ operator is invalid for atomic vectors" } }
+        let i = name_index(v.names, args[1].text(0), true)
+        return v.at(i)
+    }
+    // Named controls may precede, follow, or separate the indices.
+    // Keep the original argument slots so large selectors stay borrowed.
+    let selectors: Vec<u64> = []
+    for j in 1..args.len() {
+        let label = names.get_cloned(j) ?? ""
+        if label != "drop" && !(name == "[[" && label == "exact") { selectors.push(j) }
+    }
+    if v.kind==.List && v.classes.contains("numeric_version") && !selectors.is_empty() {
+        return version_subset(name,v,args,selectors)?
+    }
+    if selectors.is_empty() {
+        if name == "[" { return v.clone() }
+        fail Error { message: "no index specified" }
+    }
+    let two_axes = selectors.len() > 1
+    let drop = numeric_arg(args, names, "drop", std.u64.MAX, 1.0) != 0.0
+    let partial = numeric_arg(args, names, "exact", std.u64.MAX, 1.0) == 0.0
+    if v.classes.contains("data.frame") && (name == "[" || two_axes) {
+        if selectors.len() > 2 { fail Error { message: "incorrect number of dimensions" } }
+        let data: Vec<Value> = [v.clone()]
+        for j in selectors { data.push(args[j].clone()) }
+        let result = frame_subset(data,two_axes,drop || name == "[[")?
+        if name == "[[" {
+            if result.len() != 1 { fail Error { message: "subscript out of bounds" } }
+            return result.at(0)
+        }
+        return result
+    }
+    if two_axes { return array_subset(v,args,selectors,name == "[[",drop,partial)? }
+    let sub = args[selectors[0]]
+    if name == "[[" {
+        if sub.len() == 0 { fail Error { message: "attempt to select less than one element in get1index" } }
+        if sub.len() > 160 { fail Error { message: "recursive indexing nested too deeply" } }
+        let current = v.clone()
+        for j in 0..sub.len() {
+            if j+1 < sub.len() && !recursive_value(current) { fail Error { message: "attempt to select more than one element in get1index" } }
+            let index = sub.at(j)
+            if index.is_numeric() && !index.is_na(0) && index.numeric_at(0).abs()<1.0 {
+                fail Error { message:"attempt to select less than one element in get1index" }
+            }
+            if index.is_numeric() && !index.is_na(0) && index.numeric_at(0)<= -1.0 &&
+                (current.len()!=2 || index.numeric_at(0)<= -3.0) {
+                fail Error { message:"invalid negative subscript in get1index" }
+            }
+            let i = if index.kind is .Character | .Symbol {
+                let labels = if current.dim.len()==1 { axis_labels(current,0) } else { current.names.clone() }
+                name_index(labels, index.text(0), partial)
+            } else if index.kind is .Logical {
+                if index.is_na(0) || index.numeric_at(0) == 0.0 { NA_INDEX } else { 0 }
+            } else {
+                let selected = subscripts(index, current.len(), current.names)?
+                if selected.len() != 1 { fail Error { message: "subscript out of bounds" } }
+                selected[0]
+            }
+            if i == NA_INDEX && recursive_value(current) { return Value {} }
+            if i >= current.len() { fail Error { message: "subscript out of bounds" } }
+            let item = if current.classes.contains("factor") { gather(current, [i], false) } else { current.at(i) }
+            current = move item
+        }
+        return current
+    }
+    if coordinate_matrix(v, sub) { return gather(v, coordinate_indices(v, sub)?, false) }
+    if v.classes.contains("factor") && io_flag(args, names, "drop", std.u64.MAX, false) {
+        return grouped_factor(gather(v, subscripts(sub, v.len(), v.names)?, true), true)?
+    }
+    if sub.kind is .Missing {
+        if v.pairlist { return list_from_vector(v) }
+        return v.clone()
+    }
+    if v.dim.len()==1 {
+        let labels = vector_names(v)
+        let idx = subscripts(sub,v.len(),labels.strings)?
+        let result = gather(v,idx,false)
+        if !drop || result.len()!=1 {
+            result.dim=[result.len()]
+            if v.classes.contains("table") { result.classes = v.classes.clone() }
+            if labels.kind!=.Null {
+                let selected = gather(labels,idx,false)
+                result.attrs.insert("dimnames",Value { kind:.List,items:[selected] })
+            }
+        }
+        return result
+    }
+    let out = gather(v, subscripts(sub, v.len(), v.names)?, true)
+    if out.len() == 0 && (!v.names.is_empty() || v.empty_names) { out.empty_names = true }
+    if v.classes.contains("warnings") { out.classes = ["warnings"] }
+    if v.classes.contains("formula") && out.kind==.Language && !out.items.is_empty() &&
+        out.items[0].kind==.Symbol && out.items[0].text(0)=="~" {
+        out.classes=["formula"]
+        if v.attrs.lookup(".Environment") is .Some(scope) { out.attrs.insert(".Environment",move scope) }
+    }
+    out
+}
+
+priv fn replacement_indices(v: Value, args: Vec<Value>, mut labels: Vec<str>, single: bool) -> Vec<u64> fails { Error } {
+    if args.len() > 3 {
+        let selectors: Vec<u64> = []
+        for i in 1..(args.len()-1) { selectors.push(i) }
+        return array_selection(v,args,selectors,single,false)?.offsets
+    }
+    if args.len() != 3 { fail Error { message: "incorrect number of subscripts" } }
+    if !single && coordinate_matrix(v, args[1]) { return coordinate_indices(v, args[1])? }
+    if single && args[1].kind == .Logical {
+        if args[1].len() != 1 || args[1].is_na(0) || args[1].numeric_at(0) == 0.0 {
+            fail Error { message: "subscript out of bounds" }
+        }
+        return [0]
+    }
+    if single && args[1].kind == .Integer {
+        if args[1].len() != 1 || args[1].is_na(0) {
+            fail Error { message: "[[ ]] subscript out of bounds" }
+        }
+        let iv = args[1].numeric_at(0).trunc().to_i64()
+        if iv > 0 { return [(iv - 1).to_u64()] }
+        if iv == 0 || v.len() < 2 {
+            fail Error { message: "attempt to select less than one element in integerOneIndex" }
+        }
+        if v.len() == 2 && iv > -3 { return [(2 + iv).to_u64()] }
+        fail Error { message: "attempt to select more than one element in integerOneIndex" }
+    }
+    if single && args[1].kind == .Double {
+        if args[1].len() != 1 || args[1].is_na(0) || args[1].is_nan(0) {
+            fail Error { message: "[[ ]] subscript out of bounds" }
+        }
+        let dv = args[1].numeric_at(0)
+        if !dv.is_finite() {
+            fail Error { message: "[[ ]] subscript out of bounds" }
+        }
+        if dv >= 1.0 {
+            let raw_idx = dv - 1.0
+            if raw_idx >= MAX_LENGTH.to_f64() {
+                if raw_idx < 9223372036854775807.0 {
+                    let req = raw_idx.to_u64() + 1
+                    fail Error { message: "cannot allocate vector of length $req" }
+                }
+                fail Error { message: "vector too large" }
+            }
+            return [raw_idx.to_u64()]
+        }
+        if dv > -1.0 || v.len() < 2 {
+            fail Error { message: "attempt to select less than one element in OneIndex <real>" }
+        }
+        if v.len() == 2 && dv > -3.0 { return [(2.0 + dv.trunc()).to_u64()] }
+        fail Error { message: "attempt to select more than one element in OneIndex <real>" }
+    }
+    if single && args[1].kind == .Symbol {
+        while labels.len() < v.len() { labels.push("") }
+        let key = args[1].text(0)
+        let existing = name_index(labels, key, false)
+        if existing == NA_INDEX {
+            if labels.len() >= MAX_LENGTH { fail Error { message: "vector too large" } }
+            let next_i = labels.len()
+            labels.push(move key)
+            return [next_i]
+        }
+        return [existing]
+    }
+    if args[1].kind != .Character { return subscripts(args[1], v.len(), labels)? }
+    if args[1].len() > MAX_LENGTH { fail Error { message: "selection too large to materialize" } }
+    let idx: Vec<u64> = []
+    while labels.len() < v.len() { labels.push("") }
+    for i in 0..args[1].len() {
+        let key = args[1].text(i)
+        let existing = name_index(labels, key, false)
+        if existing == NA_INDEX {
+            if labels.len() >= MAX_LENGTH { fail Error { message: "vector too large" } }
+            idx.push(labels.len())
+            labels.push(move key)
+        } else { idx.push(existing) }
+    }
+    idx
+}
+
+priv fn is_gnu_primitive(name: str) -> bool {
+    name is "~" | "||" | "|" | "{" | "xtfrm" | "while" | "untracemem" | "unclass" |
+        "unCfillPOSIXlt" | "trunc" | "trigamma" | "tracemem" | "tcrossprod" | "tanpi" | "tanh" | "tan" |
+        "switch" | "sum" | "substitute" | "storage.mode<-" | "standardGeneric" | "sqrt" | "sinpi" | "sinh" |
+        "sin" | "signif" | "sign" | "seq_len" | "seq_along" | "seq.int" | "round" | "return" |
+        "retracemem" | "repeat" | "rep" | "range" | "quote" | "prod" | "proc.time" | "pos.to.env" |
+        "on.exit" | "oldClass<-" | "oldClass" | "nzchar" | "next" | "nargs" | "names<-" | "names" |
+        "missing" | "min" | "max" | "log2" | "log1p" | "log10" | "log" | "list" |
+        "lgamma" | "levels<-" | "length<-" | "length" | "lazyLoadDBfetch" | "isS4" | "is.symbol" | "is.single" |
+        "is.recursive" | "is.raw" | "is.pairlist" | "is.object" | "is.numeric" | "is.null" | "is.nan" | "is.name" |
+        "is.na" | "is.matrix" | "is.logical" | "is.list" | "is.language" | "is.integer" | "is.infinite" | "is.function" |
+        "is.finite" | "is.expression" | "is.environment" | "is.double" | "is.complex" | "is.character" | "is.call" | "is.atomic" |
+        "is.array" | "invisible" | "interactive" | "if" | "globalenv" | "gc.time" | "gamma" | "function" |
+        "forceAndCall" | "for" | "floor" | "expression" | "expm1" | "exp" | "environment<-" | "enc2utf8" |
+        "enc2native" | "emptyenv" | "dimnames<-" | "dimnames" | "dim<-" | "dim" | "digamma" | "declare" |
+        "cumvar" | "cumsum" | "cumprod" | "cummin" | "cummax" | "crossprod" | "cospi" | "cosh" |
+        "cos" | "class<-" | "class" | "ceiling" | "call" | "c" | "browser" | "break" |
+        "baseenv" | "attributes<-" | "attributes" | "attr<-" | "attr" | "atanh" | "atan" | "asinh" |
+        "asin" | "as.raw" | "as.numeric" | "as.logical" | "as.integer" | "as.environment" | "as.double" | "as.complex" |
+        "as.character" | "as.call" | "anyNA" | "any" | "all" | "acosh" | "acos" | "abs" |
+        "^" | "[[<-" | "[[" | "[<-" | "[" | "UseMethod" | "Tailcall" | "Re" |
+        "Mod" | "Im" | "Exec" | "Conj" | "Arg" | "@<-" | "@" | ">=" |
+        ">" | "==" | "=" | "<=" | "<<-" | "<-" | "<" | ":::" |
+        "::" | ":" | "/" | ".subset2" | ".subset" | ".primUntrace" | ".primTrace" | ".isMethodsDispatchOn" |
+        ".class2" | ".cache_class" | ".Primitive" | ".Internal" | ".Fortran" | ".External2" | ".External.graphics" | ".External" |
+        ".Call.graphics" | ".Call" | ".C" | "...names" | "...length" | "...elt" | "-" | "+" |
+        "*" | "(" | "&&" | "&" | "%/%" | "%*%" | "%%" | "$$<-" |
+        "$$" | "!=" | "!"
+}
+
+priv fn subassign_type_name(v: Value) -> str {
+    if v.kind == .Builtin {
+        let nm = v.strings.get_cloned(0) ?? ""
+        if primitive_special(nm) { return "special" }
+        if is_gnu_primitive(nm) { return "builtin" }
+        return "closure"
+    }
+    storage_name(v.kind)
+}
+
+priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
+    if args.len() == 2 && name == "[<-" {
+        return replace_subset(name,[args[0].clone(),Value { kind: .Missing },args[1].clone()])?
+    }
+    if args.len() < 3 { fail Error { message: "invalid subscript" } }
+    let v = args[0]
+    if v.kind == .Null && name == "[<-" {
+        let rhs = args[args.len() - 1]
+        if rhs.len() == 0 { return Value {} }
+        let promoted = args.clone()
+        promoted[0] = Value { kind: rhs.kind }
+        return replace_subset(name, promoted)?
+    }
+    if v.kind == .Null && (name == "[[<-" || name == "$<-") {
+        let promoted = args.clone()
+        promoted[0] = Value { kind: .List }
+        return replace_subset(name, promoted)?
+    }
+    if v.len() > MAX_LENGTH { fail Error { message: "vector too large" } }
+    if v.custom.is_some() || v.mapping.is_some() || v.wrapper.is_some() || v.deferred.is_some() || v.sequence.is_some() {
+        let detached = args.clone()
+        detached[0] = v.materialized()?
+        detached[0].wrapper = .None
+        return replace_subset(name,detached)?
+    }
+    if v.classes.contains("data.frame") { return replace_frame(name, args)? }
+    if name=="[[<-" && args.len()==3 && args[1].len()>1 && recursive_value(v) {
+        return replace_nested(v,args[1],args[2])?
+    }
+    if name == "[[<-" && args.len() == 3 && args[1].len() != 1 {
+        fail Error { message: "subscript out of bounds" }
+    }
+    if v.pairlist || v.kind==.Language { return pair_replacement(v,name,args)? }
+    if v.is_reference() { fail Error { message:"object of type '${storage_name(v.kind)}' is not subsettable" } }
+    let input = args[args.len() - 1]
+    let rhs = if name=="[<-" && v.classes.contains("difftime") && input.classes.contains("difftime") {
+        cal_duration_value(input,cal_attr(v,"units","secs"))?
+    } else { input.clone() }
+    let labels = if v.dim.len()==1 { axis_labels(v,0) } else { v.names.clone() }
+    let single = name != "[<-"
+    let idx = replacement_indices(v,args,mut labels,single)?
+    if v.classes.contains("ts") && v.attrs.contains("tsp") {
+        for i in idx {
+            if i!=NA_INDEX && i>=v.len() { fail Error { message:"only replacement of elements is allowed" } }
+        }
+        if args.len()==3 && args[1].kind==.Logical && args[1].len()>v.len() {
+            fail Error { message:"only replacement of elements is allowed" }
+        }
+    }
+    if single && v.kind==.Expression && rhs.kind!=.Null && rhs.len()==0 {
+        fail Error { message:"replacement has length zero" }
+    }
+    if single && v.classes.contains("factor") && rhs.len() != 1 { fail Error { message: "invalid factor replacement" } }
+    if single && idx.len() != 1 { fail Error { message: "subscript out of bounds" } }
+    if recursive_value(v) && rhs.kind is .Null {
+        if args.len()>3 {
+            if single { fail Error { message:"incompatible types (from list to NULL) in [[ assignment" } }
+            if !idx.is_empty() { fail Error { message: "replacement has length zero" } }
+        }
+        if single && (idx.is_empty() || idx[0]>=v.len()) { return v.clone() }
+        let deleted: Set<u64> = Set.new()
+        let any_deleted=false
+        for i in idx { if i<v.len() { let _ = deleted.insert(i); any_deleted=true } }
+        if !any_deleted { return v.clone() }
+        let keep: Vec<u64> = []
+        for i in 0..v.len() { if !deleted.contains(i) { keep.push(i) } }
+        let out = gather(v,keep,true)
+        if out.len() == 0 && !v.names.is_empty() { out.empty_names = true }
+        if v.dim.len()==1 && !labels.is_empty() {
+            out.names.clear()
+            for i in keep { out.names.push(labels.get_cloned(i) ?? "") }
+        }
+        out.classes = v.classes.clone()
+        out.attrs = v.attrs.clone()
+        out.s4 = v.s4
+        let _ = out.attrs.remove("dimnames")
+        refresh_syntax(mut out)
+        return out
+    }
+    let boxed = (single && (name == "$<-" || recursive_value(v))) ||
+        (v.kind == .Expression && (rhs.kind is .Language | .Symbol))
+    if !single && args.len() > 3 && v.kind != .List && rhs.is_reference() {
+        for i in idx {
+            if i == NA_INDEX { fail Error { message: "NAs are not allowed in subscripted assignments" } }
+        }
+        if !idx.is_empty() { fail Error { message: "number of items to replace is not a multiple of replacement length" } }
+    }
+    if !single && v.len() == 0 && rhs.len() == 0 && (rhs.kind is .Null | .List | .Expression || rhs.kind == v.kind) {
+        return v.clone()
+    }
+    if !single && !v.classes.contains("factor") {
+        if v.kind == .List && rhs.kind != .Null {
+            if rhs.kind is .Builtin | .Closure {
+                fail Error { message: "cannot coerce type '${subassign_type_name(rhs)}' to vector of type 'list'" }
+            }
+            if rhs.kind == .Symbol {
+                fail Error { message: "'symbol' object cannot be coerced to type 'list'" }
+            }
+            if rhs.kind == .Environment {
+                fail Error { message: "environments cannot be coerced to other types" }
+            }
+        }
+        if v.kind == .Raw {
+            if !(rhs.kind is .Null | .Raw | .List | .Expression) {
+                fail Error { message: "incompatible types (from raw to ${subassign_type_name(rhs)}) in subassignment type fix" }
+            }
+        }
+        if v.kind is .Logical | .Integer | .Double | .Complex | .Character {
+            if !(rhs.kind is .Null | .Logical | .Integer | .Double | .Complex | .Character | .List | .Expression) {
+                fail Error { message: "incompatible types (from ${subassign_type_name(v)} to ${subassign_type_name(rhs)}) in subassignment type fix" }
+            }
+        }
+        if v.kind == .Expression {
+            if rhs.kind == .Raw || rhs.is_reference() {
+                fail Error { message: "incompatible types (from expression to ${subassign_type_name(rhs)}) in subassignment type fix" }
+            }
+            if args.len() > 3 && !idx.is_empty() {
+                let target_kind = if args.len() == 4 { "matrix" } else { "array" }
+                fail Error { message: "incompatible types (from expression to ${subassign_type_name(rhs)}) in $target_kind subset assignment" }
+            }
+        }
+        if v.kind is .Logical | .Integer | .Double | .Complex | .Character | .Raw && rhs.kind is .List | .Expression {
+            if rhs.kind == .Expression && args.len() > 3 && !idx.is_empty() {
+                let target_kind = if args.len() == 4 { "matrix" } else { "array" }
+                fail Error { message: "incompatible types (from expression to expression) in $target_kind subset assignment" }
+            }
+            if rhs.len() == 0 && !idx.is_empty() {
+                fail Error { message: "replacement has length zero" }
+            }
+            if args.len() > 3 && rhs.len() > 0 && idx.len() % rhs.len() != 0 {
+                fail Error { message: "number of items to replace is not a multiple of replacement length" }
+            }
+            let n = v.len()
+            let replacements: Map<u64, u64> = Map.new()
+            for j in 0..idx.len() {
+                let i = idx[j]
+                if i == NA_INDEX {
+                    if rhs.len() == 1 { continue }
+                    fail Error { message: "NAs are not allowed in subscripted assignments" }
+                }
+                if i >= MAX_LENGTH { fail Error { message: "vector too large" } }
+                n = std.num.max(n, i + 1)
+                replacements.insert(i, j)
+            }
+            if args.len() == 3 && args[1].kind == .Logical && args[1].len() > n {
+                n = args[1].len()
+            }
+            let out = if rhs.kind == .List {
+                Value { kind: rhs.kind, names: v.names.clone(), name_na: v.name_na.clone(), name_bytes: v.name_bytes.clone() }
+            } else {
+                Value { kind: rhs.kind }
+            }
+            if !out.names.is_empty() && out.names.len() < n {
+                out.names.reserve(n - out.names.len())
+                while out.names.len() < n { out.names.push("") }
+            }
+            for i in 0..n {
+                if replacements.lookup(i) is .Some(j) {
+                    out.items.push(rhs.at(j % rhs.len()))
+                } else if i < v.len() {
+                    out.items.push(v.at(i))
+                } else {
+                    out.items.push(Value {})
+                }
+            }
+            refresh_syntax(mut out)
+            return out
+        }
+    }
+    if single && !boxed && rhs.len() > 1 { fail Error { message: "more elements supplied than there are to replace" } }
+    if !boxed && !rhs.is_reference() && rhs.len() == 0 && !idx.is_empty() {
+        fail Error { message: "replacement has length zero" }
+    }
+    if args.len() > 3 && !boxed && !rhs.is_reference() && rhs.len() > 0 && idx.len() % rhs.len() != 0 {
+        fail Error { message: "number of items to replace is not a multiple of replacement length" }
+    }
+    let n = v.len()
+    let replacements: Map<u64, u64> = Map.new()
+    for j in 0..idx.len() {
+        let i = idx[j]
+        if i == NA_INDEX {
+            if rhs.len() == 1 && !single { continue }
+            fail Error { message: "NAs are not allowed in subscripted assignments" }
+        }
+        if i >= MAX_LENGTH { fail Error { message: "vector too large" } }
+        n = std.num.max(n, i + 1)
+        replacements.insert(i, j)
+    }
+    let factor = v.classes.contains("factor")
+    let codes = if factor { factor_replacement(v.levels, rhs) } else { Value {} }
+    let kind = if factor { Type.Integer } else if v.kind==.Expression { Type.Expression } else if boxed { Type.List } else { common_type(v.kind, rhs.kind) }
+    let out = Value { kind, names: move labels, classes: v.classes.clone(), levels: v.levels.clone(),
+        missing_level:v.missing_level,attrs:v.attrs.clone(),s4:v.s4,name_na:v.name_na.clone(),name_bytes:v.name_bytes.clone() }
+    if v.len()==n {
+        out.dim=v.dim.clone()
+        if v.dim.len()==1 { reset_vector_names(mut out) }
+    } else { let _ = out.attrs.remove("dimnames") }
+    if !out.names.is_empty() && out.names.len() < n {
+        out.names.reserve(n - out.names.len())
+        while out.names.len() < n { out.names.push("") }
+    }
+    for i in 0..n {
+        if replacements.lookup(i) is .Some(j) {
+            if factor { append_element(mut out, codes, j % codes.len()) }
+            else if boxed { out.items.push(rhs.clone()) }
+            else { append_element(mut out, rhs, j % rhs.len()) }
+        } else { append_element(mut out, v, i) }
+    }
+    refresh_syntax(mut out)
+    out
+}
+
+// With one subscript matrix each row is an array coordinate. Zero
+// suppresses the row, while NA contributes one missing output element.
+priv fn coordinate_matrix(x: Value, sub: Value) -> bool {
+    !x.dim.is_empty() && sub.dim.len() == 2 && sub.dim[1] == x.dim.len() &&
+        (sub.kind is .Integer | .Double | .Character)
+}
+
+priv fn coordinate_indices(x: Value, sub: Value) -> Vec<u64> fails { Error } {
+    if !coordinate_matrix(x,sub) { fail Error { message: "invalid subscript matrix" } }
+    let strides = array_strides(x)?
+    let n = sub.dim[0]
+    if n > MAX_LENGTH / x.dim.len() || sub.len() != n*x.dim.len() {
+        fail Error { message: "invalid subscript matrix" }
+    }
+    let labels_per_axis: Vec<Vec<str>> = []
+    if sub.kind == .Character {
+        if !x.attrs.contains("dimnames") { fail Error { message:"no 'dimnames' attribute for array" } }
+        for axis in 0..x.dim.len() {
+            labels_per_axis.push(axis_labels(x,axis))
+        }
+    }
+    let out: Vec<u64> = []
+    for i in 0..n {
+        let pos: u64 = 0
+        let omit = false
+        for axis in 0..x.dim.len() {
+            let k = axis*n+i
+            if k >= sub.len() { fail Error { message: "invalid subscript matrix" } }
+            if sub.is_na(k) || sub.is_nan(k) { pos = NA_INDEX; break }
+            let offset = if sub.kind == .Character { name_index(labels_per_axis[axis], sub.strings[k], false) }
+                else {
+                    let v = sub.numeric_at(k).trunc()
+                    if v < 0.0 { fail Error { message: "negative values are not allowed in a matrix subscript" } }
+                    if v == 0.0 { omit = true; break }
+                    if v > x.dim[axis].to_f64() { fail Error { message: "subscript out of bounds" } }
+                    v.to_u64()-1
+                }
+            if offset >= x.dim[axis] { fail Error { message: "subscript out of bounds" } }
+            pos += offset*strides[axis]
+        }
+        if !omit { out.push(pos) }
+    }
+    out
+}

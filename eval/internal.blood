@@ -1,0 +1,182 @@
+namespace rblood
+
+// Internal names are separate from the search path. Check the target
+// before evaluating any argument, including when GETINTLBUILTIN opens
+// a frame that will be completed later by CALLBUILTIN.
+priv fn internal_value_name(name: str) -> bool {
+    if adapter_arity(name).is_some() || internal_law(name).is_some() || (name is "RNGkind" | "set.seed") { return true }
+    if name is "wrap_meta" | "tryWrap" | "altrep_class" | "mmap_file" | "munmap_file" { return true }
+    if inspection_name(name) && !(name is "getTaskCallbackNames" | "addTaskCallback" | "removeTaskCallback" | "getSrcref" |
+        "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename" |
+        "srcfile" | "srcfilecopy" | "srcfilealias" | "srcref" | "as.character.srcref" |
+        "browser" | "debuggingState" | "tracingState" | ".primTrace" | ".primUntrace") { return true }
+    if name is "lapply" | "vapply" | "mapply" { return true }
+    if compiler_internal_name(name) || internal_condition_name(name) || lookup_internal_name(name) ||
+        is_resource_builtin(name) || sexp_builtin_name(name) || is_lazy_builtin(name) { return true }
+    if name is "stop" | "warning" | "gettext" | "ngettext" | "bindtextdomain" |
+        "geterrmessage" | "seterrmessage" | "printDeferredWarnings" | "delayedAssign" |
+        "is.builtin.internal" | "do.call" { return true }
+    if !(name is "all.names" | "mean" | "eval" | "length" | "typeof" | "is.na" |
+        "cbind" | "rbind" | "class" | "match" | "pmatch" | "charmatch" | "inherits" |
+        "anyNA" | "is.vector" | "paste" | "paste0" | "identical" | "which" |
+        "which.min" | "which.max" | "lengths" | "as.vector" | "as.function.default" |
+        "vector" | "complex" | "array" | "unlist" | "drop" | "duplicated" |
+        "unique" | "anyDuplicated" | "comment" | "comment<-" | "rep.int" | "rep_len" |
+        "sys.parent" | "sys.call" | "sys.frame" | "sys.nframe" | "sys.calls" |
+        "sys.frames" | "sys.on.exit" | "sys.parents" | "sys.function" | "parent.frame" |
+        "returnValue" | "args" | "body" | "formals" | "environment" | "environmentName" |
+        "new.env" | "parent.env" | "parent.env<-" | "search" | "getOption" |
+        "environmentIsLocked" | "lockEnvironment" | "lockBinding" | "unlockBinding" |
+        "bindingIsLocked" | "bindingIsActive" | "makeActiveBinding" | "activeBindingFunction" |
+        "sort" | "is.unsorted" | "split" | "aperm" | "t.default" |
+        "str2lang" | "str2expression" | "nchar" | "substr" | "startsWith" | "endsWith" |
+        "substr<-" | "strsplit" | "tolower" | "toupper" | "chartr" | "sprintf" | "make.unique" |
+        "charToRaw" | "rawToChar" | "rawShift" | "intToBits" | "numToBits" | "rawToBits" |
+        "packBits" | "utf8ToInt" | "intToUtf8" | "validUTF8" | "validEnc" | "strtoi" |
+        "strrep" | "strtrim" | "atan2" | "lbeta" | "beta" | "lchoose" | "choose" |
+        "psigamma" | "besselJ" | "besselY" | "besselI" | "besselK" |
+        "bitwiseAnd" | "bitwiseOr" | "bitwiseXor" | "bitwiseNot" | "bitwiseShiftL" | "bitwiseShiftR" |
+        "gc" | "gcinfo" | "gctorture" | "gctorture2" | "getNamespaceValue" |
+        "isNamespaceEnv" | "getRegisteredNamespace" | "isRegisteredNamespace" |
+        "getNamespaceRegistry" | "importIntoEnv" | "Encoding" | "tabulate" |
+        "stdin" | "stdout" | "stderr" | "rawConnection" | "rawConnectionValue" |
+        "readLines" | "writeLines" | "file.exists" | "dir.exists" | "getwd" | "setwd" |
+        "basename" | "dirname" | "path.expand" | "Sys.time" | "date") { return false }
+    is_builtin(name)
+}
+
+priv fn require_internal(name: str) fails { Error } {
+    if !internal_value_name(name) { fail Error { message: "there is no .Internal function '$name'" } }
+}
+
+priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value fails { Error, Jump } {
+    let call = s.code[node].clone()
+    if call.kind != .Call || call.args.is_empty() { fail Error { message: "invalid .Internal() argument" } }
+    let name = s.code[call.args[0]].text.clone()
+    if name == "withVisible" { return with_context(mut s,env,call,name)? }
+    if name == "NextMethod" { return next_s3_method(mut s,env,call)? }
+    if name == "Recall" { return internal_recall(mut s,env)? }
+    if name == "eapply" { return internal_eapply(mut s,env,call)? }
+    require_internal(name)?
+    let args: Vec<Value> = []
+    let names: Vec<str> = []
+    for i in 1..call.args.len() {
+        let expr = call.args[i]
+        if s.code[expr].kind == .Symbol && s.code[expr].text == "..." {
+            let owner = dots_frame(s,env)?
+            let dots = s.frames[owner].dots.clone()
+            for item in dots {
+                args.push(force_promise(mut s,item.promise,item.name,env)?)
+                names.push(item.name.clone())
+            }
+        } else {
+            args.push(eval(mut s,env,expr)?)
+            names.push(call.names[i-1].clone())
+        }
+    }
+    if name == "putconst" {
+        let saved = s.current_call
+        s.current_call = .Some(node)
+        defer { s.current_call = saved }
+        return internal_values(mut s,env,name,args,names)?
+    }
+    internal_values(mut s,env,name,args,names)?
+}
+
+priv fn internal_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    s.visible = true
+    if adapter_arity(name) is .Some(arity) {
+        if arity >= 0 { internal_arity(name,args.len(),arity.to_u64())? }
+        return internal_adapter(mut s,env,name,args,names)?
+    }
+    if (name is "toupper" | "tolower") && args.len() == 1 && args[0].kind != .Character {
+        fail Error { message: "non-character argument" }
+    }
+    if name is "RNGkind" | "set.seed" { return internal_rng(mut s,name,args)? }
+    if internal_law(name) is .Some(target) { return internal_math(mut s,name,target,args)? }
+    if name is "wrap_meta" | "tryWrap" | "altrep_class" | "mmap_file" | "munmap_file" {
+        return internal_altrep(mut s,name,args)?
+    }
+    if name == "traceback" { return inspection_builtin(mut s,env,name,args,[".internal"])? }
+    if name is "besselI" | "besselK" { return bessel_vector(name,args,names,true)? }
+    if name is "lapply" | "vapply" | "mapply" { return mapping_internal(mut s,env,name,args)? }
+    if name == "do.call" { return internal_do_call(mut s,env,args)? }
+    if lookup_internal_name(name) { return lookup_internal(mut s,env,name,args)? }
+    if internal_condition_name(name) { return internal_condition(mut s,env,name,args,names)? }
+    if compiler_internal_name(name) { return compiler_internal(mut s,env,name,args)? }
+    if name == "all.names" && args.len() != 4 {
+        let noun = if args.len() == 1 { "argument" } else { "arguments" }
+        fail Error { message: "${args.len()} $noun passed to .Internal(all.names) which requires 4" }
+    }
+    match name {
+        "paste" | "paste0" => {
+            let expected: u64 = if name == "paste" { 4 } else { 3 }
+            if args.len() != expected || args[0].kind != .List {
+                fail Error { message: "invalid arguments to .Internal($name)" }
+            }
+            let fields = args[0].items.clone()
+            let labels = Vec.filled(fields.len(),"")
+            if name == "paste" { labels.push("sep") }
+            labels.push("collapse")
+            labels.push("recycle0")
+            for i in 1..expected { fields.push(args[i].clone()) }
+            paste_values(name,fields,labels)?
+        }
+        "is.builtin.internal" => {
+            if args.len() != 1 || args[0].kind != .Symbol { fail Error { message: "invalid symbol" } }
+            logical(internal_value_name(args[0].text(0)))
+        }
+        "delayedAssign" => {
+            if args.len() != 4 || args[0].kind != .Character || args[0].len() != 1 || args[0].is_na(0) ||
+                args[2].kind != .Environment || args[3].kind != .Environment {
+                fail Error { message: "invalid delayed assignment" }
+            }
+            let key = args[0].text(0)
+            let target = args[3].id
+            check_binding(s,target,key)?
+            let p = install_promise_source(mut s,args[2].id,args[1])?
+            let index = s.promises.len()
+            s.promises.push(move p)
+            s.frames[target].locals.insert(key.clone(),.Lazy(index))
+            s.captures += 1
+            s.visible = false
+            Value {}
+        }
+        "stop" => {
+            if args.len() != 2 { fail Error { message: "invalid number of arguments to 'stop'" } }
+            signal_output(mut s,env,"stop",args,["call.",""])?
+        }
+        "warning" => {
+            if args.len() != 4 { fail Error { message: "invalid number of arguments to 'warning'" } }
+            signal_output(mut s,env,"warning",args,["call.","immediate.","noBreaks.",""])?
+        }
+        "gettext" => {
+            if args.len()<2 || args.len()>3 { fail Error {message:"invalid number of arguments"} }
+            let labels:Vec<str> = if args.len()==2 { ["domain",""] } else { ["domain","","trim"] }
+            guest_gettext(mut s,env,name,args,labels)?
+        }
+        "ngettext" => guest_gettext(mut s,env,name,args,Vec.filled(args.len(),""))?
+        "bindtextdomain" => {
+            if args.len() < 2 || args[0].kind == .Null { s.catalogs=Map.new(); return logical(true) }
+            let key = args[0].text(0)
+            if key.is_empty() { return Value {} }
+            if args[1].kind == .Character { s.domains.insert(key.clone(),args[1].text(0)) }
+            if s.domains.lookup(key) is .Some(dir) { return string(dir) }
+            Value {}
+        }
+        "seterrmessage" => {
+            if args.len() != 1 || args[0].kind != .Character || args[0].len() != 1 {
+                fail Error { message: "error message must be a character string" }
+            }
+            s.last_error = error_buffer(args[0],8191)
+            s.visible = false
+            Value {}
+        }
+        "geterrmessage" => s.last_error.clone()
+        "printDeferredWarnings" => {
+            flush_top_warnings(mut s)?
+            Value {}
+        }
+        _ => builtin(mut s,env,name,args,names)?
+    }
+}

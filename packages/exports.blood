@@ -1,0 +1,138 @@
+namespace rblood
+
+// Pinned namespace exports for additional functions in the Blood registry.
+// package_standard resolves each candidate through the builtin table.
+priv fn additional_exports(package: str) -> Vec<str> {
+    match package {
+        "cluster" => ["agnes","coef.hclust","coefHier"]
+        "stats" => [
+            ".getXlevels",".lm.fit",".nknots.smspl","AIC","ARMAacf","ARMAtoMA",
+            "BIC","Box.test","C","D","Gamma","HoltWinters",
+            "KalmanForecast","KalmanLike","KalmanRun","KalmanSmooth","NLSstAsymptotic","NLSstClosestX",
+            "NLSstLfAsymptote","NLSstRtAsymptote","SSasymp","SSasympOff","SSasympOrig","SSbiexp",
+            "SSfol","SSfpl","SSgompertz","SSlogis","SSmicmen","SSweibull",
+            "acf","acf2AR","add.scope","addmargins","aggregate.data.frame","anova",
+            "ansari.test","approxfun","ar","ar.burg","ar.mle","ar.ols",
+            "ar.yw","arima","arima.sim","arima0","as.dist","as.formula",
+            "as.hclust","as.stepfun","as.ts","asOneSidedFormula","ave","bandwidth.kernel",
+            "bartlett.test","binom.test","binomial","bw.SJ","bw.bcv","bw.nrd",
+            "bw.nrd0","bw.ucv","case.names","ccf","chisq.test","coefficients",
+            "complete.cases","confint","confint.default","confint.lm","constrOptim","convolve",
+            "cooks.distance","cov.wt","cov2cor","covratio","cutree","cycle",
+            "dbeta","dbinom","dcauchy","dchisq","decompose","delete.response",
+            "deltat","density","density.default","deriv","deviance","dexp",
+            "df","df.kernel","df.residual","dfbeta","dfbetas","dffits",
+            "dgamma","dgeom","dhyper","diffinv","dist","dlnorm",
+            "dlogis","dnbinom","dpois","drop.scope","drop.terms","dsignrank",
+            "dt","dunif","dweibull","dwilcox","ecdf","effects",
+            "embed","end","expand.model.frame","factor.scope","family","fft",
+            "filter","fitted.values","fivenum","fligner.test","frequency","friedman.test",
+            "gaussian","getCall","get_all_vars","glm.control","glm.fit","hasTsp",
+            "hat","hatvalues","hclust","influence","is.mts","is.stepfun",
+            "is.ts","isoreg","kernapply","kernel","kmeans","knots",
+            "kruskal.test","ksmooth","lag","line","lm.fit","lm.influence",
+            "lm.wfit","loess","loess.control","loess.smooth","logLik","lowess",
+            "mahalanobis","makeARIMA","mantelhaen.test","mcnemar.test","median.default","medpolish",
+            "model.extract","model.frame","model.frame.default","model.matrix.default","model.matrix.lm","model.offset",
+            "model.response","model.weights","mood.test","mvfft","na.action","na.exclude",
+            "na.omit","nextn","nlm","nlminb","nls.control","nobs",
+            "offset","optimHess","optimise","p.adjust","p.adjust.methods","pacf",
+            "pairwise.prop.test","pairwise.t.test","pairwise.wilcox.test","pbeta","pbinom","pcauchy",
+            "pchisq","pexp","pf","pgamma","pgeom","phyper",
+            "plnorm","plogis","plot.ts","pnbinom","poisson","power",
+            "ppoints","ppois","prcomp","predict.glm","predict.lm","prop.test",
+            "prop.trend.test","psignrank","pt","ptukey","punif","pweibull",
+            "pwilcox","qbeta","qbinom","qcauchy","qchisq","qexp",
+            "qf","qgamma","qgeom","qhyper","qlnorm","qlogis",
+            "qnbinom","qpois","qqnorm","qqplot","qr.influence","qsignrank",
+            "qt","qtukey","quade.test","quasibinomial","quasipoisson","qunif",
+            "qweibull","qwilcox","rbeta","rbinom","rcauchy","rchisq",
+            "relevel","reorder","resid","residuals.glm","residuals.lm","rexp",
+            "rf","rgamma","rgeom","rhyper","rlnorm","rlogis",
+            "rmultinom","rnbinom","rpois","rsignrank","rstandard","rstudent",
+            "rt","runmed","rweibull","rwilcox","setNames","sigma",
+            "smooth","smooth.spline","smoothEnds","sortedXyData","spec.taper","splinefun",
+            "splinefunH","start","step","stepfun","summary.glm","summary.lm",
+            "summary.stepfun","terms","terms.formula","time","toeplitz","toeplitz2",
+            "ts","ts.intersect","ts.plot","ts.union","tsp","tsp<-",
+            "update","var.test","variable.names","vcov","weighted.mean","weighted.residuals",
+            "weights","wilcox.test","window","window<-","xtabs",
+            "aov","lsfit","cmdscale","contr.treatment","contr.sum","contr.helmert",
+            "contr.SAS","contr.poly","contrasts","napredict","naresid","naprint",
+            "printCoefmat","symnum","make.link","dmultinom","ftable","write.ftable",
+            "psmirnov","qsmirnov","rWishart","reformulate","is.leaf",
+            "extractAIC",
+            "StructTS","stl","poly","polym","update.formula","varimax",
+            "numericDeriv","pairwise.table","selfStart","getInitial",
+            "na.contiguous","na.pass","na.fail","inverse.gaussian","quasi",
+            "is.empty.model","alias","dummy.coef","update.default","cophenetic",
+            "TukeyHSD","pbirthday","qbirthday","Pair","DF2formula","replications",
+            ".MFclass",".vcov.aliased","loglin","makepredictcall","ls.diag","ls.print",
+            "supsmu","cancor","princomp","spec.pgram","spectrum","spec.ar",
+            "is.tskernel","deriv3","power.anova.test","PP.test","promax","loadings",
+            "oneway.test","drop1","add1","factanal","manova","summary.manova",
+            "tsSmooth","aggregate.ts","influence.measures","proj","order.dendrogram",
+            "simulate","stat.anova","summary.aov","model.tables","as.dendrogram",
+            "dendrapply","read.ftable","estVar","SSD","ppr","mauchly.test",
+            "se.contrast","ppplot","rfree1way","plot.stepfun","heatmap","termplot",
+            "cpgram","monthplot","scatter.smooth","interaction.plot","lag.plot",
+            "eff.aovlist","plclust","preplot","profile","tsdiag","biplot","screeplot",
+            "plot.spec.coherency","plot.spec.phase","rect.hclust","qqline",
+        ]
+        "methods" => [
+            ".S4methods",".hasSlot","Arith","Compare","Complex","Logic","Math",
+            "Math2","Ops","S3Class","Summary","as","as<-",
+            "body<-","callGeneric","callNextMethod","canCoerce","className","coerce","extends","findMethods","getMethodsForDispatch",
+            "formalArgs","getClass","getClassDef","getClasses","getDataPart","getGeneric",
+            "getGenerics","getGroup","getGroupMembers","getMethod","getPackageName","getSlots",
+            "getValidity","hasMethod","hasMethods","initialize","isClass","isClassDef","isClassUnion",
+            "isGeneric","isGroup","isSealedClass","isVirtualClass","kronecker","matrixOps","packageSlot","packageSlot<-",
+            "S3Part","cbind2","rbind2","prototype","removeClass","removeGeneric","removeMethod","removeMethods","representation","sealClass","selectMethod",
+            "selectSuperClasses","setAs","setClassUnion","setDataPart","setGeneric","setGroupGeneric",
+            "setIs","setMethod","setOldClass","setReplaceMethod","setValidity","show",
+            "showClass","showMethods","signature","slot<-",
+        ]
+        "stats4" => [
+            "AIC","BIC","coef","confint","logLik","mle",
+            "nobs","plot","profile","show","summary","update","vcov",
+        ]
+        "grDevices" => [
+            "grSoftVersion","quartzFonts","quartzFont","axisTicks",".axisPars","windows","win.graph","x11","X11","quartz",
+            "boxplot.stats","cm","dev.new","dev.next","dev.prev","dev.set",
+            "graphics.off","nclass.FD","nclass.Sturges","nclass.scott",
+            "xy.coords","xyz.coords","dev.hold","dev.flush","devAskNewPage",
+            "png","bmp","contourLines","densCols","colorRamp","colorRampPalette",
+        ]
+        "graphics" => [
+            "arrows","axTicks","axis","axis.Date","axis.POSIXct","barplot.default","box","boxplot",
+            "boxplot.default","bxp","clip","frame","grconvertX","grconvertY","grid",
+            "hist.default","layout","legend","matlines","matplot","matpoints","symbols","curve",
+            "mtext","par","pie","plot.default","plot.new","plot.window",
+            "polygon","rug","stem","plot.xy","pairs","pairs.default","persp","contour","contour.default",
+        ]
+        "utils" => [
+            "file_test","tar","untar","install.packages","remove.packages",
+            "demo","package.skeleton","findCRANmirror","winProgressBar","getWinProgressBar","setWinProgressBar","close.winProgressBar",
+            ".S3methods","?","adist","aregexec","assignInNamespace","fixInNamespace","capture.output",
+            "compareVersion","find","getParseData","getParseText","getS3method","getSrcFilename",
+            "getSrcref","glob2rx","help","isS3method","isS3stdGeneric","methods","modifyList",
+            "as.roman","available.packages","contrib.url","citeNatbib","packageDate","packageName","page","prompt","read.csv2","read.delim2",
+            "read.fwf","removeSource","stack","unstack","write.csv2",
+            "str","strcapture","ls.str","lsf.str","flush.console","hashtab","is.hashtab","gethash","sethash",
+            "remhash","clrhash","numhash","maphash","typhash","unzip","type.convert",
+            "news","help.search","toLatex","RShowDoc","sessionInfo","count.fields","txtProgressBar","setTxtProgressBar","getTxtProgressBar",
+            "relist","as.relistable","is.relistable","example","help.start","debugcall","undebugcall","getAnywhere","print.getAnywhere",
+        ]
+        "tools" => [
+            "toHTML","codoc","undoc","write_PACKAGES","update_PACKAGES","checkRdaFiles","checkRdContents","Rd2txt","Rd2HTML","Rd_db",
+            "standard_package_names","summarize_CRAN_check_status","pkgVignettes","getVignetteInfo","CRAN_package_db","CRAN_check_results","CRAN_check_details","CRAN_check_issues",
+            "CRAN_aliases_db","CRAN_archive_db","CRAN_authors_db","CRAN_current_db","CRAN_rdxrefs_db",
+            "R","file_ext","file_path_sans_ext","list_files_with_exts","list_files_with_type","md5sum","sha256sum",
+            "startDynamicHelp","assertCondition","assertError","assertWarning","toTitleCase",".print.via.format","showNonASCII","delimMatch","toRd","parseLatex","deparseLatex","latexToUtf8","parse_Rd","loadRdMacros","Rd2ex",
+        ]
+        "base" => [
+            "summary.warnings","print.summary.warnings","close.connection",
+        ]
+        _ => []
+    }
+}

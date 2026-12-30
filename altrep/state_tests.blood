@@ -1,0 +1,141 @@
+namespace rblood
+
+test "deferred real strings freeze the conversion options and preserve missingness" {
+    let s = Session.new()
+    let x = s.run("options(OutDec=',', scipen=20); x <- as.character(rep(c(1.25, NA_real_, 1e-7, NaN), 32)); options(OutDec='.', scipen=0); x")?
+    assert x.altrep_class() == "deferred_string" && x.strings.is_empty()
+    let y = decode_r(encode_r(x,3,false,true,false)?,false)?
+    assert y.text(0) == "1,25" && y.is_na(1) && y.text(2) == "0,0000001" && y.text(3) == "NaN"
+    let v2 = decode_r(encode_r(x,2,false,true,false)?,false)?
+    assert v2.altrep_class().is_empty() && same_value(v2,y)
+    let handle = s.sexp(move y)?
+    let labels = s.string_region(handle,1,2)?
+    assert labels[0] == s.na_string() && s.value(labels[1])?.text(0) == "0,0000001"
+    assert s.vector_elt(handle,2)? == labels[1]
+    assert s.vector_region(handle,1,2)? == labels
+    let edited = s.with_vector_region(handle,0,[labels[1]])?
+    assert s.altrep_class(edited)?.is_empty() && s.value(handle)?.text(0) == "1,25"
+}
+
+test "long string matching and range reads do not materialize the table" {
+    let s = Session.new()
+    assert s.run("x <- as.character(1:100000000); match(c('1','01','100000000','0'),x,0L)")?.nums == [1.0,0.0,100000000.0,0.0]
+    let x = s.run("options(scipen=10); as.character(as.double(1:100000000))")?
+    let bytes = encode_r(x,3,false,true,false)?
+    assert bytes.len() < 512
+    let y = decode_r(move bytes,false)?
+    assert y.text_region(99999998,2)?.strings == ["99999999","100000000"]
+}
+
+test "all base wrappers preserve type and metadata in version three" {
+    let s = Session.new()
+    for src in ["1:3","c(1,2)","TRUE","2i","as.raw(1)","'hi'","list(1)"] {
+        let x = s.run(".Internal(wrap_meta($src,1L,1L))")?
+        let y = decode_r(encode_r(x,3,false,true,false)?,false)?
+        assert !x.altrep_class().is_empty() && same_value(x,y)
+        assert y.altrep_class() == x.altrep_class() && y.wrapper == x.wrapper
+    }
+    let original = s.run("x <- .Internal(wrap_meta(1:100,1L,1L)); y <- x; y[2] <- NA_integer_; x")?
+    assert s.run("y")?.wrapper.is_none() && s.run("anyNA(y)")?.text(0) == "TRUE"
+    let h = s.sexp(move original)?
+    let edited = s.with_integer_elt(h,0,NA_INTEGER)?
+    assert s.altrep_class(h)? == "wrap_integer" && s.altrep_class(edited)?.is_empty()
+}
+
+test "virtual integer maps share invalidation but detach replacement and serialized copies" {
+    let s = Session.new()
+    s.write_file("words",[1,0,0,0,0,0,0,128,255,255,255,255])?
+    let x = s.run("x <- .Internal(mmap_file('words','integer',TRUE,FALSE,TRUE)); alias <- x; x")?
+    assert x.nums.is_empty() && x.region(1,2)?.is_na(0)
+    let h = s.sexp(move x)?
+    assert s.integer_region(h,0,3)? == [1,NA_INTEGER,-1]
+    assert s.run(".Internal(altrep_class(x))")?.strings == ["mmap_integer","base"]
+    let _ = s.run("y <- unserialize(serialize(x,NULL)); z <- x; z[1] <- 7L; .Internal(munmap_file(alias))")?
+    assert (try s.numeric_elt(h,0)).is_err()
+    assert (try s.run("x[1]")).is_err()
+    assert s.run("c(y[1],z[1],y[3])")?.nums == [1.0,7.0,-1.0]
+}
+
+test "mapped doubles reflect guest writes while ordinary serialization preserves the old value" {
+    let s = Session.new()
+    s.write_file("d",[0,0,0,0,0,0,248,63])?
+    let _ = s.run("x <- .Internal(mmap_file('d')); raw <- serialize(x,NULL)")?
+    s.write_file("d",[0,0,0,0,0,0,0,0])?
+    assert s.run("x[[1]]")?.text(0) == "0"
+    let restored = s.run("unserialize(raw)")?
+    assert restored.altrep_class().is_empty() && restored.nums == [1.5]
+    let _ = s.run("y <- .Internal(mmap_file('d','double',TRUE,TRUE)); y[1] <- 1.5")?
+    assert s.run("x[[1]]")?.text(0) == "1.5"
+}
+
+test "mapped writes validate before commit and preserve separate map lifetimes" {
+    let s = Session.new()
+    s.write_file("words",[1,0,0,0,2,0,0,0])?
+    let x = s.map_vector("words",.Integer,true,true)?
+    let other = s.map_vector("words",.Integer,false,false)?
+    assert (try s.write_mapped_region(x,0,[17.0,1.25])).is_err()
+    assert (try s.write_mapped_region(other,0,[3.0])).is_err()
+    assert s.integer_region(other,0,2)? == [1,2]
+    let copy = s.with_integer_elt(x,0,99)?
+    s.write_mapped_region(x,0,[-1.0,std.f64.from_bits(NA_REAL_BITS)])?
+    assert s.read_file("words")? == [255,255,255,255,0,0,0,128]
+    assert s.integer_region(other,0,2)? == [-1,NA_INTEGER]
+    assert s.integer_region(copy,0,2)? == [99,2]
+    let bytes = s.serialize_sexp(x)?
+    let reopened = s.unserialize_sexp(move bytes)?
+    s.unmap_vector(x)?
+    s.write_mapped_region(reopened,1,[8.0])?
+    assert s.integer_elt(other,1)? == 8
+    assert (try s.integer_elt(x,1)).is_err()
+}
+
+test "a failed stream drops newly opened mappings and preserves the original" {
+    let s = Session.new()
+    s.write_file("words",[1,0,0,0])?
+    let x = s.map_vector("words",.Integer,true,true)?
+    let bytes = s.serialize_sexp(x)?
+    let before = s.runtime.heap.open_mappings.len()
+    s.write_file("words",[1,0,0,0,2,0,0,0])?
+    assert (try s.unserialize_sexp(move bytes)).is_err()
+    assert s.runtime.heap.open_mappings.len() == before
+    assert s.integer_elt(x,0)? == 1
+}
+
+test "a snapshot cannot upgrade a coincident read-only mapping ID in another session" {
+    let a = Session.new()
+    let b = Session.new()
+    a.write_file("words",[1,0,0,0])?
+    b.write_file("words",[2,0,0,0])?
+    let src = a.map_vector("words",.Integer,true,false)?
+    let dst = b.map_vector("words",.Integer,false,false)?
+    let copy = a.value(src)?
+    assert (try b.sexp(move copy)).is_err()
+    assert b.integer_elt(dst,0)? == 2
+    assert (try b.write_mapped_region(dst,0,[3.0])).is_err()
+}
+
+test "interpreted and compiled replacements share a file and detach on promotion" {
+    let s = Session.new()
+    s.write_file("words",[1,0,0,0,2,0,0,0])?
+    let _ = s.run("x <- .Internal(mmap_file('words','integer',TRUE,TRUE)); y <- x; x[c(2,1)] <- x")?
+    assert s.run("y[1:2]")?.nums == [2.0,1.0]
+    let _ = s.run("f <- compiler::cmpfun(function(v) { v[[1]] <- -4L; v }); z <- f(x); z[1] <- 3.25")?
+    assert s.run("c(x[[1]],z[[1]])")?.nums == [-4.0,3.25]
+    assert (try s.run("x[c(1,NA)] <- c(8L,9L)")).is_err()
+    assert s.run("x[[1]]")?.text(0) == "-4"
+}
+
+test "mappings survive unlink and detect truncation" {
+    let s = Session.new()
+    s.write_file("a",[1,0,0,0])?
+    let _ = s.run("x <- .Internal(mmap_file('a','int',TRUE,TRUE)); file.rename('a','b'); x[1] <- 7L")?
+    assert s.read_file("b")? == [7,0,0,0]
+    let _ = s.run("unlink('b'); gc(); x[1] <- 9L")?
+    assert s.run("x[1]")?.nums == [9.0]
+    s.write_file("b",[1,0,0,0])?
+    let other = s.map_vector("b",.Integer,true,false)?
+    s.write_file("b",[1])?
+    assert (try s.numeric_elt(other,0)).is_err()
+    assert (try s.write_mapped_region(other,0,[5.0])).is_err()
+    assert s.read_file("b")? == [1]
+}

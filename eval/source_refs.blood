@@ -1,0 +1,611 @@
+namespace rblood
+
+// Top-level spans come from the parser, so a semicolon inside a quoted
+// string, function body or raw literal never splits a source reference.
+priv fn logical_line_at(phys: u64, directives: Vec<rblood.syntax.LineDirective>) -> u64 {
+    let best: Option<rblood.syntax.LineDirective> = .None
+    for d in directives {
+        if d.phys_line < phys { best = .Some(d.clone()) } else { break }
+    }
+    if best is .Some(d) {
+        return d.target_line + (phys - (d.phys_line + 1))
+    }
+    phys
+}
+
+priv fn make_srcfile_alias(mut s: Runtime, original: Value, filename: str) -> Value fails { Error } {
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent: .Some(1), env_classes: ["srcfilealias", "srcfile"] })
+    store_local(mut s, scope, "filename", string(filename))?
+    store_local(mut s, scope, "original", original.clone())?
+    s.captures += 1
+    Value { kind: .Environment, id: scope, classes: ["srcfilealias", "srcfile"] }
+}
+
+priv fn srcfile_at_offset(s: Runtime, pos: u64, original: Value, aliases: Vec<Value>, directives: Vec<rblood.syntax.LineDirective>) -> Value {
+    let idx: Option<u64> = .None
+    let seen: u64 = 0
+    for d in directives {
+        if d.offset > pos { break }
+        if d.filename.is_some() { idx = .Some(seen); seen += 1 }
+    }
+    if idx is .Some(k) && k < aliases.len() { return aliases[k].clone() }
+    original.clone()
+}
+
+priv fn span_srcref(s: Runtime, source: str, start: u64, stop_in: u64, directives: Vec<rblood.syntax.LineDirective>,
+    original: Value, aliases: Vec<Value>) -> Value {
+    let stop = stop_in
+    while stop > start && (source.byte(stop - 1) is ' ' | '\t' | '\r') { stop -= 1 }
+    let fields = Value { kind: .Integer, classes: ["srcref"] }
+    let pos: u64 = 0
+    let row: u64 = 1
+    let line: u64 = 0
+    let col: u64 = 1
+    let first_col: u64 = 1
+    let p_first: u64 = 1
+    let p_last: u64 = 1
+    for bound in [start, stop] {
+        while pos < bound {
+            let b = source.byte(pos)
+            pos += 1
+            if b == '\n' { row += 1; line = pos; col = 1 }
+            else if b == '\t' { col += 8 - (col - 1) % 8 }
+            else if (b & 192) != 128 { col += 1 }
+        }
+        let lrow = logical_line_at(row, directives)
+        fields.nums.push(lrow.to_f64())
+        fields.nums.push((pos - line).to_f64() + math_truth(bound == start))
+        if bound == start { first_col = col; p_first = row }
+        else { p_last = row }
+    }
+    fields.nums.push(first_col.to_f64())
+    fields.nums.push((col - 1).to_f64())
+    fields.nums.push(p_first.to_f64())
+    fields.nums.push(p_last.to_f64())
+    fields.attrs.insert("srcfile", srcfile_at_offset(s, stop, original, aliases, directives))
+    fields
+}
+
+priv fn attach_source(mut s: Runtime, mut out: Value, source: str, spans: Vec<(u64,u64)>, filename: str, keep_data: bool,
+    tokens: Vec<rblood.syntax.SourceToken>, reductions: Vec<(u64,u64)>, directives_in: Vec<rblood.syntax.LineDirective>,
+    roots: Vec<u64>, truncated: bool) fails { Error } {
+    let last_end = if truncated && !spans.is_empty() { spans[spans.len() - 1].1 } else { source.len() }
+    let directives: Vec<rblood.syntax.LineDirective> = []
+    for d in directives_in {
+        if d.offset <= last_end { directives.push(d.clone()) }
+    }
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent: .Some(1), env_classes: ["srcfilecopy", "srcfile"] })
+    let lines = Value { kind: .Character }
+    for line in source.split("\n") { lines.strings.push(line.clone()) }
+    store_local(mut s, scope, "filename", string(filename))?
+    let line_count = lines.len()
+    store_local(mut s, scope, "lines", lines)?
+    if keep_data {
+        let pdata = parse_table(source,tokens,reductions)?
+        store_local(mut s, scope, "parseData", pdata)?
+    }
+    let original = Value { kind: .Environment, id: scope, classes: ["srcfilecopy","srcfile"] }
+    s.captures += 1
+    let aliases: Vec<Value> = []
+    for d in directives {
+        if d.filename is .Some(name) {
+            let alias = make_srcfile_alias(mut s, original, name)?
+            aliases.push(alias)
+        }
+    }
+    let file = if !aliases.is_empty() { aliases[aliases.len() - 1].clone() } else { original.clone() }
+    let refs = Value { kind: .List }
+    for i in 0..spans.len() {
+        let (start, end) = spans[i]
+        refs.items.push(span_srcref(s, source, start, end, directives, original, aliases))
+        if i < roots.len() && i < out.items.len() && roots[i] < s.code.len() {
+            let rnode = s.code[roots[i]]
+            if rnode.kind == .Call && !rnode.args.is_empty() && rnode.args[0] < s.code.len() &&
+                s.code[rnode.args[0]].kind == .Symbol && s.code[rnode.args[0]].text == "{" {
+                let b_refs = Value { kind: .List }
+                let b_end = end
+                while b_end > start && (source.byte(b_end - 1) is ' ' | '\t' | '\r' | '\n') { b_end -= 1 }
+                let b_file = srcfile_at_offset(s, b_end, original, aliases, directives)
+                let brace_ref = span_srcref(s, source, start, start + 1, directives, original, aliases)
+                brace_ref.attrs.insert("srcfile", b_file.clone())
+                b_refs.items.push(move brace_ref)
+                for ci in 1..rnode.args.len() {
+                    let cid = rnode.args[ci]
+                    if cid >= s.code.len() { continue }
+                    let cs = s.code[cid].offset
+                    let ce = cs
+                    while ce < b_end && source.byte(ce) != '\n' && source.byte(ce) != ';' && source.byte(ce) != '}' { ce += 1 }
+                    if ce == cs { ce = cs + 1 }
+                    b_refs.items.push(span_srcref(s, source, cs, ce, directives, original, aliases))
+                }
+                let e_row: u64 = 1
+                let e_col: u64 = 1
+                for p in 0..b_end {
+                    if source.byte(p) == '\n' { e_row += 1; e_col = 1 }
+                    else if (source.byte(p) & 192) != 128 { e_col += 1 }
+                }
+                let e_col1 = if e_col > 1 { e_col - 1 } else { 1u64 }
+                let b_whole = Value { kind: .Integer, classes: ["srcref"],
+                    nums: [1.0, 0.0, logical_line_at(e_row, directives).to_f64(), e_col1.to_f64(), 0.0, e_col1.to_f64(), 1.0, e_row.to_f64()] }
+                b_whole.attrs.insert("srcfile", b_file.clone())
+                out.items[i].attrs.insert("srcfile", b_file)
+                out.items[i].attrs.insert("srcref", move b_refs)
+                out.items[i].attrs.insert("wholeSrcref", move b_whole)
+            }
+        }
+    }
+    out.attrs.insert("srcfile", file.clone())
+    out.attrs.insert("srcref", move refs)
+    let last_phys: u64 = if truncated && !spans.is_empty() {
+        let lp: u64 = 1
+        let lim = last_end
+        while lim > 0 && (source.byte(lim - 1) is ' ' | '\t' | '\r' | '\n') { lim -= 1 }
+        for p in 0..lim { if source.byte(p) == '\n' { lp += 1 } }
+        lp
+    } else if line_count == 0 { 1 } else { line_count }
+    let last_log = logical_line_at(last_phys, directives)
+    let whole = Value { kind: .Integer, classes: ["srcref"],
+        nums: [1.0, 0.0, (last_log + 1).to_f64(), 0.0, 0.0, 0.0, 1.0, (last_phys + 1).to_f64()] }
+    whole.attrs.insert("srcfile", file.clone())
+    out.attrs.insert("wholeSrcref", move whole)
+}
+
+priv fn srcfile_value(s: Runtime, file: Value, key: str) -> Value fails { Error } {
+    if file.kind == .Environment && file.id < s.frames.len() {
+        if s.frames[file.id].locals.get_view(key) is .Some(.Stored(h)) {
+            return heap_value(s.heap, h)?
+        }
+        if key is "parseData" | "lines" {
+            if s.frames[file.id].locals.get_view("original") is .Some(.Stored(oh)) {
+                let orig = heap_value(s.heap, oh)?
+                if orig.kind == .Environment && orig.id < s.frames.len() {
+                    if s.frames[orig.id].locals.get_view(key) is .Some(.Stored(h)) {
+                        return heap_value(s.heap, h)?
+                    }
+                }
+            }
+        }
+        return Value {}
+    }
+    if key == "lines" && file.kind == .Character { return file.clone() }
+    file.attrs.lookup(key) ?? Value {}
+}
+
+priv fn source_lines(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let src = srcfile_value(s, args[0], "lines")?
+    if src.kind==.Null && args[0].classes.contains("srcfile") {
+        let filename=srcfile_value(s,args[0],"filename")?
+        if filename.kind==.Character && filename.len()==1 {
+            let dir=srcfile_value(s,args[0],"wd")?.strings.get_cloned(0) ?? ""
+            let path=filename.text(0)
+            let text=file_text(s.heap.files,if path.starts_with("/") { path.clone() } else { std.path.join(dir,path) })?
+            let lines=text.replace("\r\n","\n").split("\n")
+            if !lines.is_empty() && lines[lines.len()-1]=="" { let _ = try lines.pop() }
+            src=Value { kind:.Character,strings:lines }
+        }
+    }
+    if src.kind != .Character { fail Error { message: "invalid source file" } }
+    let first = checked_count(numeric_arg(args,names,"first",1,1.0))?
+    let last = checked_count(numeric_arg(args,names,"last",2,src.len().to_f64()))?
+    let lines = Value { kind: .Character }
+    if first == 0 || first > last || first > src.len() { return lines }
+    lines.strings = src.strings.slice(first-1,std.num.min(src.len(),last))
+    lines
+}
+
+// Reduction rows follow their children. The stack stores only unparented
+// rows. Each row is pushed and popped once, including long operator chains.
+priv fn parse_table(source: str, tokens: Vec<rblood.syntax.SourceToken>, reductions: Vec<(u64,u64)>) -> Value fails { Error } {
+    let count = tokens.len()+reductions.len()
+    if count > MAX_LENGTH { fail Error { message: "parse data too large" } }
+    let table = Value { kind: .List,classes: ["data.frame"],
+        names: ["line1","col1","line2","col2","id","parent","token","terminal","text"] }
+    for i in 0..9 {
+        table.items.push(Value { kind: if i < 6 { .Integer } else if i == 7 { .Logical } else { .Character } })
+    }
+    let pos: u64 = 0
+    let row: u64 = 1
+    let col: u64 = 1
+    let pending: Vec<u64> = []
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    for k in 0..count {
+        let id = (k+1).to_f64()
+        let terminal = j == reductions.len() || (i < tokens.len() && tokens[i].start <= reductions[j].1)
+        if terminal {
+            let t = tokens[i]
+            for bound in [t.start,t.end] {
+                while pos < bound {
+                    let b = source.byte(pos)
+                    pos += 1
+                    if b == '\n' || (b == '\r' && (pos == source.len() || source.byte(pos) != '\n')) { row += 1; col = 1 }
+                    else if b == '\t' { col += 8-(col-1)%8 }
+                    else if (b & 192) != 128 { col += 1 }
+                }
+                let index: u64 = if bound == t.start { 0 } else { 2 }
+                table.items[index].nums.push(row.to_f64())
+                table.items[index+1].nums.push(col.to_f64()-math_truth(index == 2))
+            }
+            starts.push(t.start)
+            ends.push(t.end)
+            table.items[6].strings.push(t.token.clone())
+            table.items[8].strings.push(source[t.start..t.end].clone())
+            i += 1
+        } else {
+            let (start,_) = reductions[j]
+            let first = k
+            while !pending.is_empty() && starts[pending[pending.len()-1]] >= start {
+                first = pending.pop() ?? k
+                table.items[5].nums[first] = id
+            }
+            if first == k { fail Error { message: "invalid parse reduction" } }
+            for field in 0..4 {
+                let child = if field < 2 { first } else { k-1 }
+                let coordinate = table.items[field].nums[child]
+                table.items[field].nums.push(coordinate)
+            }
+            starts.push(start)
+            let end = ends[k-1]
+            ends.push(end)
+            table.items[6].strings.push(if start < source.len() && source.byte(start) == ';' { "exprlist" } else { "expr" })
+            table.items[8].strings.push("")
+            j += 1
+        }
+        pending.push(k)
+        table.items[4].nums.push(id)
+        table.items[5].nums.push(0.0)
+        table.items[7].nums.push(math_truth(terminal))
+    }
+    // Enclosed comments already belong to the innermost reduction. Link
+    // leading trivia to the next top-level expression with a negative id.
+    // Walking backwards keeps long runs of comments linear.
+    let following: f64 = 0.0
+    for step in 0..pending.len() {
+        let index = pending[pending.len()-1-step]
+        let token = table.items[6].strings[index]
+        if token is "COMMENT" | "LINE_DIRECTIVE" {
+            if following > 0.0 { table.items[5].nums[index] = -following }
+        } else if token == "expr" { following = (index+1).to_f64() }
+    }
+    // Source order places an enclosing call before its children. IDs
+    // remain stable references into the original reduction order.
+    let order = positions(count)
+    order.sort_by { a,b =>
+        if starts[a] < starts[b] || (starts[a] == starts[b] && ends[a] > ends[b]) { .Less }
+        else if starts[a] > starts[b] || (starts[a] == starts[b] && ends[a] < ends[b]) { .Greater }
+        else { .Equal }
+    }
+    for column in mut table.items { column = gather(column,order,false) }
+    table.attrs.insert("row.names",table.items[4].clone())
+    table
+}
+
+// Tabs advance to the next eight-column stop. Byte offsets remain useful
+// to embedders even when the display column differs from the byte count.
+priv fn parse_diagnostic(source: str, offset: u64, message: str) -> Error {
+    parse_diagnostic_at(source, offset, message, "")
+}
+
+priv fn parse_diagnostic_at(source: str, offset: u64, message: str, default_file: str) -> Error {
+    let (row,lrow,col,line_start,fname) = parse_position(source,offset)
+    parse_message(source,offset,message,default_file,row,lrow,col,line_start,fname)
+}
+
+priv fn parse_position(source: str, offset: u64) -> (u64,u64,u64,u64,str) {
+    let row: u64 = 1
+    let col: u64 = 1
+    let line_start: u64 = 0
+    let end = std.num.min(source.len(),offset)
+    for i in 0..end {
+        let b = source.byte(i)
+        if b == '\n' || (b == '\r' && (i+1 == source.len() || source.byte(i+1) != '\n')) {
+            row += 1
+            col = 1
+            line_start = i + 1
+        } else if b == '\t' { col += 8-(col-1)%8 }
+        else if (b & 192) != 128 { col += 1 }
+    }
+    let directives = rblood.syntax.scan_directives(source, end)
+    let fname = ""
+    let lrow = row
+    if !directives.is_empty() {
+        let best = directives[directives.len() - 1]
+        lrow = best.target_line + (row - (best.phys_line + 1))
+        for d in directives { if d.filename is .Some(name) { fname = name.clone() } }
+    }
+    (row,lrow,col,line_start,fname)
+}
+
+priv fn parse_message(source: str, offset: u64, message: str, default_file: str, row: u64, lrow: u64, col: u64, line_start: u64, fname: str) -> Error {
+    if message.contains("unrecognized escape in character string") || message.contains("not supported inside backticks") {
+        return Error { message: "$message (<input>:$lrow:$col)" }
+    }
+    if message.starts_with("'=>' is disabled") {
+        return Error { message: "$message (<input>:$row:$col)" }
+    }
+    if message == "unexpected end of input" {
+        return Error { message: "unexpected end of input" }
+    }
+    let file_label = if !fname.is_empty() { fname } else if !default_file.is_empty() { default_file } else { "<text>" }
+    let lines = source.split("\n")
+    let line = lines.get_cloned(if row > 0 { row - 1 } else { 0 }) ?? ""
+    let pad = " ".repeat((if lrow >= 10 { 2u64 } else { 1u64 }) + 2 + col)
+    if message == "unterminated string" {
+        return Error { message: "$file_label:$lrow:$col: unexpected INCOMPLETE_STRING\n$lrow: $line\n$pad^" }
+    }
+    if message == "unexpected ')'" {
+        if !fname.is_empty() || !default_file.is_empty() {
+            return Error { message: "$file_label:$lrow:$col: unexpected ')'\n$lrow: $line\n$pad^" }
+        }
+        let prefix = if col > 0 && col <= line.len() { line[0..col].clone() } else { line.clone() }
+        return Error { message: "unexpected ')' in \"$prefix\"" }
+    }
+    if message == "invalid symbol" {
+        let tok_end = if offset < source.len() { offset + source.decode_char(offset).len } else { offset }
+        let prefix = source[line_start..tok_end].clone()
+        return Error { message: "$file_label:$lrow:$col: unexpected input\n$lrow: $prefix\n$pad^" }
+    }
+    Error { message: "line $row, column $col (at byte $offset): $message" }
+}
+
+priv fn source_column(line: str, target: u64) -> u64 {
+    let pos: u64 = 0
+    let col: u64 = 1
+    while pos < line.len() && col < target {
+        if line.byte(pos) == '\t' { col += 8-(col-1)%8 } else { col += 1 }
+        pos += line.decode_char(pos).len
+    }
+    pos
+}
+
+// Read text lazily, so an n-term left-associative expression does not
+// allocate every prefix unless the caller explicitly asks for them.
+priv fn parse_text_at(data: Value, file: Value, i: u64, mut budget: u64) -> str fails { Error } {
+    if data.items.len() >= 9 && i < data.items[8].len() {
+        let text = data.items[8].text(i)
+        if !text.is_empty() {
+            if text.len() > budget { fail Error { message: "parse text too large" } }
+            budget -= text.len()
+            return text
+        }
+    }
+    if file.kind != .Character || data.items.len() < 4 { return "" }
+    let coords: Vec<u64> = []
+    for field in 0..4 {
+        let column = data.items[field]
+        if !column.is_numeric() || i >= column.len() || column.is_na(i) { return "" }
+        let n = column.numeric_at(i)
+        if !n.is_finite() || n < 1.0 || n > 2147483647.0 { return "" }
+        coords.push(n.to_u64())
+    }
+    if coords[2] < coords[0] || coords[2] > file.len() { return "" }
+    let result = ""
+    let first = coords[0]-1
+    for row in first..coords[2] {
+        let line = file.text(row)
+        let start = if row+1 == coords[0] { source_column(line,coords[1]) } else { 0u64 }
+        let end = if row+1 == coords[2] { source_column(line,coords[3]+1) } else { line.len() }
+        if start > end { return "" }
+        if row+1 != coords[0] {
+            if budget == 0 { fail Error { message: "parse text too large" } }
+            budget -= 1
+            result.push("\n")
+        }
+        if end-start > budget { fail Error { message: "parse text too large" } }
+        budget -= end-start
+        result.push(line[start..end])
+    }
+    result
+}
+
+priv fn parse_information(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let source = args[0].attrs.lookup("srcref") ?? args[0].clone()
+    let file = args[0].attrs.lookup("srcfile") ?? (source.attrs.lookup("srcfile") ?? source.clone())
+    if name == "getSrcFilename" {
+        let fn_val = srcfile_value(s, file, "filename")?
+        if fn_val.kind == .Null { return Value { kind:.Character } }
+        if io_flag(args,names,"full.names",1,false) { return fn_val }
+        return string(gnu_basename(fn_val.text(0)))
+    }
+    let data = if args[0].classes.contains("data.frame") { args[0].clone() } else { srcfile_value(s, file, "parseData")? }
+    let file_lines = srcfile_value(s, file, "lines")?
+    let budget: u64 = MAX_LENGTH
+    if name == "getParseData" {
+        if data.kind == .Null { return data }
+        let _ = file.attrs.remove("parseData")
+        data.attrs.insert("srcfile",file.clone())
+        if argument(names,"includeText",1) is .Some(k) && args[k].len() > 0 && !args[k].is_na(0) &&
+            data.names.len() == 9 && data.items.len() == 9 {
+            if condition_true(args[k])? {
+                for i in 0..data.items[8].len() {
+                    if data.items[8].text(i).is_empty() && i < data.items[8].strings.len() {
+                        let label = parse_text_at(data,file_lines,i,mut budget)?
+                        data.items[8].strings[i] = move label
+                    }
+                }
+            } else {
+                data.names.truncate(8)
+                data.items.truncate(8)
+            }
+        }
+        return data
+    }
+    if args.len() < 2 { fail Error { message: "missing parse ID" } }
+    let ids = model_field(data,"id")?
+    let requested = args[1]
+    let result = Value { kind: .Character }
+    let by_id: Map<str,u64> = Map.new()
+    for i in 0..ids.len() { by_id.insert(ids.text(i),i) }
+    for i in 0..requested.len() {
+        let j = by_id.lookup(requested.text(i)) ?? std.u64.MAX
+        if j >= ids.len() { append_na(mut result) }
+        else { result.strings.push(parse_text_at(data,file_lines,j,mut budget)?) }
+    }
+    result
+}
+
+priv fn make_srcfile(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let fname = string_arg(args, names, "filename", 0, "")
+    let enc = string_arg(args, names, "encoding", 1, "native.enc")
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent: .Some(1), env_classes: ["srcfile"] })
+    store_local(mut s, scope, "filename", string(fname))?
+    store_local(mut s, scope, "wd", string(s.heap.files.cwd.clone()))?
+    store_local(mut s, scope, "encoding", string(enc))?
+    store_local(mut s, scope, "Enc", string("unknown"))?
+    s.captures += 1
+    Value { kind: .Environment, id: scope, classes: ["srcfile"] }
+}
+
+priv fn make_srcfilecopy(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let fname = string_arg(args, names, "filename", 0, "")
+    let lines_in = if argument(names, "lines", 1) is .Some(li) {
+        coerce_vector(args[li], .Character)
+    } else { Value { kind: .Character } }
+    let lines = Value { kind: .Character }
+    for k in 0..lines_in.len() {
+        if lines_in.is_na(k) { append_na(mut lines); continue }
+        let sline = lines_in.text(k)
+        if sline.contains("\n") {
+            let trimmed = if sline.ends_with("\n") { sline[0..sline.len() - 1].clone() } else { sline.clone() }
+            for piece in trimmed.split("\n") { lines.strings.push(piece.clone()) }
+        } else {
+            lines.strings.push(sline.clone())
+        }
+    }
+    let is_file = if argument(names, "isFile", 3) is .Some(fi) && args[fi].len() > 0 && !args[fi].is_na(0) {
+        args[fi].numeric_at(0) != 0.0
+    } else { false }
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent: .Some(1), env_classes: ["srcfilecopy", "srcfile"] })
+    store_local(mut s, scope, "filename", string(fname))?
+    store_local(mut s, scope, "lines", lines)?
+    store_local(mut s, scope, "fixedNewlines", logical(true))?
+    store_local(mut s, scope, "isFile", logical(is_file))?
+    store_local(mut s, scope, "Enc", string("unknown"))?
+    s.captures += 1
+    Value { kind: .Environment, id: scope, classes: ["srcfilecopy", "srcfile"] }
+}
+
+priv fn make_srcfilealias_builtin(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let fi = argument(names, "filename", 0) ?? 0
+    let si = argument(names, "srcfile", 1) ?? 1
+    if fi >= args.len() || si >= args.len() { fail Error { message: "argument is missing, with no default" } }
+    let fname = args[fi].text(0)
+    make_srcfile_alias(mut s, args[si].clone(), fname)?
+}
+
+priv fn make_srcref(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let si = argument(names, "srcfile", 0) ?? 0
+    let li = argument(names, "lloc", 1) ?? 1
+    if si >= args.len() || li >= args.len() { fail Error { message: "argument is missing, with no default" } }
+    let file = args[si]
+    if !file.classes.contains("srcfile") { fail Error { message: "inherits(srcfile, \"srcfile\") is not TRUE" } }
+    let lloc = coerce_vector(args[li], .Integer)
+    let n = lloc.len()
+    if !(n == 4 || n == 6 || n == 8) { fail Error { message: "length(lloc) %in% c(4L, 6L, 8L) is not TRUE" } }
+    let out_nums: Vec<f64> = []
+    for k in 0..n { out_nums.push(lloc.numeric_at(k)) }
+    if n == 4 {
+        out_nums.push(lloc.numeric_at(1))
+        out_nums.push(lloc.numeric_at(3))
+        out_nums.push(lloc.numeric_at(0))
+        out_nums.push(lloc.numeric_at(2))
+    } else if n == 6 {
+        out_nums.push(lloc.numeric_at(0))
+        out_nums.push(lloc.numeric_at(2))
+    }
+    let out = Value { kind: .Integer, classes: ["srcref"], nums: out_nums }
+    out.attrs.insert("srcfile", file.clone())
+    out
+}
+
+priv fn srcref_as_character(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let x = args[0]
+    if x.len() < 8 { fail Error { message: "invalid 'srcref' object" } }
+    let file = x.attrs.lookup("srcfile") ?? Value {}
+    let use_source = if argument(names, "useSource", 1) is .Some(ui) && args[ui].len() > 0 && !args[ui].is_na(0) {
+        args[ui].numeric_at(0) != 0.0
+    } else { true }
+    let l1 = x.numeric_at(0).to_i64()
+    let l2 = x.numeric_at(2).to_i64()
+    let c1 = x.numeric_at(4).to_i64()
+    let c2 = x.numeric_at(5).to_i64()
+    let is_copy = file.classes.contains("srcfilecopy") || file.classes.contains("srcfilealias")
+    let first_line = if is_copy { x.numeric_at(6).to_i64() } else { l1 }
+    let last_line = if is_copy { x.numeric_at(7).to_i64() } else { l2 }
+    if use_source && file.kind != .Null {
+        let lines = srcfile_value(s, file, "lines")?
+        if lines.kind == .Character && first_line >= 1 && last_line >= first_line && first_line.to_u64() <= lines.len() {
+            let max_last = std.num.min(last_line.to_u64(), lines.len())
+            let out = Value { kind: .Character }
+            for row in first_line.to_u64()..(max_last + 1) {
+                let line = lines.text(row - 1)
+                let start: u64 = if row == first_line.to_u64() && c1 >= 1 { source_column(line, c1.to_u64()) } else { 0u64 }
+                let end: u64 = if row == last_line.to_u64() && c2 >= 0 { source_column(line, (c2 + 1).to_u64()) } else { line.len() }
+                if start >= line.len() || start >= end { out.strings.push("") }
+                else { out.strings.push(line[start..std.num.min(end, line.len())].clone()) }
+            }
+            return out
+        }
+    }
+    let fname = if file.kind != .Null {
+        let fv = srcfile_value(s, file, "filename")?
+        if fv.kind == .Character && fv.len() > 0 { fv.text(0) } else { "" }
+    } else { "" }
+    string("<srcref: file \"$fname\" chars $l1:$c1 to $l2:$c2>")
+}
+
+priv struct SourceUnit {
+    text: str
+    directives: Vec<rblood.syntax.LineDirective>
+    file: Option<Value> = .None
+    aliases: Vec<Value> = []
+}
+
+priv fn closure_source(mut s: Runtime, id: u64) -> Option<Value> fails { Error } {
+    if s.code[id].source_ref is .Some(k) { return s.literals.get_cloned(k) }
+    let .Some(unit) = s.code[id].source_unit else { return .None }
+    if !option_flag(s,"keep.source") { return .None }
+    if s.source_units[unit].file.is_none() {
+        let scope = s.frames.len()
+        s.frames.push(Frame { parent: .Some(1),env_classes: ["srcfilecopy","srcfile"] })
+        let lines = Value { kind: .Character }
+        for line in s.source_units[unit].text.split("\n") { lines.strings.push(line.clone()) }
+        store_local(mut s,scope,"filename",string("<text>"))?
+        store_local(mut s,scope,"lines",move lines)?
+        let original = Value { kind: .Environment,id: scope,classes: ["srcfilecopy","srcfile"] }
+        s.captures += 1
+        let directives = s.source_units[unit].directives.clone()
+        for d in directives {
+            if d.filename is .Some(name) {
+                let alias = make_srcfile_alias(mut s,original,name)?
+                s.source_units[unit].aliases.push(move alias)
+            }
+        }
+        s.source_units[unit].file = .Some(move original)
+    }
+    let doc = s.source_units[unit]
+    let .Some(file) = doc.file else { return .None }
+    let node = s.code[id]
+    if node.end <= node.offset || node.end > doc.text.len() { return .None }
+    let start = if node.kind==.Call && !node.args.is_empty() {
+        std.num.min(node.offset,s.code[node.args[0]].offset)
+    } else { node.offset }
+    .Some(span_srcref(s,doc.text,start,node.end,doc.directives,file,doc.aliases))
+}
+
+test "empty statements preserve the block line in parse data" {
+    let s = Session.new()
+    let _ = s.run("d <- getParseData(parse(text='{\n;}',keep.source=TRUE));stopifnot(identical(d[d[,'token']=='exprlist','line1'],2L))")?
+}
+
+test "file sources read indexed lines from their original guest directory" {
+    let s=Session.new()
+    let _=s.run("writeLines(c('one','two','three'),'src.R');src<-srcfile('src.R');dir.create('inner');setwd('inner');stopifnot(identical(getSrcLines(src,2,3),c('two','three')))")?
+}

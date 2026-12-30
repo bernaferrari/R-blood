@@ -1,0 +1,363 @@
+namespace rblood
+
+priv fn numeric_description(x: Value) -> Value fails { Error } {
+    let quantiles = ordered_summary("quantile",x,[x.clone()],[""],true)?
+    let mean = ordered_summary("mean",x,[x.clone()],[""],true)?
+    let out = Value { kind: .Double, classes: ["summaryDefault","table"],
+        names: ["Min.","1st Qu.","Median","Mean","3rd Qu.","Max."] }
+    for i in 0..5 {
+        if i == 3 { append_element(mut out,mean,0) }
+        append_element(mut out,quantiles,i)
+    }
+    let n: u64 = 0
+    for i in 0..x.len() { if x.is_na(i) || x.is_nan(i) { n += 1 } }
+    if n != 0 { out.names.push("NAs"); out.nums.push(n.to_f64()) }
+    out
+}
+
+priv fn rss_of(y: Value) -> f64 {
+    let sum = Accumulator {}
+    for v in y.nums { accumulate_number(mut sum,v*v) }
+    accumulated_number(sum)
+}
+
+// The first rank columns in pivot order form the estimable leading block.
+// Compute R^-1 once. R^-1 (R^-1)' is the unscaled covariance matrix.
+priv fn inverse_triangle(q: Decomposition) -> Value fails { Error } {
+    let r = q.rank
+    let eye = Value { kind: .Double, nums: Vec.filled(matrix_count([r,r])?,0.0), dim: [r,r] }
+    for i in 0..r { eye.nums[i*(r+1)] = 1.0 }
+    if r == 0 { return eye }
+    triangular_solve(q.packed.nums,move eye,r,q.n,true,false)?
+}
+
+priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let fit = args[0]
+    if (name is "vcov" | "vcov.lm") && fit.classes.contains("summary.glm") { return model_field(fit,"cov.scaled")? }
+    if name=="summary" && fit.classes.contains("prcomp") { return component_summary(fit)? }
+    if name=="summary.factor" || (name == "summary" && fit.classes.contains("factor")) { return summary_factor(fit,args,names)? }
+    if name == "summary.default" || (name == "summary" && (fit.is_numeric() || fit.kind == .Character)) {
+        return describe_atomic(fit)?
+    }
+    if name == "sigma" && fit.kind == .List && !fit.names.contains("qr") && fit.names.contains("deviance") {
+        let dev = model_field(fit,"deviance")?.numeric_at(0)
+        let n = model_field(fit,"nobs")?.numeric_at(0)
+        let p = if fit.names.contains("coefficients") { model_field(fit,"coefficients")?.len().to_f64() } else { 0.0 }
+        let df = if fit.names.contains("df.residual") { model_field(fit,"df.residual")?.numeric_at(0) } else { n - p }
+        return number((dev / df).sqrt())
+    }
+    if name.starts_with("confint") && fit.kind == .List && !fit.names.contains("qr") && fit.names.contains("coefficients") && fit.names.contains("vcov") {
+        let coef = model_field(fit,"coefficients")?
+        let vc = model_field(fit,"vcov")?
+        let level = math_arg(args,names,"level",2,0.95)?
+        let alpha = (1.0 - level) * 0.5
+        let z = normal_quantile(1.0 - alpha)
+        let p = coef.len()
+        let out = Value { kind: .Double, dim: [p, 2], nums: Vec.filled(p * 2, 0.0) }
+        for i in 0..p {
+            let se = vc.numeric_at(i + i * p).sqrt()
+            out.nums[i] = coef.numeric_at(i) - z * se
+            out.nums[i + p] = coef.numeric_at(i) + z * se
+        }
+        let low_v = (100.0 * alpha * 1e6).round() / 1e6
+        let high_v = (100.0 * (1.0 - alpha) * 1e6).round() / 1e6
+        let low = "${if low_v == low_v.trunc() { "${low_v.to_i64()}" } else { std.text.show(low_v) }} %"
+        let high = "${if high_v == high_v.trunc() { "${high_v.to_i64()}" } else { std.text.show(high_v) }} %"
+        label_matrix(mut out, coef.names.clone(), [low, high])
+        return out
+    }
+    let q = decode_qr(model_field(fit,"qr")?)?
+    let coef = model_field(fit,"coefficients")?
+    let residuals = model_field(fit,"residuals")?
+    if name.starts_with("confint") && coef.dim.len()==2 && residuals.dim.len()==2 {
+        let vc = multivariate_covariance(q,coef,residuals,model_field(fit,"weights") ?? Value {},true)?
+        return coefficient_intervals(name,args,names,q,coef,vc,1.0)?
+    }
+    if (name is "vcov" | "vcov.lm") && coef.dim.len() == 2 && residuals.dim.len() == 2 {
+        return multivariate_covariance(q,coef,residuals,model_field(fit,"weights") ?? Value {},math_flag(args,names,"complete",true)?)?
+    }
+    if (name is "summary" | "summary.lm" | "summary.mlm") &&
+        coef.dim.len() == 2 && residuals.dim.len() == 2 &&
+        coef.dim[0] == q.p && coef.dim[1] == residuals.dim[1] && coef.dim[1] > 0 {
+        let m = coef.dim[1]
+        let rnames = axis_labels(coef, 1)
+        let c_labels = axis_labels(coef, 0)
+        let out = Value { kind: .List, classes: ["listof"] }
+        for col_j in 0..m {
+            let sub_fit = fit.clone()
+            let new_cls: Vec<str> = []
+            for cl in sub_fit.classes {
+                if cl != "mlm" { new_cls.push(cl.clone()) }
+            }
+            sub_fit.classes = move new_cls
+            for fi in 0..sub_fit.names.len() {
+                let fname = sub_fit.names[fi]
+                if fname is "coefficients" | "residuals" | "fitted.values" | "effects" {
+                    let mat = sub_fit.items[fi]
+                    if mat.dim.len() == 2 && mat.dim[1] == m {
+                        let nr = mat.dim[0]
+                        let col_vec = gather(mat, Vec.from_fn(nr) { r => r + col_j * nr }, false)
+                        if fname == "coefficients" && !c_labels.is_empty() {
+                            col_vec.names = c_labels.clone()
+                        } else {
+                            let row_lbl = axis_labels(mat, 0)
+                            if !row_lbl.is_empty() { col_vec.names = row_lbl }
+                        }
+                        sub_fit.items[fi] = move col_vec
+                    }
+                }
+            }
+            let sub_sum = regression_summary("summary.lm", [sub_fit], [""])?
+            let rname = rnames.get_cloned(col_j) ?? "Y${col_j + 1}"
+            out.names.push("Response $rname")
+            out.items.push(move sub_sum)
+        }
+        return out
+    }
+    if !coef.is_numeric() || coef.len() != q.p || !residuals.is_numeric() || residuals.len() < q.n || !residuals.dim.is_empty() {
+        fail Error { message: "invalid linear model or multiple responses" }
+    }
+    let generalized = fit.classes.contains("glm") || name == "summary.glm"
+    let family = if generalized { model_field(model_field(fit,"family")?,"family")?.text(0) } else { "" }
+    let known = family == "binomial" || family == "poisson"
+    let weights = model_vector(model_field(fit,"weights") ?? Value {},residuals.len(),1.0)?
+    let r = q.rank
+    let df = (q.n-r).to_f64()
+    let rss: f64 = 0.0
+    for i in 0..residuals.len() {
+        if residuals.is_na(i) || residuals.nums[i].is_nan() { continue }
+        rss += weights.nums[i]*residuals.nums[i]*residuals.nums[i]
+    }
+    let variance = if generalized && argument(names,"dispersion",std.u64.MAX) is .Some(k) && args[k].kind != .Null {
+        math_arg(args,names,"dispersion",std.u64.MAX,1.0)?
+    } else if known { 1.0 } else { rss / df }
+    if name == "sigma" { return number(variance.sqrt()) }
+    let inv = inverse_triangle(q)?
+    let covariance = matrix_product("tcrossprod",inv,inv)?
+    let labels: Vec<str> = []
+    for i in 0..r { labels.push(coef.names.get_cloned(q.pivot[i]) ?? "x${q.pivot[i]+1}") }
+    label_matrix(mut covariance, labels.clone(), labels.clone())
+    if name == "vcov" || name == "vcov.lm" {
+        let complete = math_flag(args,names,"complete",true)?
+        if q.rank < q.p && complete {
+            let out = Value { kind: .Double, dim: [q.p,q.p] }
+            let where_at = Vec.filled<u64>(q.p,r)
+            for i in 0..r { where_at[q.pivot[i]] = i }
+            for j in where_at {
+                for i in where_at {
+                    if i >= r || j >= r { append_na(mut out) }
+                    else { out.nums.push(variance*covariance.nums[i+j*r]) }
+                }
+            }
+            label_matrix(mut out,coef.names.clone(),coef.names.clone())
+            return out
+        }
+        for v in mut covariance.nums { v *= variance }
+        return covariance
+    }
+    if name.starts_with("confint") {
+        return coefficient_intervals(name,args,names,q,coef,covariance,variance)?
+    }
+    let fitted = model_field(fit,"fitted.values")?
+    if !fitted.is_numeric() || fitted.len() != residuals.len() { fail Error { message: "invalid fitted values" } }
+    let intercept = labels.contains("(Intercept)")
+    let constant: u64 = if intercept { 1 } else { 0 }
+    let average = if intercept { weighted_mean(fitted,[weights.clone()],["w"],true)?.nums[0] } else { 0.0 }
+    let mss: f64 = 0.0
+    for i in 0..fitted.len() {
+        let delta = fitted.nums[i]-average
+        mss += weights.nums[i]*delta*delta
+    }
+    let r2 = if r > constant { mss / (rss+mss) } else { 0.0 }
+    let adjusted = if r > constant { 1.0 - (1.0-r2) * (q.n-constant).to_f64() / df } else { 0.0 }
+    let table = Value { kind: .Double, dim: [r,4], nums: Vec.filled(matrix_count([r,4])?,0.0) }
+    let stats: Vec<str> = if known { ["Estimate","Std. Error","z value","Pr(>|z|)"] } else { ["Estimate","Std. Error","t value","Pr(>|t|)"] }
+    label_matrix(mut table,move labels,move stats)
+    for i in 0..r {
+        let estimate = coef.nums[q.pivot[i]]
+        let error = (variance * covariance.nums[i+i*r]).sqrt()
+        let t = estimate / error
+        table.nums[i] = estimate
+        table.nums[i+r] = error
+        table.nums[i+2*r] = t
+        table.nums[i+3*r] = if known { (t.abs()/std.f64.sqrt(2.0)).erfc() }
+        else if df == 0.0 || t.is_nan() { std.f64.NAN } else {
+            beta_probability(df/(df+t*t),df*0.5,0.5,true).exp()
+        }
+    }
+    let aliased = Value { kind: .Logical, names: coef.names.clone() }
+    for i in 0..q.p { aliased.nums.push(math_truth(coef.is_na(i))) }
+    let degrees = Value { kind: .Integer, nums: [r.to_f64(),df,q.p.to_f64()] }
+    if fit.classes.contains("nls") {
+        return Value {kind:.List,classes:["summary.nls"],
+            names:["formula","residuals","sigma","df","coefficients","cov.unscaled","convInfo"],
+            items:[model_field(fit,"terms")?,residuals,number(variance.sqrt()),degrees,table,covariance,model_field(fit,"convInfo")?]}
+    }
+    if generalized {
+        let scaled = covariance.clone()
+        for v in mut scaled.nums { v *= variance }
+        return Value { kind: .List, classes: ["summary.glm"],
+            names: ["family","deviance","coefficients","aliased","dispersion","df","df.residual","cov.unscaled","cov.scaled"],
+            items: [model_field(fit,"family")?,model_field(fit,"deviance")?,table,aliased,number(variance),degrees,integer(df.to_i64()),covariance,scaled] }
+    }
+    let result = Value { kind: .List, classes: ["summary.lm"],
+        names: ["residuals","coefficients","aliased","sigma","df","r.squared","adj.r.squared"],
+        items: [residuals,table,aliased,number(variance.sqrt()),degrees,number(r2),number(adjusted)] }
+    if r > constant {
+        let numerator_df = (r-constant).to_f64()
+        result.names.push("fstatistic")
+        result.items.push(Value { kind: .Double, names: ["value","numdf","dendf"], nums: [mss/numerator_df/variance,numerator_df,df] })
+    }
+    result.names.push("cov.unscaled")
+    result.items.push(move covariance)
+    result
+}
+
+priv fn coefficient_intervals(name: str, args: Vec<Value>, names: Vec<str>, q: Decomposition, coef: Value, covariance: Value, variance: f64) -> Value fails { Error } {
+    let level = math_arg(args,names,"level",2,0.95)?
+    if level <= 0.0 || level >= 1.0 { fail Error { message: "invalid confidence level" } }
+    let p = (1.0+level)/2.0
+    let critical = if name == "confint.default" { normal_quantile(p) } else {
+        let .Some(answer) = distribution("qt",[number(p),number((q.n-q.rank).to_f64())],["",""])? else {
+            fail Error { message: "student quantile unavailable" }
+        }
+        answer.nums[0]
+    }
+    // Multivariate vcov already contains the residual scale and is in
+    // original response-major coefficient order. For a single response,
+    // use the QR pivot to scatter estimates back to their original rows.
+    let multi = coef.dim.len()==2
+    let size = coef.len()
+    let out = Value { kind:.Double,dim:[size,2],nums:Vec.filled(matrix_count([size,2])?,0.0) }
+    for i in 0..size {
+        let j = if multi { i } else { q.pivot[i] }
+        let diagonal = if multi { i*(size+1) } else { i*(q.rank+1) }
+        if coef.is_na(j) || (!multi && i>=q.rank) || diagonal>=covariance.len() || covariance.is_na(diagonal) {
+            out.mark_na(j)
+            out.mark_na(j+size)
+            continue
+        }
+        let radius = critical * (variance*covariance.numeric_at(diagonal)).sqrt()
+        out.nums[j] = coef.numeric_at(j)-radius
+        out.nums[j+size] = coef.numeric_at(j)+radius
+    }
+    let labels = if multi { axis_labels(covariance,0) } else { coef.names.clone() }
+    let low = ((1.0-p)*1e8).round()/1e6
+    let high = (p*1e8).round()/1e6
+    label_matrix(mut out,labels,["${number(low).text(0)} %","${number(high).text(0)} %"])
+    if argument(names,"parm",1) is .Some(i) && args[i].kind!=.Missing {
+        return matrix_subset(out,args[i],Value { kind:.Missing },false)?
+    }
+    out
+}
+
+// The covariance of vec(B) is the Kronecker product of the response
+// covariance and the unscaled covariance of the estimable predictors.
+priv fn multivariate_covariance(q: Decomposition, coef: Value, residuals: Value, weights: Value, complete: bool) -> Value fails { Error } {
+    let (n,m) = matrix_shape(residuals)?
+    if n != q.n || coef.dim[0] != q.p || coef.dim[1] != m || !residuals.is_numeric() {
+        fail Error { message: "invalid multivariate linear model" }
+    }
+    let w = model_vector(weights,n,1.0)?
+    let inv = inverse_triangle(q)?
+    let covariance = matrix_product("tcrossprod",inv,inv)?
+    let p = if complete { q.p } else { q.rank }
+    let size = matrix_count([m,p])?
+    let out = Value { kind:.Double,dim:[size,size],nums:Vec.filled(matrix_count([size,size])?,0.0) }
+    let idx = Vec.filled(p,q.rank)
+    for i in 0..q.rank { idx[if complete { q.pivot[i] } else { i }] = i }
+    let labels: Vec<str> = []
+    let responses = axis_labels(coef,1)
+    let terms = axis_labels(coef,0)
+    for a in 0..m {
+        let response = responses.get_cloned(a) ?? "Y${a+1}"
+        for j in 0..p {
+            let term = terms.get_cloned(if complete { j } else { q.pivot[j] }) ?? "x${j+1}"
+            labels.push("$response:$term")
+        }
+        for b in 0..m {
+            let sum = Accumulator {}
+            for i in 0..n { accumulate_number(mut sum,residuals.numeric_at(i+a*n)*residuals.numeric_at(i+b*n)*w.numeric_at(i)) }
+            let scale = accumulated_number(sum)/(n-q.rank).to_f64()
+            for j in 0..p {
+                for i in 0..p {
+                    let at = (a*p+j)*size+b*p+i
+                    if idx[i] == q.rank || idx[j] == q.rank { out.mark_na(at) }
+                    else { out.nums[at] = scale*covariance.nums[idx[i]+idx[j]*q.rank] }
+                }
+            }
+        }
+    }
+    label_matrix(mut out,labels.clone(),move labels)
+    out
+}
+
+test "multivariate intervals support name and index selection with matrix offsets" {
+    let s = Session.new()
+    let _ = s.run("dat <- data.frame(x=1:6, a=c(2,7,4,10,11,15), b=c(6,1,2,8,4,3),g=rep(c('a','b'),3)); fit <- lm(cbind(a,b) ~ x,dat); ci <- confint(fit); stopifnot(identical(dim(ci),c(4L,2L)),identical(ci[c(3,1),],confint(fit,parm=rownames(ci)[c(3,1)])),identical(ci[2,,drop=FALSE],confint(fit,parm=2)))")?
+    let _ = s.run("u <- lm(cbind(a,b) ~ 1,dat,offset=cbind(x,x*2));v <- lm(cbind(a,b) ~ offset(cbind(x,x*2)),dat);stopifnot(all.equal(coef(u),coef(v)),all.equal(kruskal.test(a ~ g,dat)[[1]],kruskal.test(dat[[2]],dat[[4]])[[1]]))")?
+}
+
+// Summary tables display three fewer significant digits by default.
+// Remove round-off at a higher precision before formatting all fields as a
+// column. Missing counts do not contribute to the scale of the sample.
+priv fn summary_digits(n:u64) -> u64 {
+    if n>6 { n-3 } else { 3 }
+}
+
+priv fn summary_numbers(x:Value,digits:f64,extra:f64) -> Value fails { Error } {
+    let finite=Value {kind:.Double}
+    let at:Vec<u64> = []
+    let input=x.materialized()?
+    input.classes.clear()
+    let counts=input.len()>0 && input.names.get_cloned(input.len()-1)==.Some("NAs")
+    if counts {
+        input.nums.truncate(input.nums.len()-1)
+        input.names.truncate(input.names.len()-1)
+    }
+    for i in 0..input.len() {
+        if !input.is_na(i) && input.nums[i].is_finite() {
+            finite.nums.push(input.nums[i])
+            at.push(i)
+        }
+    }
+    if !at.is_empty() {
+        let rounded=opt_zapsmall([finite,number(digits+extra)],["","digits"])?
+        for i in 0..at.len() { input.nums[at[i]]=rounded.nums[i] }
+    }
+    let out=format_vector("format.default",[input,number(digits)],["","digits"])?
+    if counts { out.strings.push(x.text(x.len()-1)) }
+    out.names=x.names.clone()
+    out
+}
+
+test "summary retains precision before display and duration units after diff" {
+    let s=Session.new()
+    let _ = s.run("v <- structure(c(lo=11000,Mean=164325.490196078,hi=631000),class=c('summaryDefault','table'));stopifnot(format(v)[['Mean']]=='164325',format(v,zdigits=3)[['Mean']]=='164326'); x <- summary(diff(.POSIXct(12000*(1:4))));stopifnot(inherits(x,'difftime'),inherits(diff(x),'difftime'))")?
+}
+
+priv fn perfect_linear_fit(fit:Value) -> bool {
+    let fitted=model_field(fit,"fitted.values") ?? Value {}
+    let residuals=model_field(fit,"residuals") ?? Value {}
+    let df=model_field(fit,"df.residual") ?? Value {}
+    if !fitted.is_numeric() || !residuals.is_numeric() || !df.is_numeric() ||
+        fitted.len()!=residuals.len() || df.len()!=1 || df.numeric_at(0)<=0.0 { return false }
+    let n=if fitted.dim.len()==2 { fitted.dim[0] } else { fitted.len() }
+    if n<2 || n>fitted.len() { return false }
+    let weights=model_field(fit,"weights") ?? Value {}
+    for j in 0..(fitted.len()/n) {
+        let ss:f64=0.0
+        let ys:Vec<f64> = []
+        for i in 0..n {
+            let k=j*n+i
+            let weight=if weights.is_numeric() && weights.len()==n { weights.numeric_at(i) } else { 1.0 }
+            let r=residuals.numeric_at(k)
+            ss+=weight*r*r
+            ys.push(fitted.numeric_at(k))
+        }
+        let y=sample_moments(ys)
+        let scale=y.mean*y.mean+y.ss/(n-1).to_f64()
+        if ss.is_finite() && ss/df.numeric_at(0)<scale*1e-30 { return true }
+    }
+    false
+}

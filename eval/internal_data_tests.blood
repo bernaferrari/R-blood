@@ -1,0 +1,75 @@
+namespace rblood
+
+test "recursive mapping preserves unmatched branches and shares dots" {
+    let s = Session.new()
+    let result = s.run("n <- 0L; rapply(list(a=1L,b=list(2L,'z')),function(x,y)x+y,'integer',how='replace',y={n<<-n+1L;10L})")?
+    assert result.items[0].nums == [11.0]
+    assert result.items[1].items[0].nums == [12.0]
+    assert result.items[1].items[1].strings == ["z"]
+    assert s.run("n")?.nums == [1.0]
+}
+
+test "internal group and array operations preserve label order and endpoint rules" {
+    let s = Session.new()
+    assert s.run(".Internal(rowsum_matrix(matrix(1:4,2),c(1,2),c(2,1),FALSE,c('b','a')))")?.nums == [2.0,1.0,4.0,3.0]
+    assert s.run(".bincode(c(0,1,2),0:2,FALSE,TRUE)")?.nums == [1.0,2.0,2.0]
+    assert s.run("max.col(matrix(c(1,1,1,2),2), 'last')")?.nums == [2.0,2.0]
+    let result = s.run(".Internal(merge(c(1L,0L,1L),c(1L,1L,0L),TRUE,TRUE))")?
+    assert result.items[0].nums == [1.0,1.0,3.0,3.0]
+    assert result.items[1].nums == [1.0,2.0,1.0,2.0]
+    assert result.items[2].nums == [2.0] && result.items[3].nums == [3.0]
+}
+
+test "namespace registry aliases observe registration and removal" {
+    let s = Session.new()
+    let result = s.run("r <- getNamespaceRegistry(); z <- new.env(); .Internal(registerNamespace('example',z)); identical(r$$example,z)")?
+    assert result.nums == [1.0]
+    assert s.run("identical(topenv(new.env(parent=z)),z)")?.nums == [1.0]
+    assert s.run(".Internal(unregisterNamespace('example')); is.null(r$$example)")?.nums == [1.0]
+}
+
+test "cumulative sample variance and civil date labels" {
+    let s = Session.new()
+    let v = s.run("cumvar(c(1,2,3,NA,5))")?
+    assert v.is_na(0) && v.nums[1] == 0.5 && v.nums[2] == 1.0 && v.is_na(4)
+    let dates = s.run(".Internal(POSIXlt2Date(.Internal(Date2POSIXlt(c(-0.5,0,1),'UTC'))))")?
+    assert dates.nums == [-1.0,0.0,1.0]
+}
+
+test "compiler constant pool updates the captured binding and preserves aliases" {
+    let s = Session.new()
+    let result = s.run("buf <- vector('list',2); before <- buf; put <- function(x) .Internal(putconst(buf,0L,x)); put(42); list(before, .Internal(getconst(buf,1L)), .Internal(putconst(buf,1L,42)))")?
+    assert result.items[0].items[0].kind == .Null
+    assert result.items[1].items[0].nums == [42.0]
+    assert result.items[2].nums == [0.0]
+}
+
+test "guest glob respects dot files, directory boundaries and character classes" {
+    let s = Session.new()
+    let found = s.run("dir.create('d'); file.create('d/.skip.R','d/foo.R','d/bar.R','d/foo.txt'); Sys.glob('d/*.R')")?
+    assert found.strings == ["d/bar.R","d/foo.R"]
+    assert s.run("Sys.glob('d/[bf]??.R')")?.strings == found.strings
+}
+
+test "raw matching uses byte coordinates and preserves empty pieces" {
+    let s = Session.new()
+    let result = s.run("grepRaw(as.raw(255),as.raw(c(255,0,255)),fixed=TRUE,all=TRUE)")?
+    assert result.nums == [1.0,3.0]
+    let pieces = s.run("grepRaw('a','aba',fixed=TRUE,value=TRUE,all=TRUE,invert=TRUE)")?
+    assert pieces.len() == 3 && pieces.items[0].len() == 0 && pieces.items[2].len() == 0
+    assert pieces.items[1].nums == [98.0]
+}
+
+test "pretty exposes unit indices for the base wrapper" {
+    let s = Session.new()
+    let ticks = s.run(".Internal(pretty(0,10,5L,1L,0.75,c(1.5,2.75,2^-20),0L,FALSE))")?
+    assert ticks.names == ["ns","nu","n","unit"]
+    assert ticks.items[3].nums == [2.0] && ticks.items[2].nums == [5.0]
+}
+
+test "bin codes coerce inputs and compare missing breakpoints as NaN" {
+    let s = Session.new()
+    assert s.run(".bincode(c(0,1,2),c(0,NA_real_,2),include.lowest=TRUE)")?.nums == [1.0,1.0,1.0]
+    assert s.run(".bincode(c('1','2'),0:2)")?.nums == [1.0,2.0]
+    assert (try s.run(".bincode(1,0:2,right=NA)")).is_err()
+}

@@ -1,0 +1,370 @@
+namespace rblood
+
+priv fn frame_column(frame: Value, label: str) -> u64 fails { Error } {
+    let col = name_index(frame.names, label, false)
+    if col >= frame.items.len() { fail Error { message: "undefined column '$label'" } }
+    col
+}
+
+priv fn grouped_summary(fun: str, data: Value, remove_na: bool) -> Value fails { Error } {
+    if fun == "NROW" { return range_position(data.dim.get_cloned(0) ?? data.len()) }
+    if fun == "length" { return integer(data.len().to_i64()) }
+    if !(fun is "mean" | "sum" | "min" | "max" | "median" | "sd" | "var" | "prod" | "IQR") {
+        fail Error { message: "unsupported aggregation function '$fun'" }
+    }
+    let out = math_summary(fun, [data.clone(), logical(remove_na)], ["", "na.rm"])?
+    if (fun is "min" | "max" | "mean" | "median") && (data.classes.contains("POSIXct") || data.classes.contains("Date")) {
+        out.classes = data.classes.clone()
+        for ak in ["tzone", "origin"] {
+            if data.attrs.get_view(ak) is .Some(av) { out.attrs.insert(ak.clone(), av.to_owned()) }
+        }
+    }
+    out
+}
+
+/// Formula aggregation omits incomplete observations before splitting.
+/// The vector/list variant omits missing groups but passes missing data
+/// through to FUN. Group order follows the last grouping factor first.
+priv fn aggregate_ts(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let x = args[0]
+    let tsp = x.attrs.lookup("tsp") ?? Value { kind: .Double, nums: [1.0, x.len().to_f64(), 1.0] }
+    let tstart = tsp.numeric_at(0)
+    let ofreq = if tsp.len() >= 3 { tsp.numeric_at(2) } else { 1.0 }
+    let eps = numeric_arg(args, names, "ts.eps", 4, 1e-5)
+    let nfreq_opt = argument(names, "nfrequency", 1)
+    if nfreq_opt.is_none() {
+        for i in 0..names.len() {
+            let lbl = names[i]
+            if !lbl.is_empty() && "nfrequency".starts_with(lbl) { nfreq_opt = .Some(i); break }
+        }
+    }
+    let ndel_opt = argument(names, "ndeltat", 3)
+    if ndel_opt.is_none() {
+        for i in 0..names.len() {
+            let lbl = names[i]
+            if !lbl.is_empty() && "ndeltat".starts_with(lbl) { ndel_opt = .Some(i); break }
+        }
+    }
+    let nfreq = if nfreq_opt is .Some(fi) { args[fi].numeric_at(0) }
+        else if ndel_opt is .Some(di) { 1.0 / args[di].numeric_at(0) }
+        else { 1.0 }
+    let ratio = ofreq / nfreq
+    let k_f = ratio.round()
+    if !k_f.is_finite() || k_f < 1.0 || (ratio - k_f).abs() > eps {
+        fail Error { message: "cannot change frequency from $ofreq to $nfreq" }
+    }
+    let k = k_f.to_u64()
+    let raw_fun = if argument(names, "FUN", 2) is .Some(fi) { args[fi].strings.get_cloned(0) ?? "sum" } else { "sum" }
+    let fun = if raw_fun == "function(x, ...) UseMethod(\"mean\")" { "mean" } else { raw_fun }
+    let remove_na = io_flag(args, names, "na.rm", std.u64.MAX, false)
+    let is_mat = x.dim.len() == 2
+    let nrows = if is_mat { x.dim[0] } else { x.len() }
+    let ncols = if is_mat { x.dim[1] } else { 1 }
+    let m = nrows / k
+    let out = Value { kind: .Double, nums: Vec.with_capacity(m * ncols) }
+    for col in 0..ncols {
+        for g in 0..m {
+            let idxs: Vec<u64> = []
+            for r in 0..k { idxs.push(g * k + r + col * nrows) }
+            let bucket = gather(x, idxs, false)
+            let agg = grouped_summary(fun, bucket, remove_na)?
+            if agg.is_na(0) { append_na(mut out) } else { out.nums.push(agg.numeric_at(0)) }
+        }
+    }
+    let tend = tstart + (if m > 0 { (m - 1).to_f64() } else { 0.0 }) / nfreq
+    out.attrs.insert("tsp", Value { kind: .Double, nums: [tstart, tend, nfreq] })
+    if is_mat {
+        out.dim = [m, ncols]
+        out.classes = ["mts", "ts"]
+        if x.attrs.lookup("dimnames") is .Some(dn) && dn.items.len() == 2 {
+            out.attrs.insert("dimnames", Value { kind: .List, items: [Value {}, dn.items[1].clone()] })
+        }
+    } else {
+        out.classes = ["ts"]
+    }
+    out
+}
+
+priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 3 { fail Error { message: "missing aggregation arguments" } }
+    if argument(names,"x",std.u64.MAX) is .Some(ix) && ix>0 && args[ix].kind==.Language {
+        let ordered: Vec<Value> = [args[ix].clone()]
+        let tags: Vec<str> = ["x"]
+        for i in 0..args.len() {
+            if i!=ix { ordered.push(args[i].clone()); tags.push(names.get_cloned(i) ?? "") }
+        }
+        return aggregate_table(ordered,tags)?
+    }
+    let data_idx = argument(names, "data", 1) ?? 1
+    let fun_idx = argument(names, "FUN", 2) ?? 2
+    let raw_fun = args[fun_idx].strings.get_cloned(0) ?? ""
+    let fun = if raw_fun == "function(x, ...) UseMethod(\"mean\")" { "mean" } else { raw_fun }
+    let formula = args[0].kind == .Language
+    let remove_na = io_flag(args, names, "na.rm", std.u64.MAX, false)
+    let simplify = io_flag(args, names, "simplify", std.u64.MAX, true)
+    let groups = Value { kind: .List }
+    let columns = Value { kind: .List }
+    if formula {
+        let terms = args[0].items
+        if terms.len() != 3 || terms[0].text(0) != "~" || terms[1].kind != .Symbol {
+            fail Error { message: "expected a response and grouping column in the formula" }
+        }
+        let response = terms[1].text(0)
+        let is_const_one = terms[2].is_numeric() && terms[2].len() == 1 && !terms[2].is_na(0) && terms[2].numeric_at(0) == 1.0
+        if !is_const_one {
+            formula_labels(terms[2], mut groups.names)?
+            for group in groups.names {
+                groups.items.push(args[data_idx].items[frame_column(args[data_idx], group)?].clone())
+            }
+        }
+        columns.items.push(args[data_idx].items[frame_column(args[data_idx], response)?].clone())
+        columns.names.push(move response)
+    } else {
+        if args[data_idx].kind != .List || args[data_idx].items.is_empty() { fail Error { message: "'by' must be a list" } }
+        groups = args[data_idx].clone()
+        if args[0].kind == .List { columns = args[0].clone() }
+        else if args[0].dim.len() == 2 {
+            let nr = args[0].dim[0]
+            let nc = args[0].dim[1]
+            let col_labels = axis_labels(args[0], 1)
+            for c in 0..nc {
+                let col_c = gather(args[0], Vec.from_fn(nr) { r => r + c * nr }, false)
+                columns.items.push(move col_c)
+                let lbl = col_labels.get_cloned(c) ?? ""
+                columns.names.push(if lbl.is_empty() { "V${c + 1}" } else { lbl })
+            }
+        } else {
+            columns.items.push(args[0].clone())
+            columns.names.push("x")
+        }
+    }
+    if groups.items.is_empty() {
+        if !formula { fail Error { message: "no grouping variables" } }
+        if columns.items.is_empty() { fail Error { message: "no response variable" } }
+        let n = columns.items[0].len()
+        let bucket: Vec<u64> = []
+        for i in 0..n {
+            if !(columns.items[0].is_na(i) || columns.items[0].is_nan(i)) { bucket.push(i) }
+        }
+        let result = Value { kind: .List, classes: ["data.frame"] }
+        result.attrs.insert("row.names", row_numbers(1))
+        for j in 0..columns.items.len() {
+            let sample = gather(columns.items[j], bucket.clone(), false)
+            let ans = grouped_summary(fun, sample, remove_na)?
+            if !simplify { result.items.push(Value { kind: .List, items: [ans] }) }
+            else {
+                ans.names.clear()
+                ans.name_na.clear()
+                result.items.push(move ans)
+            }
+            result.names.push(columns.names.get_cloned(j) ?? "x${j+1}")
+        }
+        return result
+    }
+    let n = groups.items[0].len()
+    let factors: Vec<Value> = []
+    for g in groups.items {
+        if g.len() != n { fail Error { message: "arguments must have same length" } }
+        factors.push(grouped_factor(g, false)?)
+    }
+    for col in columns.items {
+        if col.len() != n { fail Error { message: "arguments must have same length" } }
+    }
+    let rows: Map<Vec<u64>, Vec<u64>> = Map.new()
+    for i in 0..n {
+        if formula && (columns.items[0].is_na(i) || columns.items[0].is_nan(i)) { continue }
+        let key: Vec<u64> = []
+        for g in factors {
+            if g.is_na(i) || i >= g.nums.len() { break }
+            if !(g.nums[i] >= 1.0 && g.nums[i] <= g.levels.len().to_f64()) {
+                fail Error { message: "malformed factor" }
+            }
+            key.push(g.nums[i].to_u64())
+        }
+        if key.len() != factors.len() { continue }
+        key.reverse()
+        rows.push_entry(move key, i)
+    }
+    // drop=FALSE enumerates the product of levels. Empty groups
+    // participate in the result, but must never be passed to FUN.
+    let keys = rows.keys()
+    let drop=io_flag(args,names,"drop",std.u64.MAX,true)
+    if drop { keys.sort() }
+    else {
+        let size:u64=1
+        for f in factors {
+            if f.levels.len()>0 && size>MAX_LENGTH/f.levels.len() { fail Error { message:"too many groups" } }
+            size*=f.levels.len()
+        }
+        keys.clear()
+        for k in 0..size {
+            let rem=k
+            let key:Vec<u64> = []
+            for f in factors {
+                key.push(1+rem%f.levels.len())
+                rem/=f.levels.len()
+            }
+            key.reverse()
+            keys.push(move key)
+        }
+    }
+    let first: Vec<u64> = []
+    let buckets: Vec<Vec<u64>> = []
+    for key in keys {
+        let bucket = rows.remove(key) ?? []
+        first.push(bucket.get_cloned(0) ?? NA_INDEX)
+        buckets.push(move bucket)
+    }
+    let result = Value { kind: .List, classes: ["data.frame"] }
+    result.attrs.insert("row.names", row_numbers(first.len()))
+    for j in 0..groups.len() {
+        let group=groups.items[j]
+        if drop { result.items.push(gather(group,first,false)) }
+        else {
+            let f=factors[j]
+            let positions=Vec.filled<u64>(f.levels.len(),NA_INDEX)
+            for i in 0..f.len() {
+                if !f.is_na(i) {
+                    let code=f.numeric_at(i).to_u64()
+                    if code>0 && code<=positions.len() && positions[code-1]==NA_INDEX { positions[code-1]=i }
+                }
+            }
+            let ids:Vec<u64> = []
+            for key in keys { ids.push(positions[key[factors.len()-j-1]-1]) }
+            let col=gather(group,ids,false)
+            if group.classes.contains("factor") {
+                col.nums.clear()
+                col.na.clear()
+                for key in keys { col.nums.push(key[factors.len()-j-1].to_f64()) }
+            }
+            result.items.push(move col)
+        }
+        let label = groups.names.get_cloned(j) ?? ""
+        result.names.push(if label.is_empty() { "Group.${j+1}" } else { label.clone() })
+    }
+    for j in 0..columns.items.len() {
+        let answers: Vec<Value> = []
+        let exemplar=Value {}
+        for indices in buckets {
+            if indices.is_empty() { answers.push(Value {});continue }
+            let sample = gather(columns.items[j], indices, false)
+            let value=grouped_summary(fun, sample, remove_na)?
+            if exemplar.kind==.Null { exemplar=value.clone() }
+            answers.push(move value)
+        }
+        if simplify && !drop {
+            for item in mut answers {
+                if item.kind!=.Null { continue }
+                item=if exemplar.kind==.Null { missing(.Logical) } else { gather(exemplar,[NA_INDEX],false) }
+            }
+        }
+        if !simplify {
+            result.items.push(Value { kind: .List, items: answers })
+        } else {
+            let col_out = concatenate(answers, [])?
+            col_out.names.clear()
+            col_out.name_na.clear()
+            if !answers.is_empty() && !answers[0].classes.is_empty() {
+                let same_cls = true
+                for a_item in answers {
+                    if a_item.classes != answers[0].classes { same_cls = false; break }
+                }
+                if same_cls {
+                    col_out.classes = answers[0].classes.clone()
+                    for ak in ["tzone", "origin", "units"] {
+                        if answers[0].attrs.get_view(ak) is .Some(av) {
+                            col_out.attrs.insert(ak.clone(), av.to_owned())
+                        }
+                    }
+                }
+            }
+            result.items.push(move col_out)
+        }
+        result.names.push(columns.names.get_cloned(j) ?? "x${j+1}")
+    }
+    result
+}
+
+priv fn formula_labels(term: Value, mut labels: Vec<str>) fails { Error } {
+    if term.kind == .Symbol {
+        let label = term.text(0)
+        if !labels.contains(label) { labels.push(move label) }
+    } else if term.kind == .Language && term.items.len() == 3 && term.items[0].text(0) == "+" {
+        formula_labels(term.items[1], mut labels)?
+        formula_labels(term.items[2], mut labels)?
+    } else { fail Error { message: "expected a sum of grouping variables" } }
+}
+
+priv fn cross_formula(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(k) = argument(names, "formula", 0) else { fail Error { message: "missing 'formula'" } }
+    let .Some(data) = argument(names, "data", 1) else { fail Error { message: "missing 'data'" } }
+    let terms = args[k].items
+    if !(terms.len() == 2 || terms.len() == 3) || terms[0].text(0) != "~" {
+        fail Error { message: "invalid formula" }
+    }
+    let frame = args[data]
+    let weights = if terms.len() == 3 { frame.items[frame_column(frame, terms[1].text(0))?].clone() } else { Value {} }
+    let labels: Vec<str> = []
+    let cols: Vec<Value> = []
+    formula_labels(terms[terms.len() - 1], mut labels)?
+    let expanded: Vec<str> = []
+    let lhs_name = if terms.len() == 3 { terms[1].text(0) } else { "" }
+    for lbl in labels {
+        if lbl == "." {
+            for fnm in frame.names {
+                if fnm != lhs_name && !expanded.contains(fnm) { expanded.push(fnm.clone()) }
+            }
+        } else if !expanded.contains(lbl) {
+            expanded.push(lbl.clone())
+        }
+    }
+    labels = move expanded
+    let drop = io_flag(args, names, "drop.unused.levels", std.u64.MAX, false)
+    let add_na = io_flag(args, names, "addNA", std.u64.MAX, false)
+    let na_action = if argument(names, "na.action", std.u64.MAX) is .Some(ai) {
+        let av = args[ai]
+        if av.kind == .Character && av.len() > 0 { av.text(0) }
+        else if av.kind == .Builtin && av.strings.len() > 0 { av.strings[0].clone() }
+        else if av.kind == .Closure && av.strings.len() > 0 {
+            let txt = av.strings[0]
+            if txt.contains(".Primitive(\"na.fail\")") { "na.fail" }
+            else if txt.contains(".Primitive(\"na.pass\")") { "na.pass" }
+            else if txt.contains(".Primitive(\"na.exclude\")") { "na.exclude" }
+            else if txt.contains(".Primitive(\"na.omit\")") { "na.omit" }
+            else { "" }
+        }
+        else { "" }
+    } else { "na.pass" }
+    for label in labels {
+        let col = frame.items[frame_column(frame, label)?]
+        let prepared = if drop { grouped_factor(col, true)? } else { col.clone() }
+        if add_na {
+            prepared = factor_builtin("addNA", [prepared, logical(true)], ["", "ifany"])?
+        }
+        cols.push(move prepared)
+    }
+    if na_action == "na.fail" {
+        let nrows = frame_rows(frame)
+        for i in 0..nrows {
+            if weights.kind != .Null && (weights.is_na(i) || weights.is_nan(i)) {
+                fail Error { message: "missing values in object" }
+            }
+            for col in cols {
+                if col.is_na(i) || col.is_nan(i) {
+                    fail Error { message: "missing values in object" }
+                }
+            }
+        }
+    }
+    let remove_na = (na_action is "na.omit" | "na.exclude") || io_flag(args, names, "na.rm", std.u64.MAX, false)
+    let out = cross_counts(cols, labels, weights, remove_na)?
+    out.classes = ["xtabs", "table"]
+    out
+}
+
+test "empty groups retain the declared levels and the summary type" {
+    let s = Session.new()
+    let _ = s.run("x <- data.frame(v=1:2); by <- list(g=factor(c('a','c'),levels=letters[1:3])); a <- aggregate(x,by,length,drop=FALSE); b <- aggregate(x,by,mean,drop=FALSE);stopifnot(identical(a[,2],c(1L,NA_integer_,1L)),identical(b[2,2],NA_real_),identical(levels(a[,1]),letters[1:3]))")?
+    let _ = s.run("x <- data.frame(a=c(.3+.6,.9),b=1);stopifnot(identical(unique(x),x)); y <- x[,FALSE];stopifnot(identical(dimnames(0<y)[1],dimnames(y)[1]))")?
+}

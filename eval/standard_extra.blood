@@ -1,0 +1,929 @@
+namespace rblood
+
+// High-frequency base, utils, grDevices, and methods functions referenced
+// across standard R packages and conformance scripts.
+priv fn standard_extra_name(name: str) -> bool {
+    name is "help.search" | "toHTML" | "toLatex" | "RShowDoc" | "demo" | "summaryRprof" | "package.skeleton" | "pkgVignettes" | "getVignetteInfo" || cran_name(name) || progress_name(name) || name is ".Deprecated" | ".Defunct" | ".NotYetUsed" | "chkDots" | "sweep" |
+        ".row_names_info" | ".set_row_names" | "list2DF" | "data.matrix" | "as.single" | "as.single.default" | "as.person" | "as.personList" |
+        "sort.int" | "simplify2array" | "as.array" | "lower.tri" | "upper.tri" |
+        "noquote" | "qr.solve" | "qr.X" | "is.qr" | "is.table" | "as.table" | "as.table.default" | "provideDimnames" | "data.class" |
+        "determinant" | "provideDimnames" | "pmax.int" | "pmin.int" | "shQuote" |
+        "format.pval" | "str" | "flush.console" | "xy.coords" | "xyz.coords" |
+        "dev.hold" | "dev.flush" | "devAskNewPage" | "getFunction" |
+        "hashtab" | "is.hashtab" | "gethash" | "sethash" | "remhash" |
+        "clrhash" | "numhash" | "maphash" | "typhash" |
+        "md5sum" | "sha256sum" | "unzip" | "unz" | "gzcon" | "abbreviate" |
+        "prmatrix" | "dump" | "file.show" | "readRenviron" |
+        "Cstack_info" | "extSoftVersion" | "pcre_config" | "La_version" |
+        "La_library" | "Sys.getpid" | "Sys.info" | "Sys.sleep" |
+        "mem.maxNSize" | "mem.maxVSize" | "setTimeLimit" | "setSessionTimeLimit" |
+        "icuGetCollate" | "icuSetCollate" | "env.profile" | "recordGraphics" |
+        ".col" | ".row" | ".traceback" | "as.numeric_version" |
+        "aov" | "lsfit" | "cmdscale" | "contr.treatment" | "contr.sum" |
+        "contr.helmert" | "contr.SAS" | "contr.poly" | "contrasts" |
+        "napredict" | "naresid" | "naprint" | "printCoefmat" | "symnum" |
+        "make.link" | "dmultinom" | "ftable" | "write.ftable" |
+        "psmirnov" | "qsmirnov" | "rWishart" | "D" | "deriv" | "reformulate" |
+        "is.leaf" | "extractAIC" | "deviance.lm" | "qr.lm" |
+        "StructTS" | "stl" | "poly" | "polym" | "update.formula" |
+        "varimax" | "type.convert" | "attr.all.equal" | "all.equal.character" |
+        "all.equal.list" | "formatDL" | "contrasts<-" |
+        "contourLines" | "numericDeriv" | "pairwise.table" | "selfStart" |
+        "getInitial" | "regularize.values" | "hyman_filter" | "spl_coef_conv" |
+        "q" | "quit" | ".TAOCP1997init" | ".Library.site" | "RNGversion" | "Sys.timezone" | "ls.str" | "lsf.str" | "sessionInfo" | "print.ls_str" | "print.sessionInfo" | "count.fields" |
+        "print.table" | ".deparseOpts" | "txtProgressBar" | "setTxtProgressBar" | "getTxtProgressBar" |
+        "curve" | "startDynamicHelp" | "help.start" | "toTitleCase" | "Sys.setLanguage" | "replace" | "append" | ".formula2varlist" | ".rangeNum" | ".checkMFClasses" || stats_helper_name(name) || stats_extended_name(name)
+}
+
+priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name is "help.search" | "toHTML" | "toLatex" | "RShowDoc" { return documentation_builtin(mut s,name,args,names)? }
+    if name == "summaryRprof" { return profile_summary(mut s.heap.files,args,names)? }
+    if name == "demo" { return run_demo(mut s,env,args,names)? }
+    if name == "package.skeleton" { return package_skeleton(mut s,args,names)? }
+    if name == "pkgVignettes" { return package_vignettes(mut s,args,names)? }
+    if name == "getVignetteInfo" { return installed_vignettes(mut s,args,names)? }
+    if cran_name(name) { return cran_builtin(mut s,env,name,args,names)? }
+    if progress_name(name) { return progress_bar(mut s,name,args,names)? }
+    // Route directly to internal_extra / hashtab / archive / models / ftable helpers
+    match name {
+        "Cstack_info" | "La_library" | "La_version" | "Sys.getpid" | "Sys.info" | "Sys.sleep" |
+        "pcre_config" | "mem.maxNSize" | "mem.maxVSize" | "setTimeLimit" | "setSessionTimeLimit" |
+        "icuGetCollate" | "icuSetCollate" | "env.profile" | "recordGraphics" |
+        "prmatrix" | "dump" | "file.show" | "readRenviron" | "unz" | "gzcon" => {
+            return internal_extra(mut s, env, name, args, names)?
+        }
+        "extSoftVersion" => return internal_extra(mut s, env, "eSoftVersion", args, names)?
+        "q" | "quit" => return internal_extra(mut s, env, "quit", args, names)?
+        ".Library.site" => {
+            if !args.is_empty() { fail Error {message:"cannot change value of locked binding for '.Library.site'"} }
+            // The guest library contains no system-wide site directories.
+            return Value {kind:.Character}
+        }
+        ".TAOCP1997init" => {
+            let seed = checked_count(math_arg(args,names,"seed",0,0.0)?)?
+            let engine = Random {kind:4}
+            knuth_start(mut engine,seed)
+            return Value {kind:.Integer,nums:Vec.from_fn<f64>(100) { i => engine.words[i].to_f64() }}
+        }
+        "RNGversion" => {
+            if args.is_empty() || args[0].len()==0 { fail Error { message:"invalid version" } }
+            let vstr = if args[0].classes.contains("numeric_version") {
+                package_version_text(args[0])?.text(0)
+            } else if args[0].kind==.Character { args[0].text(0) }
+            else { fail Error { message:"'vstr' must be a character string" } }
+            let parts = package_version_parts(vstr)?
+            let maj = parts.get_cloned(0) ?? 0
+            let min = parts.get_cloned(1) ?? 0
+            let sample_kind = if maj < 3 || (maj == 3 && min < 6) { "Rounding" } else { "Rejection" }
+            let prev = random_builtin(mut s, "RNGkind", [string("Mersenne-Twister"), string("Inversion"), string(sample_kind)], ["kind", "normal.kind", "sample.kind"])?
+            s.visible = false
+            return prev
+        }
+        "Sys.timezone" => {
+            let tz = s.heap.files.variables.lookup("TZ") ?? ""
+            return string(if tz.is_empty() { "UTC" } else { tz })
+        }
+        "ls.str" | "lsf.str" => return structure_inventory(mut s,env,name,args,names)?
+        "print.ls_str" | "print.sessionInfo" => {
+            if args.is_empty() { fail Error {message:"missing object to print"} }
+            if name=="print.ls_str" {
+                let level=numeric_arg(args,names,"max.level",1,1.0)
+                display_inventory(mut s,args[0],checked_count(level)?)?
+            } else { display_session_info(mut s,args[0])? }
+            s.visible=false
+            return args[0].clone()
+        }
+        "sessionInfo" => {
+            let library=internal_extra(mut s,env,"La_library",[],[])?
+            let version=internal_extra(mut s,env,"La_version",[],[])?
+            let rv = internal_extra(mut s, env, "Version", [], [])?
+            let platform=rv.items[0].clone()
+            let running=lookup_symbol(mut s,2,"osVersion",false)?
+            let locale=string(s.ctype_locale)
+            let base_pkgs = Value { kind: .Character, strings: ["stats","graphics","grDevices","utils","datasets","methods","base"] }
+            return Value {
+                kind: .List,
+                classes: ["sessionInfo"],
+                names: ["R.version","platform","running","locale","basePkgs","otherPkgs","loadedOnly","tzcode_type","LAPACK","LA_version"],
+                items: [rv, platform, running, locale, base_pkgs, Value { kind: .List }, Value { kind: .List }, string("internal"),library,version],
+            }
+        }
+        "count.fields" => {
+            if args.is_empty() { fail Error { message: "argument \"file\" is missing, with no default" } }
+            let sep = io_string(args, names, "sep", 1, "")
+            let quote = io_string(args, names, "quote", 2, "\"'")
+            let skip = checked_count(numeric_arg(args, names, "skip", 3, 0.0))?
+            let blank_skip = io_flag(args, names, "blank.lines.skip", 4, true)
+            let comment = io_string(args, names, "comment.char", 5, "#")
+            let lines_val = read_text_data(mut s.heap.files, true, [args[0].clone()], ["con"])?
+            let out = Value { kind: .Integer }
+            for i in skip..lines_val.len() {
+                let line = lines_val.text(i)
+                if !comment.is_empty() {
+                    let in_q: u8 = 0
+                    let cut = line.len()
+                    for k in 0..line.len() {
+                        let ch = line.byte(k)
+                        if in_q == 0 && quote.contains(std.text.from_scalar(ch.to_u32())) { in_q = ch }
+                        else if in_q == ch { in_q = 0 }
+                        else if in_q == 0 && ch == comment.byte(0) { cut = k; break }
+                    }
+                    line = line[0..cut].clone()
+                }
+                if line.trim().is_empty() {
+                    if !blank_skip { out.nums.push(0.0) }
+                    continue
+                }
+                if sep.is_empty() {
+                    let count: i64 = 0
+                    let in_field = false
+                    let in_q: u8 = 0
+                    for k in 0..line.len() {
+                        let ch = line.byte(k)
+                        if in_q != 0 {
+                            if ch == in_q { in_q = 0 }
+                        } else if ch is ' ' | '\t' | '\r' {
+                            in_field = false
+                        } else {
+                            if !in_field {
+                                count += 1
+                                in_field = true
+                                if quote.contains(std.text.from_scalar(ch.to_u32())) { in_q = ch }
+                            }
+                        }
+                    }
+                    if in_q != 0 { append_na(mut out) } else { out.nums.push(count.to_f64()) }
+                } else {
+                    let sep_b = sep.byte(0)
+                    let count: i64 = 1
+                    let field_start = true
+                    let in_q: u8 = 0
+                    for k in 0..line.len() {
+                        let ch = line.byte(k)
+                        if in_q != 0 {
+                            if ch == in_q { in_q = 0 }
+                        } else if field_start && quote.contains(std.text.from_scalar(ch.to_u32())) {
+                            in_q = ch
+                            field_start = false
+                        } else if ch == sep_b {
+                            count += 1
+                            field_start = true
+                        } else if !(ch is ' ' | '\t' | '\r') {
+                            field_start = false
+                        }
+                    }
+                    if in_q != 0 { append_na(mut out) } else { out.nums.push(count.to_f64()) }
+                }
+            }
+            return out
+        }
+        "print.table" => {
+            if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+            return builtin(mut s, env, "print.default", args, names)?
+        }
+        ".deparseOpts" => {
+            let opts: i64 = 0
+            if !args.is_empty() && args[0].kind == .Character {
+                for i in 0..args[0].len() {
+                    match args[0].text(i) {
+                        "keepInteger" => opts |= 1
+                        "quoteExpressions" => opts |= 2
+                        "showAttributes" => opts |= 4
+                        "useSource" => opts |= 8
+                        "warnIncomplete" => opts |= 16
+                        "delayPromises" => opts |= 32
+                        "keepNA" => opts |= 64
+                        "S_compatible" => opts |= 128
+                        "hexNumeric" => opts |= 256
+                        "digits17" => opts |= 512
+                        "niceNames" => opts |= 1024
+                        "exact" => opts |= 581
+                        "all" => opts |= 1151
+                        _ => {}
+                    }
+                }
+            }
+            return integer(opts)
+        }
+        "txtProgressBar" => {
+            let min_v = numeric_arg(args, names, "min", 0, 0.0)
+            let max_v = numeric_arg(args, names, "max", 1, 1.0)
+            let init = numeric_arg(args, names, "initial", 2, min_v)
+            let code = "local({ val <- ${decimal(init, 15)}; min_v <- ${decimal(min_v, 15)}; max_v <- ${decimal(max_v, 15)}; structure(list(getVal = function() val, setVal = function(value) { val <<- value; invisible(value) }, kill = function() invisible(NULL), up = function(value) { val <<- value; invisible(value) }), class = 'txtProgressBar') })"
+            return eval_text(mut s, env, code)?
+        }
+        "getTxtProgressBar" => {
+            if args.is_empty() || args[0].kind != .List { fail Error { message: "invalid progress bar" } }
+            let getter = args[0].items.get_cloned(name_index(args[0].names, "getVal", false)) ?? Value {}
+            return invoke_values(mut s, env, getter, [], [])?
+        }
+        "setTxtProgressBar" => {
+            if args.len() < 2 || args[0].kind != .List { fail Error { message: "invalid progress bar" } }
+            let getter = args[0].items.get_cloned(name_index(args[0].names, "getVal", false)) ?? Value {}
+            let prev = invoke_values(mut s, env, getter, [], [])?
+            let setter = args[0].items.get_cloned(name_index(args[0].names, "setVal", false)) ?? Value {}
+            let _ = invoke_values(mut s, env, setter, [args[1].clone()], [""])?
+            s.visible = false
+            return prev
+        }
+        "startDynamicHelp" | "help.start" => return dynamic_help(mut s,env,name,args,names)?
+        "toTitleCase" => {
+            if args.is_empty() { fail Error {message:"missing 'text' argument"} }
+            return title_case_words(args[0])
+        }
+        "Sys.setLanguage" => {
+            if args.is_empty() || args[0].kind!=.Character || args[0].len()!=1 || args[0].is_na(0) {
+                fail Error { message:"invalid 'lang' argument" }
+            }
+            let lang=args[0].text(0)
+            if lang!="C" && (lang.len()<2 || lang.byte(0)<'a' || lang.byte(0)>'z' || lang.byte(1)<'a' || lang.byte(1)>'z') {
+                fail Error { message:"invalid 'lang' argument" }
+            }
+            let current=builtin(mut s,env,"Sys.getenv",[string("LANGUAGE")],[""])?
+            if current.text(0).is_empty() { current=string(string_arg(args,names,"unset",1,"en")) }
+            let installed=directory_exists(s.heap.files,LOCALE_ROOT)
+            if installed { s.heap.files.variables.insert("LANGUAGE",lang.clone()) }
+            else { signal(mut s,"warning","no natural language support or missing translations")? }
+            current.attrs.insert("ok",logical(installed))
+            s.visible=false
+            return current
+        }
+        "replace" => {
+            let slots=match_evaluated(["x","list","values"],args,names)?
+            let selected: Vec<Value> = []
+            for i in 0..3 {
+                let .Some(k)=slots[i] else { fail Error { message:"missing argument to 'replace'" } }
+                selected.push(args[k].clone())
+            }
+            return builtin(mut s,env,"[<-",selected,["","","value"])?
+        }
+        "append" => {
+            if args.len() < 2 { fail Error { message: "argument \"values\" is missing, with no default" } }
+            let x = args[0]
+            let values = args[1]
+            let leng = x.len()
+            let after_raw = numeric_arg(args, names, "after", 2, leng.to_f64())
+            if after_raw.is_nan() || after_raw < 0.0 {
+                return concatenate([values.clone(), x.clone()], [])?
+            }
+            let after = if after_raw >= leng.to_f64() { leng } else { after_raw.trunc().to_u64() }
+            if after == 0 { return concatenate([values.clone(), x.clone()], [])? }
+            if after >= leng { return concatenate([x.clone(), values.clone()], [])? }
+            let left_idx: Vec<u64> = Vec.from_fn(after) { i => i }
+            let right_idx: Vec<u64> = Vec.from_fn(leng - after) { i => after + i }
+            return concatenate([gather(x, left_idx, true), values.clone(), gather(x, right_idx, true)], [])?
+        }
+        "curve" => {
+            if args.is_empty() { fail Error { message: "argument \"expr\" is missing, with no default" } }
+            let expr = args[0]
+            let from_v = numeric_arg(args, names, "from", 1, 0.0)
+            let to_v = numeric_arg(args, names, "to", 2, 1.0)
+            let n_v = checked_count(numeric_arg(args, names, "n", 3, 101.0))?
+            let add_idx = argument(names, "add", 4)
+            let add = false
+            if add_idx is .Some(ai) && args[ai].len() > 0 {
+                if args[ai].is_na(0) {
+                    if s.device.active {
+                        add = true
+                        if argument(names, "from", 1).is_none() { from_v = s.device.current.viewport.xmin }
+                        if argument(names, "to", 2).is_none() { to_v = s.device.current.viewport.xmax }
+                    }
+                } else {
+                    add = condition_true(args[ai])?
+                }
+            }
+            let xs = Value { kind: .Double, nums: Vec.with_capacity(n_v) }
+            if n_v == 1 { xs.nums.push(from_v) }
+            else if n_v > 1 {
+                let step = (to_v - from_v) / (n_v - 1).to_f64()
+                for i in 0..n_v { xs.nums.push(from_v + step * i.to_f64()) }
+            }
+            let ys = Value { kind: .Double }
+            if expr.kind is .Closure | .Builtin {
+                ys = invoke_values(mut s, env, expr, [xs.clone()], [""])?
+            } else {
+                ys = Value { kind: .Double, nums: Vec.filled(xs.len(), 0.0) }
+            }
+            let pkind = if add { "lines" } else { "plot" }
+            let pargs: Vec<Value> = [xs.clone(), ys.clone(), string(io_string(args, names, "type", 5, "l"))]
+            let pnames: Vec<str> = ["x", "y", "type"]
+            let _ = draw_operation(mut s.device, mut s.heap.files, pkind, pargs, pnames)?
+            s.visible = false
+            return Value { kind: .List, names: ["x", "y"], items: [xs, ys] }
+        }
+        "abbreviate" => return public_abbreviate(args, names, s.ctype_locale!="C")?
+        "flush.console" | "dev.hold" | "dev.flush" => return integer(0)
+        "devAskNewPage" => {
+            let old = s.graphics_ask_new_page
+            if !args.is_empty() && args[0].kind == .Logical && args[0].len() > 0 && !args[0].is_na(0) {
+                s.graphics_ask_new_page = condition_true(args[0])?
+            }
+            return logical(old)
+        }
+        "hashtab" => {
+            let variant = io_string(args, names, "type", 0, "identical")
+            return hashtab_new(mut s, variant)?
+        }
+        "is.hashtab" => return logical(!args.is_empty() && hashtab_is(s, args[0]))
+        "gethash" => {
+            if args.len() < 2 { fail Error { message: "missing arguments to gethash" } }
+            let nomatch = if argument(names, "nomatch", 2) is .Some(i) { args[i].clone() } else { Value {} }
+            return hashtab_get(s, args[1], args[0], nomatch)?
+        }
+        "sethash" => {
+            if args.len() < 3 { fail Error { message: "missing arguments to sethash" } }
+            return hashtab_set(mut s, args[1], args[0], args[2])?
+        }
+        "remhash" => {
+            if args.len() < 2 { fail Error { message: "missing arguments to remhash" } }
+            return logical(hashtab_rem(mut s, args[1], args[0])?)
+        }
+        "clrhash" => {
+            if args.is_empty() { fail Error { message: "missing hash table" } }
+            hashtab_clr(mut s, args[0])?
+            s.visible = false
+            return Value {}
+        }
+        "numhash" => {
+            if args.is_empty() { fail Error { message: "missing hash table" } }
+            return integer(hashtab_num(s, args[0])?.to_i64())
+        }
+        "typhash" => {
+            if args.is_empty() { fail Error { message: "missing hash table" } }
+            return string(hashtab_type(s, args[0])?)
+        }
+        "maphash" => {
+            if args.len() < 2 { fail Error { message: "missing arguments to maphash" } }
+            return hashtab_map(mut s, env, args[1], args[0])?
+        }
+        "md5sum" => return tools_routine(mut s, RoutineSpec { package: "tools", symbol: "Rmd5", interface: .Call, arity: 1 }, args, names)?
+        "sha256sum" => return tools_routine(mut s, RoutineSpec { package: "tools", symbol: "Rsha256", interface: .Call, arity: 1 }, args, names)?
+        "unzip" => {
+            let zip_path = io_string(args, names, "zipfile", 0, "")
+            let selected = if argument(names, "files", 1) is .Some(i) && args[i].kind == .Character { args[i].strings.clone() } else { [] }
+            let list_only = io_flag(args, names, "list", 2, false)
+            let overwrite = io_flag(args, names, "overwrite", 3, true)
+            let junkpaths = io_flag(args, names, "junkpaths", 4, false)
+            let exdir = io_string(args, names, "exdir", 5, ".")
+            return zip_extract_all(mut s.heap.files, zip_path, selected, list_only, overwrite, junkpaths, exdir)?
+        }
+        ".Deprecated" => {
+            let msg = if !args.is_empty() && args[0].kind == .Character { args[0].text(0) } else { "deprecated function" }
+            signal(mut s, "warning", msg)?
+            s.visible = false
+            return Value {}
+        }
+        ".Defunct" => {
+            let msg = if !args.is_empty() && args[0].kind == .Character { args[0].text(0) } else { "defunct function" }
+            fail Error { message: msg }
+        }
+        ".NotYetUsed" => {
+            s.visible = false
+            return Value {}
+        }
+        "chkDots" => {
+            let allowed = if argument(names,"allowed",std.u64.MAX) is .Some(i) { args[i].strings.clone() } else { [] }
+            let extra:Vec<str> = []
+            for key in names {
+                if !(key is "allowed" | "which.call") && !allowed.contains(key) { extra.push(key.clone()) }
+            }
+            warn_ignored_dots(mut s,env,extra)?
+            s.visible=false
+            return Value {}
+        }
+        "noquote" => {
+            if args.is_empty() { fail Error { message: "missing object" } }
+            let out = args[0].clone()
+            if !out.classes.contains("noquote") { out.classes.push("noquote") }
+            return out
+        }
+        "is.qr" => return logical(!args.is_empty() && args[0].classes.contains("qr"))
+        "is.table" => return logical(!args.is_empty() && args[0].classes.contains("table"))
+        "provideDimnames" => {
+            if args.is_empty() { fail Error { message: "missing object" } }
+            let out = args[0].clone()
+            if out.dim.is_empty() { return out }
+            let dn = out.attrs.lookup("dimnames") ?? Value { kind: .List, items: Vec.filled(out.dim.len(), Value {}) }
+            while dn.items.len() < out.dim.len() { dn.items.push(Value {}) }
+            let base = if argument(names,"base",2) is .Some(k) { args[k].clone() } else {
+                Value { kind:.List,items:[Value { kind:.Character,strings:Vec.from_fn(26) { i => std.text.from_scalar(65u32+i.to_u32()) } }] }
+            }
+            if base.kind!=.List || base.items.is_empty() { fail Error { message:"'base' must be a nonempty list" } }
+            let sep = string_arg(args,names,"sep",1,"")
+            let unique = io_flag(args,names,"unique",3,true)
+            let use_names = io_flag(args,names,"use.names",4,false) && !base.names.is_empty()
+            if use_names { while dn.names.len()<out.dim.len() { dn.names.push("") } }
+            for a in 0..out.dim.len() {
+                let k = a%base.items.len()
+                if use_names && dn.names[a].is_empty() { dn.names[a]=base.names.get_cloned(k) ?? "" }
+                if dn.items[a].kind == .Null || dn.items[a].len() == 0 {
+                    let source=coerce_vector(base.items[k],.Character)
+                    if source.len()==0 { fail Error { message:"zero length 'base' element" } }
+                    let labels = Vec.from_fn(out.dim[a]) { i => source.strings[i%source.len()].clone() }
+                    dn.items[a] = Value { kind:.Character,strings:column_names(labels,false,unique,true,sep) }
+                }
+            }
+            if use_names && unique { dn.names=column_names(dn.names,false,true,true,sep) }
+            out.attrs.insert("dimnames", move dn)
+            return out
+        }
+        "as.table" | "as.table.default" => {
+            if args.is_empty() { fail Error { message: "missing object" } }
+            if args[0].classes.contains("table") { return args[0].clone() }
+            if !(!args[0].dim.is_empty() || args[0].is_numeric()) {
+                fail Error { message: "cannot coerce to a table" }
+            }
+            let out = args[0].clone()
+            if out.dim.is_empty() { out.dim = [out.len()] }
+            let dn = out.attrs.lookup("dimnames") ?? Value { kind: .List, items: Vec.filled(out.dim.len(), Value {}) }
+            while dn.items.len() < out.dim.len() { dn.items.push(Value {}) }
+            for a in 0..out.dim.len() {
+                if dn.items[a].kind == .Null || dn.items[a].len() == 0 {
+                    let d = out.dim[a]
+                    let labels: Vec<str> = []
+                    for i in 0..d {
+                        let ch = std.text.from_scalar(65u32 + (i % 26).to_u32())
+                        let cycle = i / 26
+                        if cycle == 0 { labels.push(move ch) }
+                        else { labels.push("$ch$cycle") }
+                    }
+                    dn.items[a] = Value { kind: .Character, strings: move labels }
+                }
+            }
+            out.attrs.insert("dimnames", move dn)
+            let new_cls: Vec<str> = ["table"]
+            for c in out.classes { new_cls.push(c.clone()) }
+            out.classes = move new_cls
+            return out
+        }
+        "is.leaf" => return logical(!args.is_empty() && (args[0].attrs.lookup("leaf") is .Some(v) && (v.numeric_at(0) != 0.0)))
+        "data.class" => {
+            if args.is_empty() { fail Error { message: "missing argument" } }
+            let x = args[0].clone()
+            if !x.classes.is_empty() { return string(x.classes[0]) }
+            if x.dim.len() == 2 { return string("matrix") }
+            if x.dim.len() > 2 { return string("array") }
+            return string(storage_name(x.kind))
+        }
+        "as.array" => {
+            if args.is_empty() { fail Error { message: "missing argument" } }
+            let out = args[0].clone()
+            if out.dim.is_empty() { out.dim = [out.len()] }
+            return out
+        }
+        "as.numeric_version" => return package_versions(args[0], "numeric_version")?
+        ".set_row_names" => {
+            let n = internal_natural(args[0])?
+            return automatic_row_names(n)
+        }
+        ".row_names_info" => {
+            let mode = if args.len() >= 2 { internal_natural(args[1])? } else { 1 }
+            let rows = args[0].attrs.lookup("row.names") ?? Value {}
+            if mode > 2 { fail Error { message:"invalid 'type' argument" } }
+            // Tables store materialized 1:n indices for selection. The internal
+            // API reports the compact representation and a signed row count.
+            let automatic = rows.kind == .Integer
+            if automatic {
+                for i in 0..rows.len() {
+                    if rows.is_na(i) || rows.numeric_at(i) != (i+1).to_f64() { automatic=false; break }
+                }
+            }
+            if mode == 0 { return if automatic { automatic_row_names(rows.len()) } else { rows } }
+            let n = if automatic { -(rows.len().to_f64()) } else if rows.kind == .Integer && rows.len() == 2 && rows.is_na(0) { rows.numeric_at(1) } else { rows.len().to_f64() }
+            return integer(if mode == 1 { n.to_i64() } else { n.abs().to_i64() })
+        }
+        "list2DF" => {
+            if args.is_empty() || args[0].kind != .List { return build_data_frame([], [])? }
+            let columns = args[0].items
+            let rows = if columns.is_empty() { 0u64 } else { columns[0].len() }
+            for column in columns { if column.len()!=rows { fail Error { message:"all variables should have the same length" } } }
+            let frame = Value { kind:.List,classes:["data.frame"],items:columns.clone(),names:args[0].names.clone() }
+            frame.attrs.insert("row.names",row_numbers(rows))
+            return frame
+        }
+        "as.person" | "as.personList" => {
+            if args.is_empty() { fail Error { message:"missing person" } }
+            return as_person_list(args[0])?
+        }
+        "as.single" | "as.single.default" => {
+            if args.is_empty() { fail Error { message:"missing vector" } }
+            let out = coerce_vector(args[0],.Double)
+            out.attrs.insert("Csingle",logical(true))
+            return out
+        }
+        "data.matrix" => {
+            if args.is_empty() { fail Error { message: "missing frame" } }
+            return frame_number_matrix(args[0])?
+        }
+        "lower.tri" | "upper.tri" => {
+            let (nr, nc) = matrix_shape(args[0])?
+            let diag = io_flag(args, names, "diag", 1, false)
+            let out = Value { kind: .Logical, dim: [nr, nc], nums: Vec.filled(nr * nc, 0.0) }
+            for j in 0..nc {
+                for i in 0..nr {
+                    let hit = if name == "lower.tri" {
+                        if diag { i >= j } else { i > j }
+                    } else {
+                        if diag { i <= j } else { i < j }
+                    }
+                    out.nums[i + j * nr] = math_truth(hit)
+                }
+            }
+            return out
+        }
+        ".col" | ".row" => {
+            let dims = args[0]
+            let n = internal_natural(dims.at(0))?
+            let p = internal_natural(dims.at(1))?
+            let count = matrix_count([n, p])?
+            return Value {
+                kind: .Integer, dim: [n, p],
+                nums: Vec.from_fn(count) { i => if name == ".row" { (i % n + 1).to_f64() } else { (i / n + 1).to_f64() } },
+            }
+        }
+        ".traceback" => return trace_snapshot(mut s,args,names)?
+        "sort.int" => return vectors("sort", args, names)? ?? Value {}
+        "pmax.int" => return builtin(mut s, env, "pmax", args, names)?
+        "pmin.int" => return builtin(mut s, env, "pmin", args, names)?
+        "shQuote" => {
+            if args.is_empty() { fail Error { message: "missing string" } }
+            let x = args[0].clone()
+            let style = io_string(args, names, "type", 1, "sh")
+            if !(style is "sh" | "csh" | "cmd" | "cmd2") { fail Error { message: "invalid quoting type" } }
+            // shQuote chooses a common quoting style for the whole vector.
+            let apostrophe = false
+            let expansion = false
+            for text in x.strings {
+                if text.contains("'") { apostrophe = true }
+                if text.contains("$") || text.contains(std.text.from_scalar(96)) { expansion = true }
+            }
+            let out = Value { kind: .Character, names: x.names.clone() }
+            for i in 0..x.len() {
+                if x.is_na(i) { append_na(mut out); continue }
+                let s_val = x.text(i)
+                if (style is "sh" | "csh") && !apostrophe {
+                    out.strings.push("'$s_val'")
+                } else if style == "csh" && !expansion {
+                    let esc = s_val.replace("\\","\\\\").replace("\"","\\\"").replace("!","\\!")
+                    out.strings.push("\"$esc\"")
+                } else if style == "csh" {
+                    out.strings.push("'${s_val.replace("'", "'\"'\"'")}'")
+                } else if style == "cmd" {
+                    out.strings.push("\"${s_val.replace("\"", "\\\"")}\"")
+                } else if style == "cmd2" {
+                    out.strings.push(s_val.replace("\"", "^\""))
+                } else {
+                    out.strings.push(shell_double_quote(s_val))
+                }
+            }
+            return out
+        }
+        "simplify2array" => {
+            if args.is_empty() { fail Error { message:"missing argument 'x'" } }
+            let x=args[0]
+            if x.kind!=.List || x.items.is_empty() { return x.clone() }
+            let higher=io_flag(args,names,"higher",1,true)
+            let width=x.items[0].len()
+            for item in x.items { if item.len()!=width { return x.clone() } }
+            if width<=1 && argument(names,"except",2) is .Some(i) {
+                let special=false
+                for j in 0..args[i].len() {
+                    if !args[i].is_na(j) && args[i].numeric_at(j)==width.to_f64() { special=true; break }
+                }
+                if !special {
+                    let flat=concatenate(x.items,[])?
+                    if flat.kind==.Null { return x.clone() }
+                    let dims=if higher { x.items[0].dim.clone() } else { [] }
+                    mapping_shape(mut flat,x.len(),width,dims,mapping_row_names(x.items[0],higher),vector_names(x))?
+                    return flat
+                }
+            }
+            return simplify_list(x,higher)?
+        }
+        "sweep" => {
+            if args.len() < 3 { fail Error { message: "missing arguments to sweep" } }
+            let x = args[0].clone()
+            let margin = internal_natural(args[1])?
+            let stats = args[2]
+            let fun = if args.len() >= 4 { args[3].clone() } else { string("-") }
+            let op = if fun.kind == .Character { fun.text(0) } else { "-" }
+            let out = x.clone()
+            let dims = x.dim
+            if dims.len() == 2 {
+                let nr = dims[0]
+                let nc = dims[1]
+                for j in 0..nc {
+                    for i in 0..nr {
+                        let k = i + j * nr
+                        let idx = if margin == 1 { i } else { j }
+                        let s_val = stats.numeric_at(idx % std.num.max(1, stats.len()))
+                        let cur = x.numeric_at(k)
+                        out.nums[k] = match op {
+                            "+" => cur + s_val
+                            "*" => cur * s_val
+                            "/" => cur / s_val
+                            _ => cur - s_val
+                        }
+                    }
+                }
+            }
+            return out
+        }
+        "determinant" => {
+            let x = args[0].clone()
+            if x.kind == .Complex { fail Error { message: "'determinant' not currently defined for complex matrices" } }
+            let log_flag = if partial_arg(names, "logarithm", 1) is .Some(li) { condition_true(args[li])? } else { true }
+            let d = linear_algebra("det", [x], ["x"])?.numeric_at(0)
+            let sign: f64 = if d < 0.0 { -1.0 } else { 1.0 }
+            let modulus = if log_flag { d.abs().ln() } else { d.abs() }
+            let mv = number(modulus)
+            mv.attrs.insert("logarithm", logical(log_flag))
+            return Value { kind: .List, classes: ["det"], names: ["modulus", "sign"], items: [mv, integer(sign.to_i64())] }
+        }
+        "qr.solve" => {
+            if args.len() < 2 { fail Error { message: "missing arguments to qr.solve" } }
+            let q = if args[0].classes.contains("qr") { args[0].clone() } else { regression_builtin("qr", [args[0].clone()], ["x"])? }
+            return regression_builtin("qr.coef", [q, args[1].clone()], ["qr", "y"])?
+        }
+        "qr.X" => {
+            if model_field(args[0], "qr")?.kind == .Complex {
+                let qm = complex_qr_result("qr.Q", [args[0].clone()], [""])?
+                let rm = complex_qr_result("qr.R", [args[0].clone()], [""])?
+                let prod = matrix_product("%*%", qm, rm)?
+                let piv = model_field(args[0], "pivot")?
+                let (n, p) = matrix_shape(prod)?
+                let out = complex_zeros(n, p)?
+                for j in 0..p {
+                    let dst = piv.nums[j].to_u64() - 1
+                    for i in 0..n {
+                        out.nums[i + dst * n] = prod.nums[i + j * n]
+                        out.imag[i + dst * n] = prod.imag[i + j * n]
+                    }
+                }
+                return out
+            }
+            let q = decode_qr(args[0])?
+            let complete = io_flag(args, names, "complete", 1, false)
+            let default_ncol = if complete { q.n } else { std.num.min(q.n, q.p) }
+            let ncol: u64 = if argument(names, "ncol", 2) is .Some(ni) && args[ni].kind != .Null && args[ni].kind != .Missing {
+                args[ni].numeric_at(0).to_u64()
+            } else { default_ncol }
+            let pivoted = false
+            for j in 0..q.p {
+                if q.pivot[j] != j { pivoted = true; break }
+            }
+            if pivoted && ncol < q.p {
+                fail Error { message: "need larger value of 'ncol' as pivoting occurred" }
+            }
+            let k = if ncol > q.p { q.n } else { std.num.min(q.n, q.p) }
+            let qm = q_matrix(q, k)?
+            let rm = Value { kind: .Double, dim: [k, ncol], nums: Vec.filled(matrix_count([k, ncol])?, 0.0) }
+            for j in 0..std.num.min(q.p, ncol) {
+                let rows_j = std.num.min(k, j + 1)
+                for i in 0..rows_j {
+                    rm.nums[i + j * k] = q.packed.nums[i + j * q.n]
+                }
+            }
+            if ncol > q.p {
+                for j in q.p..std.num.min(k, ncol) {
+                    rm.nums[j + j * k] = 1.0
+                }
+            }
+            let prod = matrix_product("%*%", qm, rm)?
+            let out = prod.clone()
+            if ncol >= q.p {
+                for j in 0..q.p {
+                    let dst = q.pivot[j]
+                    for i in 0..q.n {
+                        out.nums[i + dst * q.n] = prod.nums[i + j * q.n]
+                    }
+                }
+            }
+            let rnames = axis_labels(q.packed, 0)
+            let pnames = axis_labels(q.packed, 1)
+            if !rnames.is_empty() || (ncol == q.p && !pnames.is_empty()) {
+                let cnames: Vec<str> = if ncol == q.p && pnames.len() == q.p {
+                    let unpiv: Vec<str> = Vec.filled(q.p, "")
+                    for j in 0..q.p { unpiv[q.pivot[j]] = pnames[j].clone() }
+                    unpiv
+                } else { [] }
+                label_matrix(mut out, rnames, cnames)
+            }
+            return out
+        }
+        "qr.lm" => return model_field(args[0], "qr")?
+        "deviance.lm" => {
+            let (rss, _, _) = model_rss(args[0])?
+            return number(rss)
+        }
+        "extractAIC" => {
+            let fit = args[0]
+            let (rss, _, n) = model_rss(fit)?
+            let k = io_number(args, names, "k", 2, 2.0)
+            if fit.classes.contains("glm") && fit.names.contains("aic") && fit.names.contains("df.residual") {
+                let df = n.to_f64() - model_field(fit, "df.residual")?.numeric_at(0)
+                let aic = model_field(fit, "aic")?.numeric_at(0) + (k - 2.0) * df
+                return Value { kind: .Double, nums: [df, aic] }
+            }
+            let df = (model_field(fit, "rank") ?? integer(1)).numeric_at(0)
+            let aic = n.to_f64() * (rss / n.to_f64()).ln() + k * df
+            return Value { kind: .Double, nums: [df, aic] }
+        }
+        "str" => {
+            if args.is_empty() { fail Error { message: "missing object" } }
+            let max_level_f = io_number(args, names, "max.level", std.u64.MAX, std.f64.NAN)
+            let max_level: u64 = if max_level_f.is_nan() { 1000u64 } else if max_level_f <= 0.0 { 0u64 } else { max_level_f.to_u64() }
+            let list_len_f = io_number(args, names, "list.len", std.u64.MAX, 99.0)
+            let list_len: u64 = if list_len_f.is_nan() || list_len_f < 0.0 { 0u64 } else { list_len_f.to_u64() }
+            let out = format_str_value(s,args[0], 0, max_level, list_len)
+            if args[0].kind==.List && !args[0].classes.is_empty() && !args[0].s4 && s3_lookup(mut s,env,"length.${args[0].classes[0]}")?.is_some() {
+                let count = builtin(mut s,env,"length",[args[0].clone()],[""])?
+                if count.len()==1 && count.is_numeric() && count.numeric_at(0)!=args[0].len().to_f64() {
+                    let prefix = "List of ${args[0].len()}"
+                    if out.starts_with(prefix) {
+                        let suffix = out[prefix.len()..out.len()].clone()
+                        out = "Class '${args[0].classes[0]}'  hidden list of ${args[0].len()}$suffix"
+                    }
+                }
+            }
+            if args[0].kind==.List && !args[0].classes.contains("data.frame") {
+                if args[0].classes.contains("arrow") {
+                    if (try out.find("\n")) is .Ok(i) { out="Class 'arrow'${out[i..out.len()]}" }
+                } else if io_flag(args,names,"no.list",std.u64.MAX,false) {
+                    if (try out.find("\n")) is .Ok(i) { out=out[i+1..out.len()].clone() } else { out="" }
+                }
+            }
+            emit_output(mut s, "$out\n")?
+            s.visible = false
+            return Value {}
+        }
+        "format.pval" => {
+            if args.is_empty() { fail Error { message: "missing p-values" } }
+            let x = args[0].clone()
+            let eps = io_number(args, names, "eps", 2, 2.220446049250313e-16)
+            let out = Value { kind: .Character, names: x.names.clone() }
+            for i in 0..x.len() {
+                if x.is_na(i) { append_na(mut out); continue }
+                let v = x.numeric_at(i)
+                if v < eps { out.strings.push("< ${std.text.show(eps)}") }
+                else { out.strings.push(std.text.fmt_f64_fixed_ties_even(v, 4)) }
+            }
+            return out
+        }
+        "xy.coords" => {
+            let x = args[0].clone()
+            let y = if args.len() >= 2 && args[1].kind != .Null { args[1].clone() } else { Value {} }
+            let xs = if y.kind == .Null { Value { kind: .Double, nums: Vec.from_fn(x.len()) { i => (i + 1).to_f64() } } } else { x.clone() }
+            let ys = if y.kind == .Null { x.clone() } else { y }
+            return Value {
+                kind: .List, names: ["x", "y", "xlab", "ylab"],
+                items: [xs, ys, string("x"), string("y")],
+            }
+        }
+        "xyz.coords" => {
+            let x = args[0].clone()
+            let y = if args.len() >= 2 && args[1].kind != .Null { args[1].clone() } else { Value {} }
+            let z = if args.len() >= 3 && args[2].kind != .Null { args[2].clone() } else { Value {} }
+            return Value {
+                kind: .List, names: ["x", "y", "z", "xlab", "ylab", "zlab"],
+                items: [x, y, z, string("x"), string("y"), string("z")],
+            }
+        }
+        "getFunction" => {
+            let key = args[0].text(0)
+            return lookup_symbol(mut s, env, key, true)?
+        }
+        "ftable" => {
+            if !args.is_empty() && !args[0].classes.contains("ftable") && args[0].dim.len() <= 1 {
+                let var_name = if s.frames[env].invocation is .Some(cid) && s.code[cid].args.len() >= 2 {
+                    syntax_text(s, s.code[cid].args[1], 0)
+                } else { "x" }
+                let tbl = cross_counts([args[0].clone()], [var_name], Value {}, false)?
+                return make_ftable([tbl], [""])?
+            }
+            return make_ftable(args, names)?
+        }
+        "write.ftable" => return write_ftable(mut s, args, names)?
+        _ if stats_helper_name(name) => return stats_helper_builtin(mut s, env, name, args, names)?
+        _ if stats_extended_name(name) => return stats_extended_builtin(mut s, env, name, args, names)?
+        _ => return models_extra_builtin(mut s, env, name, args, names)?
+    }
+}
+
+priv fn format_str_value(s: Runtime, x: Value, depth: u64, max_level: u64, list_len: u64) -> str {
+    if depth > 4 { return " .." }
+    let pad = "  ".repeat(depth)
+    if x.s4 && !x.classes.is_empty() && s.classes.lookup(x.classes[0]) is .Some(def) {
+        let count = def.slots.len() + (if def.data_class.is_empty() { 0u64 } else { 1u64 })
+        let out = "Formal class '${x.classes[0]}' [package \"${def.package}\"] with $count slots"
+        if depth >= max_level { return out }
+        if !def.data_class.is_empty() {
+            let data = instance_data(x,def)
+            out.push("\n$pad  ..@ .Data:${format_str_value(s,data,depth+1,max_level,list_len)}")
+        }
+        for key in def.slots {
+            if x.attrs.get_view(key) is .Some(slot) {
+                out.push("\n$pad  ..@ $key:${format_str_value(s,slot,depth+1,max_level,list_len)}")
+            }
+        }
+        for key in x.attrs.keys_view() {
+            if !def.slots.contains(key) && x.attrs.get_view(key) is .Some(value) {
+                out.push("\n$pad  ..$ $key:${format_str_value(s,value,depth+1,max_level,list_len)}")
+            }
+        }
+        return out
+    }
+    if x.kind == .Null { return " NULL" }
+    if x.kind == .Symbol { return " symbol ${x.text(0)}" }
+    if x.kind == .Language {
+        let txt = deparse_value(x).replace("\n    ", "; ").replace("\n}", " }").replace("{; ", "{  ")
+        if !x.classes.is_empty() && !x.classes.contains("formula") {
+            let classes=format_str_value(s,Value {kind:.Character,strings:x.classes.clone()},depth+1,max_level,list_len)
+            return " language $txt\n - attr(*, \"class\")=$classes"
+        }
+        return " language $txt"
+    }
+    if x.kind == .Expression { return "  ${deparse_value(x)}" }
+    if x.classes.contains("data.frame") {
+        let nrows = if x.items.is_empty() { 0 } else { x.items[0].len() }
+        let out = "'data.frame':\t$nrows obs. of  ${x.items.len()} variables:"
+        if depth >= max_level { return out }
+        let limit = std.num.min(x.items.len(), list_len)
+        for i in 0..limit {
+            let nm = x.names.get_cloned(i) ?? "V${i + 1}"
+            out.push("\n$pad $ $nm:${format_str_value(s,x.items[i], depth + 1, max_level, list_len)}")
+        }
+        if x.items.len() > list_len { out.push("\n$pad  [list output truncated]") }
+        return out
+    }
+    if x.kind == .List {
+        let out = "List of ${x.items.len()}"
+        if depth >= max_level { return out }
+        let limit = std.num.min(x.items.len(), list_len)
+        for i in 0..limit {
+            let nm = x.names.get_cloned(i) ?? ""
+            let label = if nm.is_empty() { ".." } else { nm }
+            out.push("\n$pad $ $label:${format_str_value(s,x.items[i], depth + 1, max_level, list_len)}")
+        }
+        if x.items.len() > list_len { out.push("\n$pad  [list output truncated]") }
+        return out
+    }
+    if x.classes.contains("factor") {
+        return " Factor w/ ${x.levels.len()} levels: ${x.len()} items"
+    }
+    let prefix = if !x.classes.is_empty() { " '${x.classes[0]}'" } else { "" }
+    let short_kind = match x.kind {
+        .Double => "num"
+        .Integer => "int"
+        .Logical => "logi"
+        .Character => "chr"
+        .Complex => "cplx"
+        .Raw => "raw"
+        _ => storage_name(x.kind)
+    }
+    if x.len() == 0 && x.dim.is_empty() { return " $short_kind(0) " }
+    let type_tag = if !x.dim.is_empty() {
+        "$short_kind [1:${x.dim[0]}, 1:${x.dim.get_cloned(1) ?? 1}]"
+    } else if x.len() == 1 {
+        short_kind
+    } else {
+        "$short_kind [1:${x.len()}]"
+    }
+    if x.kind == .Complex {
+        let show_n = std.num.min(x.len(), 3)
+        let sub = gather(x, positions(show_n), false)
+        let formatted = match try format_vector("format", [sub, logical(true), integer(3), logical(true)], ["x", "trim", "digits", "drop0trailing"]) {
+            .Ok(v) => v
+            .Err(_) => Value { kind: .Character }
+        }
+        let preview = ""
+        for i in 0..show_n {
+            if i > 0 { preview.push(" ") }
+            preview.push(formatted.strings.get_cloned(i) ?? "NA")
+        }
+        if x.len() > show_n { preview.push(" ...") }
+        let tag = if !x.dim.is_empty() {
+            "cplx [1:${x.dim[0]}, 1:${x.dim.get_cloned(1) ?? 1}]"
+        } else if x.len() == 1 {
+            "cplx"
+        } else {
+            "cplx [1:${x.len()}]"
+        }
+        return "$prefix $tag $preview"
+    }
+    let preview = ""
+    let show_n = std.num.min(x.len(), 8)
+    for i in 0..show_n {
+        if i > 0 { preview.push(" ") }
+        if x.is_na(i) { preview.push("NA") }
+        else if x.kind == .Character { preview.push("\"${x.text(i)}\"") }
+        else { preview.push(x.text(i)) }
+    }
+    if x.len() > show_n { preview.push(" ...") }
+    "$prefix $type_tag $preview"
+}
+
+test "provideDimnames recycles labels and names along separate axes" {
+    let s=Session.new()
+    let _=s.run("x <- array(0,c(1,1,1));a <- provideDimnames(x,base=list(foo='a',bar='b'),sep='~',use.names=TRUE);stopifnot(identical(names(dimnames(a)),c('foo','bar','foo~1')),identical(unname(dimnames(a)), list('a','b','a')))")?
+}

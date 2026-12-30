@@ -1,0 +1,393 @@
+namespace rblood
+
+priv fn cal_restore(move result: Value, source: Value, lt: bool) -> Value {
+    result.classes = source.classes.clone()
+    // Subsetting computes a new shape. Keep the selected axis labels, including
+    // the NULL labels of empty axes, when restoring calendar attributes.
+    let labels = result.attrs.shift_remove("dimnames")
+    result.attrs = source.attrs.clone()
+    let _ = result.attrs.shift_remove("dimnames")
+    if labels is .Some(dn) && !result.dim.is_empty() { result.attrs.insert("dimnames",dn.clone()) }
+    if lt { return cal_to_lt(result,cal_attr(source,"tzone","UTC")) }
+    result
+}
+
+priv fn cal_combine_lt(args: Vec<Value>, names: Vec<str>, tz: str, today: Civil) -> Value fails { Error } {
+    let items: Vec<Value> = []
+    let arg_names: Vec<str> = []
+    let all_balanced = true
+    let want_11 = false
+    for ai in 0..args.len() {
+        let a = args[ai]
+        if a.kind == .Null { continue }
+        let part = if a.classes.contains("POSIXlt") {
+            let atz = cal_attr(a, "tzone", "")
+            let bal = a.attrs.get_view("balanced") is .Some(bv) &&
+                bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0
+            if !bal { all_balanced = false }
+            if atz == tz || (tz == "UTC" && atz.is_empty()) {
+                cal_balance(a, false, false)?
+            } else {
+                all_balanced = false
+                let filled = cal_filled(a)?
+                let fractions: Vec<f64> = []
+                for i in 0..filled.items[0].nums.len() {
+                    let f = filled.items[0].nums[i]
+                    fractions.push(f - f.floor())
+                    filled.items[0].nums[i] = f.floor()
+                }
+                let seconds = cal_atomic(filled)
+                let converted = cal_to_lt(seconds, tz)
+                for i in 0..std.num.min(fractions.len(), seconds.len()) {
+                    if seconds.nums[i].abs() < 9007199254740992.0 {
+                        converted.items[0].nums[i] += fractions[i]
+                    }
+                }
+                converted
+            }
+        } else {
+            cal_coerce(a, false, true, tz, "", 0.0, today)?
+        }
+        if part.items.len() >= 11 { want_11 = true }
+        items.push(move part)
+        arg_names.push(names.get_cloned(ai) ?? "")
+    }
+    if items.is_empty() { return cal_lt(tz) }
+    let ncomp: u64 = if want_11 { 11 } else { 9 }
+    for idx in 0..items.len() {
+        if items[idx].items.len() == 9 && want_11 {
+            let len = cal_lt_length(items[idx])
+            items[idx].items.push(Value { kind: .Character, strings: Vec.filled(len, tz.clone()) })
+            items[idx].items.push(Value { kind: .Integer, nums: Vec.filled(len, 0.0) })
+            if items[idx].names.len() == 9 {
+                items[idx].names.push("zone")
+                items[idx].names.push("gmtoff")
+            }
+        }
+    }
+    let out_names: Vec<str> = if items[0].names.len() >= ncomp { items[0].names.clone() } else {
+        ["sec","min","hour","mday","mon","year","wday","yday","isdst","zone","gmtoff"]
+    }
+    if out_names.len() > ncomp { out_names.truncate(ncomp) }
+    let out = Value { kind: .List, names: out_names, classes: ["POSIXlt", "POSIXt"] }
+    for k in 0..ncomp {
+        let col_vals: Vec<Value> = []
+        for item in items { col_vals.push(item.items[k].clone()) }
+        if k == 5 {
+            out.items.push(concatenate(col_vals, arg_names.clone())?)
+        } else {
+            out.items.push(concatenate(col_vals, [])?)
+        }
+    }
+    if args[0].attrs.get_view("tzone") is .Some(tza) {
+        out.attrs.insert("tzone", tza.to_owned())
+    } else {
+        out.attrs.insert("tzone", cal_tzone_attr(tz))
+    }
+    out.attrs.insert("balanced", if all_balanced { logical(true) } else { missing(.Logical) })
+    out
+}
+
+priv fn cal_combine(x: Value, args: Vec<Value>, names: Vec<str>, lt: bool, today: Civil) -> Value fails { Error } {
+    let values: Vec<Value> = []
+    let unit = cal_attr(x,"units","secs")
+    if x.classes.contains("difftime") {
+        for a in args {
+            if cal_attr(a,"units",unit) != unit { unit = "secs"; break }
+        }
+    }
+    for a in args {
+        if a.kind == .Null { values.push(Value {}); continue }
+        if x.classes.contains("difftime") { values.push(cal_duration_value(a,unit)?) }
+        else {
+            let date = x.classes.contains("Date")
+            values.push(cal_coerce(a,date,false,if date { "UTC" } else { cal_attr(x,"tzone","UTC") },"",0.0,today)?)
+        }
+    }
+    let combined = concatenate(values,names)?
+    if x.classes.contains("difftime") { return cal_restore(move combined,cal_duration(unit),false) }
+    cal_restore(move combined,x,lt)
+}
+
+priv fn cal_lt_subset(v: Value, index: Value, single: bool) -> Value fails { Error } {
+    if v.items.len() < 6 { fail Error { message: "invalid POSIXlt structure" } }
+    let was_balanced = v.attrs.get_view("balanced") is .Some(bv) &&
+        bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0
+    let src = cal_balance(v, true, false)?
+    let n = cal_lt_length(src)
+    let indices = subscripts(index,n,src.items[5].names)?
+    if single && (indices.len() != 1 || indices[0] >= n) {
+        if index.kind == .Character && index.len() == 1 && !index.is_na(0) && src.names.contains(index.text(0)) {
+            fail Error { message: "No element named \"${index.text(0)}\" found in x, did you mean x[, \"${index.text(0)}\"] instead?" }
+        }
+        fail Error { message: "subscript out of bounds" }
+    }
+    let any_na = false
+    if !single {
+        for i in indices {
+            if i == NA_INDEX || i >= n { any_na = true; break }
+        }
+    }
+    let out = Value { kind: .List, names: src.names.clone(), classes: v.classes.clone() }
+    if v.attrs.get_view("tzone") is .Some(tz) {
+        out.attrs.insert("tzone", tz.to_owned())
+    }
+    out.attrs.insert("balanced", if was_balanced && !any_na { logical(true) } else { missing(.Logical) })
+    for col in src.items {
+        let selected: Vec<u64> = []
+        for i in indices {
+            selected.push(if i >= n || col.len() == 0 { NA_INDEX } else { i % col.len() })
+        }
+        out.items.push(gather(col,selected,!single))
+    }
+    out
+}
+
+priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> Value fails { Error } {
+    let lt = args[0].classes.contains("POSIXlt")
+    if lt && op == "length" { return integer(cal_lt_length(args[0]).to_i64()) }
+    if lt && op == "names" {
+        if args[0].items.len() < 6 { return Value {} }
+        return vector_names(args[0].items[5])
+    }
+    if lt && op == "names<-" {
+        if args[0].items.len() < 6 { fail Error { message: "invalid POSIXlt structure" } }
+        let out = args[0].clone()
+        let n = cal_lt_length(out)
+        if out.items[5].len() < n && out.items[5].len() > 0 {
+            let yr = out.items[5]
+            let filled = Value { kind: yr.kind }
+            for j in 0..n {
+                let src_idx = j % yr.len()
+                append_element(mut filled, yr, src_idx)
+                if !yr.names.is_empty() {
+                    filled.names.push(yr.names.get_cloned(src_idx) ?? "")
+                    if !yr.name_na.is_empty() { filled.name_na.push(yr.name_na.get_cloned(src_idx) ?? false) }
+                }
+            }
+            out.items[5] = move filled
+        }
+        let val = if args.len() > 1 { args[1].clone() } else { Value {} }
+        let yr_copy = out.items[5].clone()
+        set_vector_names(mut yr_copy, val, true)?
+        out.items[5] = move yr_copy
+        return out
+    }
+    if lt && op == "$<-" && args.len() == 3 {
+        let old_len = cal_lt_length(args[0])
+        let was_balanced = args[0].attrs.get_view("balanced") is .Some(bv) &&
+            bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0
+        let r = replace_subset("$<-", args)?
+        r.classes = args[0].classes.clone()
+        if args[0].attrs.get_view("tzone") is .Some(tz) {
+            r.attrs.insert("tzone", tz.to_owned())
+        }
+        if was_balanced && args[2].len() == old_len {
+            r.attrs.insert("balanced", missing(.Logical))
+        } else {
+            let _ = r.attrs.shift_remove("balanced")
+        }
+        return r
+    }
+    if lt && op == "[" && args.len() >= 3 {
+        let j_idx: Option<u64> = if argument(names, "j", 2) is .Some(ji) && (names.get_cloned(ji) ?? "") != "drop" && args[ji].kind != .Missing {
+            .Some(ji)
+        } else { .None }
+        if j_idx is .Some(ji) {
+            let jv = args[ji]
+            if jv.kind != .Character || jv.len() != 1 || jv.is_na(0) {
+                fail Error { message: "component subscript must be a character string" }
+            }
+            let filled = cal_filled(args[0])?
+            let comp_name = jv.text(0)
+            let ci = name_index(filled.names, comp_name, false)
+            if ci == NA_INDEX || ci >= filled.items.len() { return Value {} }
+            let comp = filled.items[ci].clone()
+            if args[1].kind == .Missing { return comp }
+            let idx = subscripts(args[1], comp.len(), comp.names)?
+            return gather(comp, idx, true)
+        }
+    }
+    if lt && op is "[" | "[[" && args.len() > 1 { return cal_lt_subset(args[0],args[1],op == "[[")? }
+    if lt && op is "[<-" | "[[<-" && args.len() == 3 { return cal_lt_replace(op,args)? }
+    if op == "length<-" {
+        if args.len() < 2 { fail Error { message: "missing replacement value" } }
+        let val = args[1]
+        if !val.is_numeric() || val.len() != 1 || val.is_na(0) || val.numeric_at(0) < 0.0 || !val.numeric_at(0).is_finite() {
+            fail Error { message: "invalid value" }
+        }
+        let target_n = val.numeric_at(0).trunc().to_u64()
+        let len_val = integer(target_n.to_i64())
+        if lt {
+            let old_len = cal_lt_length(args[0])
+            let was_balanced = args[0].attrs.get_view("balanced") is .Some(bv) &&
+                bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0
+            let filled = cal_balance(args[0], true, false)?
+            for k in 0..filled.items.len() {
+                let comp = vector_metadata("length<-", [filled.items[k].clone(), len_val.clone()], [])?
+                filled.items[k] = move comp
+            }
+            filled.classes = args[0].classes.clone()
+            filled.names = args[0].names.clone()
+            filled.attrs.clear()
+            if args[0].attrs.get_view("tzone") is .Some(tz) {
+                filled.attrs.insert("tzone", tz.to_owned())
+            }
+            filled.attrs.insert("balanced", if was_balanced && target_n <= old_len { logical(true) } else { missing(.Logical) })
+            return filled
+        }
+        let resized = vector_metadata("length<-", [args[0].clone(), len_val], [])?
+        resized.classes = args[0].classes.clone()
+        resized.attrs.clear()
+        if args[0].attrs.get_view("tzone") is .Some(tz) {
+            resized.attrs.insert("tzone", tz.to_owned())
+        }
+        return resized
+    }
+    if lt && op == "c" {
+        let tz = cal_attr(args[0], "tzone", "UTC")
+        return cal_combine_lt(args, names, tz, today)?
+    }
+    if lt && op == "split" {
+        let n = cal_lt_length(args[0])
+        let seq_idx = Value { kind: .Integer, nums: Vec.from_fn(n) { i => (i + 1).to_f64() } }
+        let split_args = args.clone()
+        split_args[0] = move seq_idx
+        let groups = grouped_rows("split", split_args, names)?
+        for i in 0..groups.items.len() {
+            groups.items[i] = cal_lt_subset(args[0], groups.items[i], false)?
+        }
+        return groups
+    }
+    if lt && op == "rep" {
+        let was_balanced = args[0].attrs.get_view("balanced") is .Some(bv) &&
+            bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0
+        let filled = cal_balance(args[0], true, false)?
+        let out = Value { kind: .List, names: filled.names.clone(), classes: args[0].classes.clone() }
+        for k in 0..filled.items.len() {
+            let rep_args = args.clone()
+            rep_args[0] = filled.items[k].clone()
+            out.items.push(repeat_vector("rep", rep_args, names)?)
+        }
+        if args[0].attrs.get_view("tzone") is .Some(tz) {
+            out.attrs.insert("tzone", tz.to_owned())
+        }
+        out.attrs.insert("balanced", if was_balanced { logical(true) } else { missing(.Logical) })
+        return out
+    }
+    let x = cal_atomic(args[0])
+    let duration = x.classes.contains("difftime")
+    match op {
+        "c" => return cal_combine(x,args,names,lt,today)?
+        "as.numeric" | "as.double" | "as.integer" | "xtfrm" => {
+            let value = if duration { cal_duration_value(x,string_arg(args,names,"units",1,"auto"))? } else { x.clone() }
+            if op == "xtfrm" && !is_calendar(x) {
+                if x.kind == .Character {
+                    let ord = key_order([x.clone()], logical(false), logical(true), false)?
+                    let out = Value { kind: .Integer, nums: Vec.filled(x.len(), 0.0) }
+                    let rank: u64 = 0
+                    let prev = ""
+                    for k in 0..ord.nums.len() {
+                        let idx = ord.nums[k].to_u64() - 1
+                        if x.is_na(idx) { out.mark_na(idx); continue }
+                        let cur = x.strings[idx]
+                        if rank == 0 || cur != prev { rank += 1; prev = cur.clone() }
+                        out.nums[idx] = rank.to_f64()
+                    }
+                    return out
+                }
+                return x.clone()
+            }
+            return coerce_vector(value,if op == "as.integer" { .Integer } else { .Double })
+        }
+        "is.numeric" => return logical(false)
+        "as.list" => {
+            let out = Value { kind: .List, names: x.names.clone() }
+            for i in 0..x.len() { out.items.push(cal_restore(x.at(i),x,lt)) }
+            return out
+        }
+        "diff" => {
+            let delta = differences(x,args,names)?
+            if x.dim.len()==2 && delta.len()==0 {
+                let empty=matrix_subset(x,Value { kind:.Integer },Value { kind:.Missing },false)?
+                return cal_operator("-",[empty.clone(),empty],"",today)?
+            }
+            if duration { return cal_restore(move delta,x,false) }
+            if x.classes.contains("Date") { return cal_restore(move delta,cal_duration("days"),false) }
+            return cal_delta(delta,"auto")?
+        }
+        "names" => return optional_strings(x.names)
+        "is.na" | "is.finite" | "is.infinite" | "is.nan" => return missing_predicate(op,x)?
+        _ => {}
+    }
+    let values = args.clone()
+    values[0] = x.clone()
+    if op is "mean" | "min" | "max" | "median" | "range" {
+        let result = math_summary(op,values,names)?
+        return cal_restore(move result,x,lt)
+    }
+    if op is "[<-" | "[[<-" && values.len() > 2 {
+        let k = values.len()-1
+        let replacement = cal_atomic(values[k])
+        values[k] = move replacement
+    }
+    let .Some(result) = vectors(op,values,names)? else { fail Error { message: "unsupported calendar method '$op'" } }
+    if op == "split" {
+        for i in 0..result.items.len() {
+            let item = result.items[i].clone()
+            result.items[i] = cal_restore(move item,x,lt)
+        }
+        return result
+    }
+    cal_restore(move result,x,lt)
+}
+
+// POSIXlt replacements across zones convert the integral second first.
+// Keeping the fraction separate avoids rounding late dates to the next day.
+// Past 2^53 a double cannot even distinguish consecutive integral seconds.
+priv fn cal_lt_replace(op: str, args: Vec<Value>) -> Value fails { Error } {
+    let lhs_tz = cal_attr(args[0],"tzone","")
+    let zone = if lhs_tz.is_empty() { "UTC" } else { lhs_tz.clone() }
+    let rhs = args[2]
+    let rhs_tz = cal_attr(rhs,"tzone","")
+    let source = if rhs.classes.contains("POSIXlt") {
+        if rhs_tz == lhs_tz {
+            cal_balance(rhs, true, false)?
+        } else {
+            let parts = cal_filled(rhs)?
+            let fractions: Vec<f64> = []
+            for i in 0..parts.items[0].nums.len() {
+                let f = parts.items[0].nums[i]
+                fractions.push(f-f.floor())
+                parts.items[0].nums[i] = f.floor()
+            }
+            let seconds = cal_atomic(parts)
+            let converted = cal_to_lt(seconds,zone)
+            for i in 0..std.num.min(fractions.len(),seconds.len()) {
+                if seconds.nums[i].abs() < 9007199254740992.0 {
+                    converted.items[0].nums[i] += fractions[i]
+                }
+            }
+            converted
+        }
+    } else { cal_to_lt(rhs,zone) }
+    let out = cal_balance(args[0], true, false)?
+    out.classes = args[0].classes.clone()
+    if out.items.len() == 9 && source.items.len() == 11 {
+        source.items.truncate(9)
+        source.names.truncate(9)
+    } else if out.items.len() == 11 && source.items.len() == 9 {
+        source = cal_to_lt(cal_from_lt(source, zone), zone)
+    }
+    if out.items.len() != source.items.len() { fail Error { message: "invalid POSIXlt structure" } }
+    for k in 0..out.items.len() {
+        let col = replace_subset(op,[out.items[k].clone(),args[1].clone(),source.items[k].clone()])?
+        out.items[k] = move col
+    }
+    out
+}
+
+test "empty calendar matrix differences retain only the selected axis labels" {
+    let s = Session.new()
+    let _ = s.run("m <- matrix(1:4,2,dimnames=list(c('a','b'),c('c','d'))); for(x in list(.Date(m),.POSIXct(m),.difftime(m,'secs'))) { z <- x[0,,drop=FALSE]; stopifnot(is.null(rownames(z)), identical(colnames(z),colnames(m)), identical(diff(x,lag=2), z-z)) }")?
+}

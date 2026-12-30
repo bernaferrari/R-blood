@@ -1,0 +1,490 @@
+namespace rblood
+
+priv fn optional_strings(values: Vec<str>) -> Value {
+    if values.is_empty() { return Value {} }
+    Value { kind: .Character, strings: values.clone() }
+}
+
+priv fn dimensions(v: Value) -> Value {
+    if v.classes.contains("data.frame") {
+        return Value { kind: .Integer, nums: [frame_rows(v).to_f64(), v.len().to_f64()] }
+    }
+    if v.dim.is_empty() { return Value {} }
+    Value { kind: .Integer, nums: v.dim.map { n => n.to_f64() },
+        names: if v.axis_names.len()==v.dim.len() { v.axis_names.clone() } else { [] } }
+}
+
+priv fn attribute(v: Value, key: str) -> Value {
+    match key {
+        "dim" => dimensions(v)
+        "names" => vector_names(v)
+        "levels" => {
+            let out = optional_strings(v.levels)
+            if v.missing_level is .Some(k) && k < out.len() {
+                out.strings[k] = ""
+                out.mark_na(k)
+            }
+            out
+        }
+        "class" | "oldClass" => optional_strings(v.classes)
+        "row.names" | "rownames" | "colnames" => {
+            if v.classes.contains("data.frame") {
+                if key == "colnames" { return vector_names(v) }
+                let rn = v.attrs.lookup("row.names") ?? Value {}
+                if key == "row.names" { return rn }
+                return coerce_vector(rn, .Character)
+            }
+            let axis: u64 = if key == "colnames" { 1 } else { 0 }
+            if v.attrs.get_view("dimnames") is .Some(d) && axis < d.items.len() && d.items[axis].kind == .Character {
+                return d.items[axis].clone()
+            }
+            optional_strings(axis_labels(v, axis))
+        }
+        _ => v.attrs.lookup(key) ?? Value {}
+    }
+}
+
+priv fn attributes(v: Value) -> Value {
+    let result = Value { kind: .List }
+    if (!v.names.is_empty() || v.empty_names) && (v.classes.contains("data.frame") || v.dim.len() == 1) {
+        result.names.push("names")
+        result.items.push(vector_names(v))
+    }
+    for key in ["dim", "levels", "class"] {
+        if key == "dim" && v.dim.is_empty() { continue }
+        if key=="class" && v.classes.contains("ts") && v.attrs.lookup("tsp") is .Some(tsp) {
+            result.names.push("tsp")
+            result.items.push(tsp.clone())
+        }
+        let item = attribute(v, key)
+        if item.kind != .Null {
+            result.names.push(key.clone())
+            result.items.push(move item)
+        }
+    }
+    for key in v.attrs.keys_view() {
+        if key=="tsp" && v.classes.contains("ts") { continue }
+        result.names.push(key.clone())
+        result.items.push(v.attrs.lookup(key) ?? Value {})
+    }
+    if !v.names.is_empty() && !v.classes.contains("data.frame") && v.dim.len() != 1 {
+        result.names.push("names")
+        result.items.push(vector_names(v))
+    }
+    if result.items.is_empty() { return Value {} }
+    result
+}
+
+priv fn set_dim(mut v: Value, data: Value, clear_names: bool) fails { Error } {
+    if v.kind==.Language || v.is_reference() { fail Error { message:"invalid first argument, must be vector (list or atomic)" } }
+    let dims: Vec<u64> = []
+    if data.kind != .Null {
+        if data.kind is .List { fail Error { message: "invalid second argument, must be vector or NULL" } }
+        let sizes = coerce_vector(data, .Integer)
+        let product: u64 = if sizes.nums.contains(0.0) { 0 } else { 1 }
+        for i in 0..sizes.len() {
+            if sizes.is_na(i) { fail Error { message: "the dims contain missing values" } }
+            if sizes.nums[i] < 0.0 { fail Error { message: "the dims contain negative values" } }
+            let n = sizes.nums[i].to_u64()
+            if n>2147483647 || (n>0 && product>XLEN_LIMIT/n) {
+                fail Error {message:"too many elements specified by the dimensions"}
+            }
+            product *= n
+            dims.push(n)
+        }
+        if dims.is_empty() { fail Error { message: "length-0 dimension vector is invalid" } }
+        if product != v.len() {
+            fail Error { message: "dims [product $product] do not match the length of object [${v.len()}]" }
+        }
+    }
+    if clear_names && !v.pairlist { reset_vector_names(mut v) }
+    let _ = v.attrs.shift_remove("dimnames")
+    v.axis_names = if data.names.len()==dims.len() { data.names.clone() } else { [] }
+    v.dim = move dims
+}
+
+priv fn set_attribute(mut v: Value, key: str, data: Value) fails { Error } {
+    match key {
+        "names" => set_vector_names(mut v,data,false)?
+        "class" | "oldClass" => {
+            let classes = coerce_vector(data, .Character).strings
+            if classes.contains("factor") && v.kind != .Integer { fail Error { message: "invalid class \"factor\" for non-integer object" } }
+            if classes.contains("data.frame") && v.kind != .List { fail Error { message: "invalid data frame" } }
+            v.classes = move classes
+            if key=="oldClass" || data.kind==.Null { v.s4=false }
+        }
+        "levels" => {
+            if data.kind is .Null { v.levels.clear(); v.missing_level = .None }
+            else {
+                let lv = coerce_vector(data, .Character)
+                let ml: Option<u64> = .None
+                for idx in 0..lv.len() {
+                    if lv.is_na(idx) {
+                        if ml.is_none() { ml = .Some(idx) }
+                        if idx < lv.strings.len() { lv.strings[idx] = "<NA>" }
+                    }
+                }
+                v.levels = lv.strings.clone()
+                v.missing_level = ml
+            }
+        }
+        "dim" => set_dim(mut v, data, true)?
+        "dimnames" => {
+            if data.kind is .Null { let _ = v.attrs.shift_remove(key) }
+            else {
+                if v.dim.is_empty() { fail Error { message: "'dimnames' applied to non-array" } }
+                if data.kind != .List || data.len() > v.dim.len() {
+                    fail Error { message: "invalid 'dimnames' given for array" }
+                }
+                let labels = Value { kind: .List, names: data.names.clone() }
+                for axis in 0..v.dim.len() {
+                    let part = data.items.get_cloned(axis) ?? Value {}
+                    if part.len() == 0 { labels.items.push(Value {}) }
+                    else {
+                        if part.len() != v.dim[axis] {
+                            fail Error { message: "length of 'dimnames' [${axis + 1}] not equal to array extent" }
+                        }
+                        labels.items.push(coerce_vector(part, .Character))
+                    }
+                }
+                if v.pairlist && v.dim.len()==1 { v.names=cell_tags(labels.items[0].strings) }
+                v.attrs.insert("dimnames", move labels)
+            }
+        }
+        "row.names" | "rownames" | "colnames" => {
+            if v.classes.contains("data.frame") {
+                if key == "colnames" { set_attribute(mut v, "names", data)? }
+                else {
+                    if data.kind == .Null {
+                        v.attrs.insert("row.names", row_numbers(frame_rows(v)))
+                        return
+                    }
+                    let nrows = frame_rows(v)
+                    if data.kind == .Integer && data.len() == 2 && data.is_na(0) && data.nums[1].is_finite() {
+                        let n = data.nums[1].abs().to_u64()
+                        if n != nrows { fail Error { message: "invalid 'row.names' length" } }
+                        v.attrs.insert("row.names", row_numbers(n))
+                        return
+                    }
+                    if data.len() != nrows { fail Error { message: "invalid 'row.names' length" } }
+                    for i in 0..data.len() {
+                        if data.is_na(i) || data.is_nan(i) {
+                            fail Error { message: "missing values in 'row.names' are not allowed" }
+                        }
+                    }
+                    let stored = if data.kind == .Integer { data.clone() } else { coerce_vector(data, .Character) }
+                    let seen: Set<str> = Set.new()
+                    for i in 0..stored.len() {
+                        let k = stored.text(i)
+                        if !seen.insert(move k) {
+                            fail Error { message: "duplicate 'row.names' are not allowed" }
+                        }
+                    }
+                    v.attrs.insert("row.names", move stored)
+                }
+            } else {
+                if key == "row.names" {
+                    if data.kind == .Null { let _ = v.attrs.remove("row.names") }
+                    else { v.attrs.insert("row.names", data.clone()) }
+                    return
+                }
+                let axis: u64 = if key == "colnames" { 1 } else { 0 }
+                if v.dim.len() <= axis { fail Error { message: "attempt to set dimnames on an object with less than two dimensions" } }
+                let labels = v.attrs.lookup("dimnames") ?? Value { kind: .List, items: Vec.filled(v.dim.len(), Value {}) }
+                if labels.items.len() <= axis { fail Error { message: "invalid 'dimnames'" } }
+                labels.items[axis] = data.clone()
+                set_attribute(mut v, "dimnames", labels)?
+            }
+        }
+        "length" => {
+            if data.is_na(0) { fail Error { message: "invalid value" } }
+            let n = checked_length(data.nums.get_cloned(0) ?? -1.0)?
+            let is_pl = v.pairlist
+            if is_pl && n == 0 {
+                v = Value {}
+            } else {
+                let old_len = v.len()
+                let changed = gather(v, positions(n), true)
+                if is_pl { changed.pairlist = true }
+                for i in old_len..n {
+                    if i < changed.name_na.len() { changed.name_na[i] = false }
+                }
+                v = move changed
+            }
+        }
+        "attributes" => {
+            if v.kind==.Null && data.kind!=.Null { v.kind=.List }
+            v.attrs.clear()
+            if v.kind!=.Language { reset_vector_names(mut v) }
+            if data.kind==.Null { v.s4=false }
+            v.missing_level=.None
+            v.classes.clear()
+            v.levels.clear()
+            v.dim.clear()
+            if data.kind!=.Null && data.kind!=.List { fail Error { message:"attributes must be a list or NULL" } }
+            if data.names.len()!=data.items.len() { fail Error { message:"attributes must be named" } }
+            for i in 0..data.items.len() {
+                if data.names[i]=="dim" { set_attribute(mut v,"dim",data.items[i])? }
+            }
+            for i in 0..data.items.len() {
+                if data.names[i].is_empty() { fail Error { message:"all attributes must be named" } }
+                if data.names[i]!="dim" { set_attribute(mut v,data.names[i],data.items[i])? }
+            }
+            refresh_syntax(mut v)
+        }
+        "mostattributes" => {
+            v.attrs = Map.new()
+            if v.kind != .Language { reset_vector_names(mut v) }
+            if data.kind == .Null { v.s4 = false }
+            v.missing_level = .None
+            v.classes.clear()
+            v.levels.clear()
+            v.dim.clear()
+            if data.kind != .Null && data.kind != .List { fail Error { message: "attributes must be a list or NULL" } }
+            if data.kind == .List {
+                if data.names.len() != data.items.len() { fail Error { message: "attributes must be named" } }
+                for i in 0..data.items.len() {
+                    if data.names[i] == "dim" { set_attribute(mut v, "dim", data.items[i])? }
+                }
+                for i in 0..data.items.len() {
+                    if data.names[i] == "dimnames" || data.names[i] == "names" {
+                        set_attribute(mut v, data.names[i], data.items[i])?
+                    }
+                }
+                for i in 0..data.items.len() {
+                    if data.names[i] == "class" { set_attribute(mut v, "class", data.items[i])? }
+                }
+                for i in 0..data.items.len() {
+                    if data.names[i].is_empty() { fail Error { message: "all attributes must be named" } }
+                    let nm = data.names[i]
+                    if nm is "dim" | "dimnames" | "names" | "class" { continue }
+                    set_attribute(mut v, nm, data.items[i])?
+                }
+            }
+            refresh_syntax(mut v)
+        }
+        _ => {
+            if data.kind is .Null { let _ = v.attrs.shift_remove(key) }
+            else { v.attrs.insert(key.clone(), data.clone()) }
+        }
+    }
+}
+
+priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if (name=="attr" || name=="attr<-") && (names.contains("which") || names.contains("value") || names.contains("exact") || names.contains("x")) {
+        let formals:Vec<str> = if name=="attr" { ["x","which","exact"] } else { ["x","which","value"] }
+        let slots=match_evaluated(formals,args,names)?
+        let ordered:Vec<Value> = []
+        for i in 0..slots.len() {
+            if slots[i] is .Some(j) { ordered.push(args[j].clone()) }
+            else if i!=2 || name=="attr<-" { fail Error { message:"missing attribute argument" } }
+        }
+        return vector_metadata(name,ordered,Vec.filled(ordered.len(),""))?
+    }
+    let x = args[0]
+    if name == "is.na<-" && args.len() >= 2 {
+        if x.classes.contains("numeric_version") && x.kind==.List {
+            let result=x.clone()
+            for i in subscripts(args[1],x.len(),x.names)? {
+                if i<result.items.len() { result.items[i]=Value {kind:.Integer} }
+            }
+            return result
+        }
+        return replace_subset("[<-", [x.clone(), args[1].clone(), missing(.Logical)])?
+    }
+    if name.ends_with("<-") || name == "setNames" {
+        let expected: u64 = if name == "attr<-" { 3 } else { 2 }
+        if args.len() < expected { fail Error { message: "missing replacement value" } }
+        let result = x.clone()
+        if name=="attr<-" {
+            if args[1].kind!=.Character || args[1].len()!=1 { fail Error { message:"'name' must be a scalar string" } }
+            if args[1].text(0).is_empty() { fail Error { message:"attempt to use zero-length variable name" } }
+        }
+        let key = if name == "attr<-" { args[1].text(0) }
+            else if name == "setNames" { "names" }
+            else { name[0..name.len() - 2].clone() }
+        if name == "attr<-" && x.kind == .Builtin && args[args.len() - 1].kind != .Null {
+            let tname = if primitive_special(x.strings.get_cloned(0) ?? "") { "special" } else { "builtin" }
+            fail Error { message: "cannot set an attribute on a '$tname'" }
+        }
+        if name == "attributes<-" && x.kind == .Builtin && args[args.len() - 1].kind != .Null && args[args.len() - 1].len() > 0 {
+            let tname = if primitive_special(x.strings.get_cloned(0) ?? "") { "special" } else { "builtin" }
+            fail Error { message: "cannot set an attribute on a '$tname'" }
+        }
+        if name=="attr<-" && x.kind==.Null { fail Error { message:"attempt to set an attribute on NULL" } }
+        if name=="class<-" && args[1].kind==.Character {
+            let classes=args[1].strings
+            if classes==["matrix"] || classes==["matrix","array"] {
+                if x.dim.len()!=2 { fail Error { message:"attempt to set 'matrix' class to an object with fewer than two dimensions" } }
+                result.classes.clear()
+                return result
+            }
+            if classes==["array"] && !x.dim.is_empty() { result.classes.clear(); return result }
+        }
+        if name=="names<-" || name=="setNames" {
+            set_vector_names(mut result,args[args.len()-1],true)?
+        } else if name=="levels<-" {
+            replace_levels(mut result,args[args.len()-1])?
+        } else if name is "mode<-" | "storage.mode<-" {
+            let data = args[args.len()-1]
+            let mode = data.text(0)
+            if mode == "real" { fail Error { message: "use of 'real' is defunct: use 'double' instead" } }
+            if mode == "pairlist" {
+                result = pairs_from_vector(result)?
+            } else {
+                let kind = vector_type(mode) catch { Error { .. } => fail Error { message: "invalid value" } }
+                if result.classes.contains("factor") && kind != result.kind {
+                    fail Error { message: "invalid to change the storage mode of a factor" }
+                }
+                let coerced = coerce_vector(result, kind)
+                result.pairlist = false
+                result.kind = coerced.kind
+                result.nums = coerced.nums
+                result.na = coerced.na
+                result.imag = coerced.imag
+                result.strings = coerced.strings
+                result.items = coerced.items
+            }
+        } else if name=="attr<-" && key=="dim" {
+            set_dim(mut result,args[args.len()-1],false)?
+        } else { set_attribute(mut result,key,args[args.len()-1])? }
+        return result
+    }
+    match name {
+        "attr" => {
+            let key = string_arg(args,names,"which",1,"")
+            let exact = io_flag(args,names,"exact",2,false)
+            let value = attribute(x,key)
+            if value.kind!=.Null || exact || key.is_empty() { return value }
+            let all = attributes(x)
+            let position = name_index(all.names,key,true)
+            all.items.get_cloned(position) ?? Value {}
+        }
+        "attributes" => attributes(x)
+        "class" => optional_strings(class_names(x))
+        "length" => integer(x.len().to_i64())
+        "lengths" => {
+            if x.len() > MAX_LENGTH { fail Error { message: "lengths result too large" } }
+            let out = Value { kind: .Integer, names: x.names.clone() }
+            for i in 0..x.len() {
+                let item = x.at(i)
+                let n = if item.classes.contains("POSIXlt") { cal_lt_length(item) } else { item.len() }
+                out.nums.push(n.to_f64())
+            }
+            out
+        }
+        "nlevels" => integer(x.levels.len().to_i64())
+        "nrow" | "ncol" | "NROW" | "NCOL" => {
+            let d = dimensions(x)
+            let axis: u64 = if name == "nrow" || name == "NROW" { 0 } else { 1 }
+            if axis < d.len() { return d.at(axis) }
+            if name == "NROW" { return integer(x.len().to_i64()) }
+            if name == "NCOL" { return integer(if x.kind == .Null { 0 } else { 1 }) }
+            Value {}
+        }
+        "typeof" | "storage.mode" | "mode" => {
+            if x.kind == .Expression && x.bytecode.is_some() { return string("bytecode") }
+            if x.formal && !x.s4 { return string("object") }
+            if x.formal { return string("S4") }
+            if x.kind == .Builtin && primitive_special(x.strings.get_cloned(0) ?? "") { return string(if name == "typeof" { "special" } else { "function" }) }
+            if x.dots { return string("...") }
+            if x.pairlist { return string("pairlist") }
+            if name == "mode" && x.kind is .Integer | .Double { return string("numeric") }
+            if name != "typeof" && x.kind is .Closure | .Builtin { return string("function") }
+            if name == "mode" && x.kind is .Symbol | .Missing { return string("name") }
+            if name == "mode" && x.kind == .Language { return string("call") }
+            string(storage_name(x.kind))
+        }
+        "structure" => {
+            let object: u64 = 0
+            if argument(names, ".Data", std.u64.MAX) is .Some(di) {
+                object = di
+            } else {
+                for i in 0..args.len() {
+                    if (names.get_cloned(i) ?? "").is_empty() { object = i; break }
+                }
+            }
+            if args[object].kind==.Builtin && args.len()>1 {
+                let kind = if primitive_special(args[object].strings.get_cloned(0) ?? "") { "special" } else { "builtin" }
+                fail Error { message:"cannot set an attribute on a '$kind'" }
+            }
+            let out = args[object].clone()
+            for i in 0..args.len() {
+                if i!=object && (names.get_cloned(i)==.Some("dim") || names.get_cloned(i)==.Some(".Dim")) {
+                    set_attribute(mut out,"dim",args[i])?
+                }
+            }
+            for i in 0..args.len() {
+                if i==object { continue }
+                let key = names.get_cloned(i) ?? ""
+                if key.is_empty() { fail Error { message:"attributes must be named" } }
+                if key=="dim" || key==".Dim" { continue }
+                if key=="class" && !(args[i].kind is .Character | .Null) { fail Error { message:"attempt to set invalid 'class' attribute" } }
+                if key=="class" && args[i].kind==.Character && args[i].strings.contains("factor") && out.kind==.Double {
+                    let coerced = coerce_vector(out, .Integer)
+                    coerced.levels = out.levels.clone()
+                    coerced.names = out.names.clone()
+                    coerced.dim = out.dim.clone()
+                    coerced.attrs = out.attrs.clone()
+                    out = coerced
+                }
+                let translated = match key {
+                    ".Names" => "names"
+                    ".Dim" => "dim"
+                    ".Dimnames" => "dimnames"
+                    ".Tsp" => "tsp"
+                    ".Label" => "levels"
+                    _ => key.clone()
+                }
+                set_attribute(mut out,translated,args[i])?
+            }
+            // A compact row.names field can precede the class field in
+            // structure(). Apply its data-frame interpretation once known.
+            if out.classes.contains("data.frame") && out.attrs.lookup("row.names") is .Some(rn) &&
+               rn.kind==.Integer && rn.len()==2 && rn.is_na(0) && !rn.is_na(1) && rn.numeric_at(1)<0.0 {
+                let count=checked_length(-rn.numeric_at(1))?
+                out.attrs.insert("row.names",row_numbers(count))
+            }
+            out
+        }
+        "unclass" | "unname" => {
+            if name == "unclass" && x.kind == .Environment && !x.classes.is_empty() {
+                fail Error { message: "cannot unclass an environment" }
+            }
+            if name == "unclass" && x.kind == .ExternalPtr && !x.classes.is_empty() {
+                fail Error { message: "cannot unclass an external pointer" }
+            }
+            let out = x.clone()
+            if name == "unclass" { out.classes.clear() }
+            else {
+                reset_vector_names(mut out)
+                let _ = out.attrs.shift_remove("dimnames")
+                refresh_syntax(mut out)
+            }
+            out
+        }
+        _ => {
+            if name == "dimnames" && x.classes.contains("data.frame") {
+                return Value { kind:.List, items:[attribute(x,"rownames"),vector_names(x)] }
+            }
+            if name == "row.names" && x.classes.contains("data.frame") {
+                return coerce_vector(attribute(x, name), .Character)
+            }
+            if (name is "rownames" | "colnames") && !io_flag(args,names,"do.NULL",1,true) {
+                let existing = attribute(x,name)
+                if existing.kind!=.Null { return existing }
+                let axis: u64 = if name=="rownames" { 0 } else { 1 }
+                if axis<x.dim.len() {
+                    let prefix = string_arg(args,names,"prefix",2,if axis==0 { "row" } else { "col" })
+                    return Value { kind:.Character,strings:Vec.from_fn<str>(x.dim[axis]) { i => "${prefix}${i+1}" } }
+                }
+            }
+            attribute(x, name)
+        }
+    }
+}
+
+test "attribute replacement matches value before positional arguments" {
+    let s=Session.new()
+    let _=s.run("x<-list();x<-`attr<-`(x,value=1,'key');stopifnot(identical(attr(x,exact=TRUE,'key'),1),is.null(attr(x,exact=TRUE,'k')))")?
+}

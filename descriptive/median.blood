@@ -1,0 +1,273 @@
+namespace rblood
+
+priv fn center_three(a: f64, b: f64, c: f64) -> f64 {
+    a.min(b).max(a.max(b).min(c))
+}
+
+priv fn tukey_ends(mut x: Vec<f64>) {
+    let n = x.len()
+    if n < 3 { return }
+    x[0] = center_three(x[0],x[1],3.0*x[1]-2.0*x[2])
+    x[n-1] = center_three(x[n-1],x[n-2],3.0*x[n-2]-2.0*x[n-3])
+}
+
+// Coordinates are the stable global ranks. A Fenwick tree keeps the
+// multiplicity of each rank in the current window. Sliding and selecting
+// the median both take logarithmic time, including for tied data.
+priv fn median_update(mut tree: Vec<u64>, rank: u64, insert: bool) {
+    let i = rank+1
+    while i < tree.len() {
+        if insert { tree[i] += 1 } else { tree[i] -= 1 }
+        i += i-(i & (i-1))
+    }
+}
+
+priv fn median_rank(tree: Vec<u64>, order: u64) -> u64 {
+    let bit: u64 = 1
+    while bit*2 < tree.len() { bit *= 2 }
+    let offset: u64 = 0
+    let remaining = order
+    while bit > 0 {
+        let next = offset+bit
+        if next < tree.len() && tree[next] <= remaining {
+            remaining -= tree[next]
+            offset = next
+        }
+        bit /= 2
+    }
+    offset
+}
+
+priv fn rolling_median(x: Vec<f64>, width: u64, rule: str) -> Value fails { Error } {
+    let n = x.len()
+    if width == 0 || width%2 == 0 || width > n { fail Error { message: "'k' must be positive, odd and no larger than n" } }
+    if !(rule is "median" | "keep" | "constant") { fail Error { message: "unknown end rule" } }
+    let order = sample_order(x)
+    let rank = Vec.filled<u64>(n,0)
+    let tree = Vec.filled<u64>(n+1,0)
+    for i in 0..n { rank[order[i]] = i }
+    let half = width/2
+    let data = x.clone()
+    let begin: u64 = 0
+    let end: u64 = 0
+    for i in 0..n {
+        let radius = std.num.min(half,std.num.min(i,n-i-1))
+        if radius < half { continue }
+        while end <= i+radius { median_update(mut tree,rank[end],true); end += 1 }
+        while begin < i-radius { median_update(mut tree,rank[begin],false); begin += 1 }
+        data[i] = x[order[median_rank(tree,radius)]]
+    }
+    if rule == "constant" || rule == "median" {
+        for i in 0..half { data[i] = data[half]; data[n-1-i] = data[n-1-half] }
+    }
+    if rule == "median" && half > 1 {
+        let original = data.clone()
+        for i in 1..std.num.min(half, n / 2) {
+            let a = Vec.from_fn(2 * i + 1) { j => original[j] }
+            let b = Vec.from_fn(2 * i + 1) { j => original[n - 1 - j] }
+            sample_sort(mut a)
+            sample_sort(mut b)
+            data[i] = a[i]
+            data[n - 1 - i] = b[i]
+        }
+    }
+    if rule == "median" && half > 0 { tukey_ends(mut data) }
+    let out = Value { kind: .Double, nums:move data }
+    out.attrs.insert("k",integer(width.to_i64()))
+    out
+}
+
+// Split an isolated flat extremum by extrapolating the two adjacent
+// slopes, bounded by the plateau and the nearest observation.
+priv fn split_flat(mut data: Vec<f64>, ends: bool) -> bool {
+    let n = data.len()
+    if n <= 4 { return false }
+    let old = data.clone()
+    let changed = false
+    for i in 1..(n-2) {
+        if old[i] != old[i+1] { continue }
+        let u = old[i-1]
+        let v = old[i+2]
+        if old[i] >= u.min(v) && old[i] <= u.max(v) { continue }
+        if !ends && (i == 1 || i+3 == n) { continue }
+        data[i] = if i == 1 { u } else { center_three(old[i],u,3.0*u-2.0*old[i-2]) }
+        data[i+1] = if i+3 == n { v } else { center_three(old[i+1],v,3.0*v-2.0*old[i+3]) }
+        if data[i] != old[i] || data[i+1] != old[i+1] { changed = true }
+    }
+    changed
+}
+
+priv fn median_pass(mut data: Vec<f64>, repeat_pass: bool, tukey: bool) -> u64 {
+    let n = data.len()
+    if n < 3 { return 0 }
+    let passes: u64 = 0
+    loop {
+        let changed = false
+        let left = data[0]
+        for i in 1..(n-1) {
+            let current = data[i]
+            data[i] = center_three(left,current,data[i+1])
+            if current != data[i] { changed = true }
+            left = current
+        }
+        if !changed { break }
+        passes += 1
+        if !repeat_pass || passes >= n { break }
+    }
+    if tukey {
+        let first = data[0]
+        let last = data[n-1]
+        tukey_ends(mut data)
+        if passes == 0 && (first != data[0] || last != data[n-1]) { passes += 1 }
+    }
+    passes
+}
+
+priv fn median_sequence(mut data: Vec<f64>, kind: str, tukey: bool, ends: bool) -> u64 {
+    if kind == "S" { return if split_flat(mut data,ends) { 1 } else { 0 } }
+    let iter = median_pass(mut data,kind != "3",tukey)
+    if kind is "3" | "3R" { return iter }
+    let limit = data.len()+1
+    for _ in 0..limit {
+        let changed = split_flat(mut data,!ends)
+        if changed || kind == "3RSR" { iter += 1 }
+        if !changed { break }
+        if kind == "3RSS" {
+            if split_flat(mut data,!ends) { iter += 1 }
+            break
+        }
+        iter += median_pass(mut data,true,tukey)
+        if kind != "3RSR" { break }
+    }
+    iter
+}
+
+// Alternate the sign of replacements so missing runs do not bias a
+// complete window to one side. The order-statistic tree sees no NaNs.
+priv fn median_missing(x: Value, width: u64, rule: str, action: str) -> Value fails { Error } {
+    let n = x.len()
+    let positive = action!="-Big_alternate"
+    if !(action is "+Big_alternate" | "-Big_alternate" | "na.omit" | "fail") {
+        fail Error { message:"runmed(): invalid 'na.action'" }
+    }
+    let compact: Vec<f64> = []
+    let omit = action=="na.omit"
+    for i in 0..n {
+        if x.is_na(i) || x.is_nan(i) {
+            if action=="fail" { fail Error { message:"runmed(x, .., na.action=\"na.fail\"): have NAs starting at x[${i+1}]" } }
+            if !omit {
+                compact.push(if positive { std.f64.MAX } else { -std.f64.MAX })
+                positive = !positive
+            }
+        } else { compact.push(x.numeric_at(i)) }
+    }
+    let mode = if rule=="median" && !omit { "keep" } else { rule.clone() }
+    let smoothed = rolling_median(compact,width,mode)?
+    let out = Value { kind:.Double }
+    let index: u64 = 0
+    for i in 0..n {
+        let missing = x.is_na(i) || x.is_nan(i)
+        if missing && (omit || smoothed.nums[index].abs()==std.f64.MAX) {
+            if x.is_na(i) { append_na(mut out) } else { out.nums.push(std.f64.NAN) }
+        } else { out.nums.push(smoothed.nums[index]) }
+        if !omit || !missing { index+=1 }
+    }
+    if rule=="median" && !omit && width>=3 {
+        let source=out.clone()
+        for side in 0..2 {
+            for i in 1..(width/2) {
+                let values: Vec<f64> = []
+                for j in 0..(2*i+1) {
+                    let p = if side==0 { j } else { n-j-1 }
+                    if !source.is_na(p) && !source.is_nan(p) { values.push(source.nums[p]) }
+                }
+                sample_sort(mut values)
+                let p = if side==0 { i } else { n-i-1 }
+                if values.is_empty() {
+                    if i!=1 { continue }
+                    out.nums[p]=std.f64.NAN
+                } else if i==1 && values.len()==2 { out.nums[p] = (values[0]+values[1])*0.5 }
+                else { out.nums[p]=values[(values.len()-1)/2] }
+                if p<out.na.len() { out.na[p]=false }
+            }
+            let p = if side==0 { 0u64 } else { n-1 }
+            let q = if side==0 { 1u64 } else { n-2 }
+            let r = if side==0 { 2u64 } else { n-3 }
+            let a = if out.is_na(p) { std.f64.NAN } else { out.nums[p] }
+            let b = if out.is_na(q) { std.f64.NAN } else { out.nums[q] }
+            let c = if out.is_na(r) { std.f64.NAN } else { 3.0*b - 2.0*out.nums[r] }
+            if a.is_nan() || b.is_nan() || c.is_nan() {
+                let total: f64 = 0.0
+                let count: f64 = 0.0
+                for v in [a,b,c] { if !v.is_nan() { total+=v; count+=1.0 } }
+                out.nums[p] = total/count
+            } else { out.nums[p]=center_three(a,b,c) }
+            if p<out.na.len() { out.na[p]=false }
+        }
+    }
+    out.attrs.insert("k",integer(width.to_i64()))
+    out
+}
+
+priv fn median_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "runmed" {
+        let width = checked_count(math_arg(args,names,"k",1,-1.0)?)?
+        let rule = string_arg(args,names,"endrule",2,"median")
+        for i in 0..args[0].len() {
+            if args[0].is_na(i) || args[0].is_nan(i) {
+                return median_missing(args[0],width,rule,string_arg(args,names,"na.action",4,"+Big_alternate"))?
+            }
+        }
+        return rolling_median(sample_data(args[0],false)?,width,rule)?
+    }
+    let data = sample_data(args[0],false)?
+    if name == "smoothEnds" {
+        let width = checked_count(math_arg(args,names,"k",1,3.0)?)?
+        if width%2==0 { fail Error { message:"bandwidth 'k' must be >= 1 and odd!" } }
+        let radius = width/2
+        if radius > 1 {
+            let original = data.clone()
+            let n = data.len()
+            for i in 1..std.num.min(radius,n/2) {
+                let a = Vec.from_fn(2*i+1) { j => original[j] }
+                let b = Vec.from_fn(2*i+1) { j => original[n-1-j] }
+                sample_sort(mut a)
+                sample_sort(mut b)
+                data[i] = a[i]
+                data[n-1-i] = b[i]
+            }
+        }
+        if radius > 0 { tukey_ends(mut data) }
+        let out = args[0].clone()
+        out.kind = if args[0].kind==.Integer { .Integer } else { .Double }
+        out.nums = move data
+        return out
+    }
+    let kind = string_arg(args,names,"kind",1,"3RS3R")
+    let twice = io_flag(args,names,"twiceit",2,false)
+    let rule = string_arg(args,names,"endrule",3,"Tukey")
+    let ends = io_flag(args,names,"do.ends",4,false)
+    if !(kind is "3RS3R" | "3RSS" | "3RSR" | "3R" | "3" | "S") || !(rule is "Tukey" | "copy") {
+        fail Error { message: "invalid smoothing method" }
+    }
+    let passes = median_sequence(mut data,kind,rule=="Tukey",ends)
+    if twice {
+        let residuals = Vec.from_fn(data.len()) { i => args[0].nums[i]-data[i] }
+        passes += median_sequence(mut residuals,kind,rule=="Tukey",ends)
+        for i in 0..data.len() { data[i] += residuals[i] }
+    }
+    let out = Value { kind:.Double, nums:move data, classes:["tukeysmooth"] }
+    if kind == "S" { out.attrs.insert("changed",logical(passes>0)) }
+    else {
+        out.attrs.insert("iter",integer(passes.to_i64()))
+        out.attrs.insert("endrule",string(rule))
+    }
+    out.attrs.insert("kind",string(kind))
+    out.attrs.insert("twiced",logical(twice))
+    out
+}
+
+test "running medians alternate missing sentinels and smooth endpoints" {
+    let s=Session.new()
+    let _=s.run("x <- c(NA,NA,1:3/4);stopifnot(identical(c(runmed(x,3)),c(1,1,1:3)/4));tools::assertError(runmed(x,3,na.action='fail'))")?
+}

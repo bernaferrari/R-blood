@@ -1,0 +1,329 @@
+namespace rblood
+
+priv fn stat_pair_moment(name: str, xv: Vec<f64>, yv: Vec<f64>, spearman: bool, kendall: bool) -> f64 {
+    let n = xv.len()
+    if n < 2 { return std.f64.NAN }
+    if kendall && name == "cor" {
+        let conc: f64 = 0.0
+        let tx: f64 = 0.0
+        let ty: f64 = 0.0
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let dx = xv[i] - xv[j]
+                let dy = yv[i] - yv[j]
+                if dx == 0.0 && dy == 0.0 { continue }
+                if dx == 0.0 { tx += 1.0 }
+                else if dy == 0.0 { ty += 1.0 }
+                else if dx * dy > 0.0 { conc += 1.0 }
+                else { conc -= 1.0 }
+            }
+        }
+        let pairs = (n * (n - 1) / 2).to_f64()
+        let denom = ((pairs - tx) * (pairs - ty)).sqrt()
+        if denom == 0.0 { return std.f64.NAN }
+        return (conc / denom).clamp(-1.0, 1.0)
+    }
+    let a = if spearman { midranks(xv).0 } else { xv }
+    let b = if spearman { midranks(yv).0 } else { yv }
+    let nf = n.to_f64()
+    let mx: f64 = 0.0
+    let my: f64 = 0.0
+    for i in 0..n { mx += a[i]; my += b[i] }
+    mx /= nf
+    my /= nf
+    let xx: f64 = 0.0
+    let yy: f64 = 0.0
+    let xy: f64 = 0.0
+    for i in 0..n {
+        let dx = a[i] - mx
+        let dy = b[i] - my
+        xx += dx * dx
+        yy += dy * dy
+        xy += dx * dy
+    }
+    if name == "cor" {
+        if xx == 0.0 || yy == 0.0 { return std.f64.NAN }
+        return (xy / (xx.sqrt() * yy.sqrt())).clamp(-1.0, 1.0)
+    }
+    xy / (nf - 1.0)
+}
+
+priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    if name != "sd" && x.kind == .Null {
+        fail Error { message: "'x' is NULL" }
+    }
+    let other: Option<u64> = if name == "sd" { .None } else { argument(names, "y", 1) }
+    if x.classes.contains("factor") || (other is .Some(k) && args[k].classes.contains("factor")) {
+        fail Error { message: "Calling var(x) on a factor x is defunct." }
+    }
+    let use_arg = io_string(args, names, "use", std.u64.MAX, "everything")
+    let method_arg = io_string(args, names, "method", std.u64.MAX, "pearson")
+    let complete = use_arg.starts_with("c") || use_arg.starts_with("na")
+    let pairwise = use_arg.starts_with("p")
+    let spearman = method_arg.starts_with("s")
+    let kendall = method_arg.starts_with("k")
+    let y_is_mat = other is .Some(k) && args[k].dim.len() == 2
+    if name != "sd" && (x.dim.len() == 2 || y_is_mat) {
+        let yv_obj = if other is .Some(k) { args[k].clone() } else { x.clone() }
+        let nr: u64 = if x.dim.len() == 2 { x.dim[0] } else { x.len() }
+        let nc1: u64 = if x.dim.len() == 2 { x.dim[1] } else { 1 }
+        let nry: u64 = if yv_obj.dim.len() == 2 { yv_obj.dim[0] } else { yv_obj.len() }
+        let nc2: u64 = if yv_obj.dim.len() == 2 { yv_obj.dim[1] } else { 1 }
+        if nr != nry { fail Error { message: "incompatible dimensions" } }
+        if (name == "cor" || name == "cov") && (nc1 == 0 || nc2 == 0 || nr == 0) {
+            fail Error { message: "'x' is empty" }
+        }
+        let out = Value { kind: .Double, dim: [nc1, nc2], nums: Vec.filled(nc1 * nc2, 0.0) }
+        let rlabels = if x.dim.len() == 2 { axis_labels(x, 1) } else { [] }
+        let clabels = if yv_obj.dim.len() == 2 { axis_labels(yv_obj, 1) } else { [] }
+        if !rlabels.is_empty() || !clabels.is_empty() { label_matrix(mut out, rlabels, clabels) }
+        let keep_rows: Vec<u64> = []
+        if complete {
+            for i in 0..nr {
+                let ok = true
+                for j in 0..nc1 {
+                    let idx = i + j * nr
+                    if x.is_na(idx) || x.is_nan(idx) { ok = false; break }
+                }
+                if ok {
+                    for j in 0..nc2 {
+                        let idx = i + j * nr
+                        if yv_obj.is_na(idx) || yv_obj.is_nan(idx) { ok = false; break }
+                    }
+                }
+                if ok { keep_rows.push(i) }
+            }
+        } else {
+            for i in 0..nr { keep_rows.push(i) }
+        }
+        for a in 0..nc1 {
+            for b in 0..nc2 {
+                let xv: Vec<f64> = []
+                let yv: Vec<f64> = []
+                let has_na = false
+                for i in keep_rows {
+                    let ia = i + a * nr
+                    let ib = i + b * nr
+                    let bad = x.is_na(ia) || x.is_nan(ia) || yv_obj.is_na(ib) || yv_obj.is_nan(ib)
+                    if bad {
+                        if pairwise { continue }
+                        has_na = true
+                        break
+                    }
+                    xv.push(x.numeric_at(ia))
+                    yv.push(yv_obj.numeric_at(ib))
+                }
+                let idx_out = a + b * nc1
+                if has_na { out.mark_na(idx_out); continue }
+                let val = if other.is_none() && name == "cor" && a == b && xv.len() >= 2 { 1.0 }
+                    else { stat_pair_moment(name, xv, yv, spearman, kendall) }
+                if val.is_nan() { out.mark_na(idx_out) }
+                else { out.nums[idx_out] = val }
+            }
+        }
+        return out
+    }
+    if other is .Some(k) {
+        if !args[k].is_numeric() || x.len() != args[k].len() { fail Error { message: "incompatible dimensions" } }
+        if (name == "cor" || name == "cov") && x.len() == 0 {
+            fail Error { message: "both 'x' and 'y' must be non-empty" }
+        }
+    } else if name == "cor" || name == "cov" {
+        fail Error { message: "supply both 'x' and 'y' or a matrix-like 'x'" }
+    }
+    if name != "sd" && (spearman || kendall || complete || pairwise) {
+        let xv: Vec<f64> = []
+        let yv: Vec<f64> = []
+        for i in 0..x.len() {
+            let bad = x.is_na(i) || x.is_nan(i)
+            let bval = x.numeric_at(i)
+            if other is .Some(k) {
+                bad = bad || args[k].is_na(i) || args[k].is_nan(i)
+                bval = args[k].numeric_at(i)
+            }
+            if bad {
+                if complete || pairwise || remove { continue }
+                return missing(.Double)
+            }
+            xv.push(x.numeric_at(i))
+            yv.push(bval)
+        }
+        let val = stat_pair_moment(name, xv, yv, spearman, kendall)
+        return if val.is_nan() { missing(.Double) } else { number(val) }
+    }
+    // Online central moments avoid subtracting large, nearly equal sums.
+    let n: f64 = 0.0
+    let mx: f64 = 0.0
+    let my: f64 = 0.0
+    let xx: f64 = 0.0
+    let yy: f64 = 0.0
+    let xy: f64 = 0.0
+    for i in 0..x.len() {
+        let a = x.nums[i]
+        let b = a
+        let na = x.is_na(i) || x.is_nan(i)
+        if other is .Some(k) {
+            b = args[k].nums[i]
+            na = na || args[k].is_na(i) || args[k].is_nan(i)
+        }
+        if na {
+            if remove { continue }
+            return missing(.Double)
+        }
+        n += 1.0
+        let dx = a - mx
+        let dy = b - my
+        mx += dx / n
+        my += dy / n
+        xx += dx * (a - mx)
+        yy += dy * (b - my)
+        xy += dx * (b - my)
+    }
+    if n < 2.0 || (name == "cor" && (xx == 0.0 || yy == 0.0)) { return missing(.Double) }
+    if name == "cor" { return number((xy / (xx.sqrt() * yy.sqrt())).clamp(-1.0, 1.0)) }
+    if name == "sd" { return number((xx / (n - 1.0)).sqrt()) }
+    number(xy / (n - 1.0))
+}
+
+priv fn weighted_mean(x: Value, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    let k = argument(names, "w", 1)
+    if k is .Some(j) && (!args[j].is_numeric() || args[j].len() != x.len()) {
+        fail Error { message: "'x' and 'w' must have the same length" }
+    }
+    let numerator = Accumulator {}
+    let denominator = Accumulator {}
+    for i in 0..x.len() {
+        if remove && (x.is_na(i) || x.is_nan(i)) { continue }
+        let weight: f64 = 1.0
+        if k is .Some(j) {
+            if args[j].is_na(i) { return missing(.Double) }
+            weight = args[j].nums[i]
+        }
+        if weight == 0.0 { continue }
+        if x.is_na(i) { return missing(.Double) }
+        accumulate_number(mut numerator, x.nums[i] * weight)
+        accumulate_number(mut denominator, weight)
+    }
+    number(accumulated_number(numerator) / accumulated_number(denominator))
+}
+
+priv fn ordered_summary(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    let average = name == "mean" || name == "mean.default"
+    let median = name == "median" || name == "median.default"
+    let trim = if average { math_arg(args, names, "trim", 1, 0.0)? } else { 0.0 }
+    let total = Accumulator {}
+    let n: u64 = 0
+    let sorted: Vec<f64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) {
+            if remove { continue }
+            if median { return missing(x.kind) }
+            if !average { fail Error { message: "missing values and NaN's not allowed if 'na.rm' is FALSE" } }
+            if x.is_na(i) { return missing(.Double) }
+        }
+        if average && trim <= 0.0 { accumulate_number(mut total, x.nums[i]) } else { sorted.push(x.nums[i]) }
+        n += 1
+    }
+    if average && trim <= 0.0 {
+        let sum = accumulated_number(total)
+        if n == 0 || sum.is_finite() { return number(sum / n.to_f64()) }
+        // A finite mean can have an overflowing numerator. Dividing each
+        // observation first also retains the correct signs for infinities.
+        let scaled = Accumulator {}
+        for i in 0..x.len() {
+            if remove && (x.is_na(i) || x.is_nan(i)) { continue }
+            accumulate_number(mut scaled,x.nums[i]/n.to_f64())
+        }
+        return number(accumulated_number(scaled))
+    }
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    if median || (average && trim >= 0.5) {
+        if n == 0 { return missing(x.kind) }
+        let result = type_seven(sorted, 0.5)
+        if median && n % 2 == 1 { return Value { kind: x.kind, nums: [result] } }
+        return number(result)
+    }
+    if average {
+        let skip = (n.to_f64() * trim).floor().to_u64()
+        for i in skip..(n - skip) { accumulate_number(mut total, sorted[i]) }
+        return number(accumulated_number(total) / (n - 2 * skip).to_f64())
+    }
+    let qtype = math_arg(args, names, "type", std.u64.MAX, 7.0)?.round_ties_even().to_i64()
+    if qtype < 1 || qtype > 9 { fail Error { message: "quantile type must be between 1 and 9" } }
+    if name == "IQR" {
+        if n == 0 { return missing(.Double) }
+        return number(sample_quantile(sorted, 0.75, qtype) - sample_quantile(sorted, 0.25, qtype))
+    }
+    let is_factor = x.classes.contains("factor")
+    let is_ordered = x.classes.contains("ordered")
+    if is_factor && !is_ordered {
+        fail Error { message: "(unordered) factors are not allowed" }
+    }
+    if is_ordered && qtype != 1 && qtype != 3 {
+        fail Error { message: "'type' must be 1 or 3 for ordered factors" }
+    }
+    let probs = if argument(names, "probs", 1) is .Some(k) { args[k].clone() }
+        else { Value { kind: .Double, nums: [0.0, 0.25, 0.5, 0.75, 1.0] } }
+    if !probs.is_numeric() { fail Error { message: "invalid 'probs' argument" } }
+    let named = math_flag(args, names, "names", true)?
+    let out = if is_ordered {
+        Value { kind: .Integer, classes: ["ordered", "factor"], levels: x.levels.clone() }
+    } else {
+        Value { kind: .Double }
+    }
+    if x.classes.contains("Date") || x.classes.contains("POSIXct") {
+        out.classes = x.classes.clone()
+        if x.attrs.lookup("tzone") is .Some(zone) { out.attrs.insert("tzone",zone.clone()) }
+    }
+    for i in 0..probs.len() {
+        let p = probs.nums[i]
+        let tolerance = 100.0*std.f64.EPSILON
+        if !probs.is_na(i) && !p.is_nan() {
+            if p < -tolerance || p > 1.0+tolerance { fail Error { message: "'probs' outside [0,1]" } }
+            p = p.clamp(0.0,1.0)
+        }
+        if probs.is_na(i) || p.is_nan() || n == 0 { append_na(mut out) }
+        else { out.nums.push(sample_quantile(sorted, p, qtype)) }
+        if named { out.names.push(if probs.is_na(i) || p.is_nan() { "" } else { "${number(p * 100.0).text(0)}%" }) }
+    }
+    out
+}
+
+priv fn sample_quantile(sorted: Vec<f64>, p: f64, qtype: i64) -> f64 {
+    let n = sorted.len()
+    let nf = n.to_f64()
+    let fuzz = 4.0 * std.f64.EPSILON
+    if qtype <= 3 {
+        let nppm = nf * p + (if qtype == 3 { -0.5 } else { 0.0 })
+        let j = (nppm*(1.0+fuzz)).floor()
+        let h: f64 = if qtype == 1 {
+            if nppm > j { 1.0 } else { 0.0 }
+        } else if qtype == 2 {
+            ((if nppm > j { 1.0 } else { 0.0 }) + 1.0) * 0.5
+        } else {
+            let ji = j.to_i64()
+            if nppm != j || (ji % 2 != 0) { 1.0 } else { 0.0 }
+        }
+        let idx = j.to_i64()
+        let lo = if idx <= 0 { sorted[0] } else if idx >= n.to_i64() { sorted[n - 1] } else { sorted[idx.to_u64() - 1] }
+        let hi = if idx + 1 <= 0 { sorted[0] } else if idx + 1 >= n.to_i64() { sorted[n - 1] } else { sorted[idx.to_u64()] }
+        if h == 0.0 { return lo }
+        if h == 1.0 { return hi }
+        return if lo == hi { lo } else { (1.0 - h) * lo + h * hi }
+    }
+    let a: f64 = match qtype { 4 => 0.0, 5 => 0.5, 6 => 0.0, 7 => 1.0, 8 => 1.0 / 3.0, _ => 3.0 / 8.0 }
+    let b: f64 = match qtype { 4 => 1.0, 5 => 0.5, 6 => 0.0, 7 => 1.0, 8 => 1.0 / 3.0, _ => 3.0 / 8.0 }
+    let nppm = a + p * (nf + 1.0 - a - b)
+    let j = if qtype==7 { nppm.floor() } else { (nppm*(1.0+fuzz)).floor() }
+    let h = if qtype!=7 && (nppm-j).abs()<fuzz { 0.0 } else { nppm - j }
+    if h.abs() < fuzz { h = 0.0 }
+    let idx = j.to_i64()
+    let lo = if idx <= 0 { sorted[0] } else if idx >= n.to_i64() { sorted[n - 1] } else { sorted[idx.to_u64() - 1] }
+    let hi = if idx + 1 <= 0 { sorted[0] } else if idx + 1 >= n.to_i64() { sorted[n - 1] } else { sorted[idx.to_u64()] }
+    if h == 0.0 { return lo }
+    if h == 1.0 { return hi }
+    if lo == hi { return lo }
+    (1.0 - h) * lo + h * hi
+}
+
+priv fn type_seven(sorted: Vec<f64>, p: f64) -> f64 { sample_quantile(sorted, p, 7) }

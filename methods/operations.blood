@@ -1,0 +1,363 @@
+namespace rblood
+
+priv fn generic_names(s: Runtime) -> Vec<str> {
+    let keys: Vec<str> = []
+    for key in s.methods.generics.keys_view() { keys.push(key.clone()) }
+    keys.sort()
+    keys
+}
+
+priv fn generic_package_name(s: Runtime, owner: u64) -> str {
+    if owner == 0 { return ".GlobalEnv" }
+    if owner == 2 { return "base" }
+    if owner < s.frames.len() {
+        if package_caller(s, owner) is .Some(pkg) { return pkg }
+        let lbl = s.frames[owner].label.clone()
+        if lbl.starts_with("package:") { return lbl[8..].clone() }
+        if !lbl.is_empty() { return lbl }
+    }
+    ".GlobalEnv"
+}
+
+priv fn enumerate_methods(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let keys = generic_names(s)
+    if name=="getGenerics" {
+        let pkgs: Vec<str> = []
+        if argument(names,"where",0) is .Some(k) && args[k].kind==.Environment {
+            let scope=args[k].id
+            let pkg=generic_package_name(s,scope)
+            let selected:Vec<str> = []
+            for key in keys {
+                let .Some(g)=s.methods.generics.get_view(key) else { continue }
+                let matches=generic_package_name(s,g.owner)==pkg
+                if !matches {
+                    for entry in g.entries {
+                        let method=entry.definition
+                        if method.kind==.Closure && method.id<s.closures.len() && generic_package_name(s,s.closures[method.id].env)==pkg { matches=true; break }
+                    }
+                }
+                if matches { selected.push(key.clone()) }
+            }
+            keys=move selected
+        }
+        for key in keys {
+            if s.methods.generics.lookup(key) is .Some(g) { pkgs.push(generic_package_name(s, g.owner)) }
+            else { pkgs.push(".GlobalEnv") }
+        }
+        // Namespace generics can coexist with a same-named definition in
+        // the global environment. Unloading the namespace removes its entry.
+        for pkg in s.packages.order {
+            let .Some(ns)=s.packages.loaded.get_view(pkg) else { continue }
+            if argument(names,"where",0) is .Some(i) && args[i].kind==.Environment && generic_package_name(s,args[i].id)!=pkg { continue }
+            for key in ns.formal_generics.keys_view() {
+                keys.push(key.clone())
+                pkgs.push(pkg.clone())
+            }
+        }
+        let out = Value { kind:.Character,strings:move keys,classes:["ObjectsWithPackage"],s4:true }
+        out.attrs.insert("package", Value { kind:.Character,strings:move pkgs })
+        return out
+    }
+    let list = Value { kind:.List }
+    let signatures = Value { kind:.List }
+    if argument(names,"f",0) is .Some(k) && args[k].kind!=.Null {
+        if args[k].kind==.Character { keys=args[k].strings.clone() }
+        else { keys=[generic_name(args[k])?] }
+    }
+    let classes = if argument(names,"classes",std.u64.MAX) is .Some(i) { args[i].clone() } else { Value {} }
+    let lines: Vec<str> = []
+    for key in keys {
+        let .Some(g) = s.methods.generics.lookup(key) else { continue }
+        let first = true
+        for entry in g.entries {
+            if classes.kind==.Character {
+                let matches = false
+                for cls in classes.strings { if entry.classes.contains(cls) { matches=true; break } }
+                if !matches { continue }
+            }
+            let parts: Vec<str> = []
+            for i in 0..entry.classes.len() {
+                parts.push("${g.signature[i]}=${quote_string(entry.classes[i])}")
+            }
+            if first {
+                lines.push("Function: $key (package: .GlobalEnv)")
+                first=false
+            }
+            lines.push(std.text.join(parts,", "))
+            list.names.push(std.text.join(entry.classes,"#"))
+            list.items.push(entry.definition.clone())
+            signatures.items.push(Value { kind:.Character,strings:entry.classes.clone(),names:g.signature.clone() })
+        }
+        if !first { lines.push("") }
+    }
+    if name=="getMethodsForDispatch" {
+        return Value { kind:.Environment,id:data_mask(mut s,0,list)? }
+    }
+    if name=="findMethods" {
+        list.classes=["listOfMethods"]
+        list.s4 = true
+        list.formal = true
+        list.attrs.insert("names",Value { kind:.Character,strings:list.names.clone() })
+        list.attrs.insert("signatures",move signatures)
+        if keys.len() == 1 && s.methods.generics.lookup(keys[0]) is .Some(g) {
+            list.attrs.insert("arguments",Value { kind:.Character,strings:g.signature.clone() })
+            list.attrs.insert("generic",g.definition.clone())
+        } else if keys.len()==1 {
+            for pkg in s.packages.order {
+                if s.packages.loaded.get_view(pkg) is .Some(ns) && ns.formal_generics.lookup(keys[0]) is .Some(generic) {
+                    let signature=generic.attrs.lookup("signature") ?? Value { kind:.Character }
+                    list.attrs.insert("arguments",signature)
+                    list.attrs.insert("generic",generic)
+                    break
+                }
+            }
+        }
+        return list
+    }
+    if argument(names,"printTo",std.u64.MAX) is .Some(i) && args[i].kind==.Logical && args[i].nums.get_cloned(0)==.Some(0.0) {
+        return Value { kind:.Character,strings:move lines }
+    }
+    for line in lines { emit_output(mut s,"$line\n")? }
+    s.visible=false
+    Value {}
+}
+
+priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name=="chooseOpsMethod" { return logical(false) }
+    if name is "methods" | ".S3methods" {
+        if argument(names,"class",1) is .Some(k) && args[k].kind==.Character && args[k].len()>1 {
+            signal(mut s,"warning","'class' is of length > 1; only the first element will be used")?
+        }
+        return list_methods(s,env,name,args,names)?
+    }
+    if name=="signature" { return formal_signature(args,names)? }
+    if name is "getGenerics" | "showMethods" | "getMethodsForDispatch" | "findMethods" { return enumerate_methods(mut s,name,args,names)? }
+    if name is "callNextMethod" | "callGeneric" { return next_formal_method(mut s,env,name=="callGeneric",args,names)? }
+    if args.is_empty() { fail Error { message:"missing generic name" } }
+    if name==".cache_class" {
+        internal_arity(name,args.len(),2)?
+        if args[0].kind != .Character || args[0].len()==0 || args[0].is_na(0) {
+            fail Error { message:"invalid class argument to internal .class_cache" }
+        }
+        let key = args[0].text(0)
+        if args[1].kind == .Null { s.methods.extensions.remove(key) }
+        else {
+            if args[1].kind != .Character { fail Error { message:"expected a character class vector" } }
+            s.methods.extensions.insert(key.clone(),args[1].strings.clone())
+        }
+        return args[1].clone()
+    }
+    if name==".class2" { return Value { kind:.Character,strings:s3_classes(s,args[0]) } }
+    if name=="isS3stdGeneric" {
+        let fun = if args[0].kind==.Character { lookup_symbol(mut s,env,args[0].text(0),true)? } else { args[0].clone() }
+        if fun.classes.contains("functionWithTrace") && fun.attrs.lookup("original") is .Some(original) { fun=original.clone() }
+        if fun.kind == .Builtin && !fun.strings.is_empty() {
+            return logical(fun.strings[0] is "print" | "summary" | "plot" | "predict" | "str" | "format" | "mean" | "median" | "quantile" | "as.data.frame" | "as.matrix" | "all.equal")
+        }
+        return logical(fun.kind==.Closure && fun.id<s.closures.len() && has_dispatch_call(s,fun.id,"UseMethod"))
+    }
+    if name=="isS3method" {
+        let slots = match_evaluated(["method","f","class","envir"],args,names)?
+        let target_env = if slots[3] is .Some(ei) && args[ei].kind==.Environment { args[ei].id } else { env }
+        let mname = if slots[0] is .Some(mi) && args[mi].kind==.Character && args[mi].len()>0 {
+            args[mi].text(0)
+        } else if slots[1] is .Some(fi) && slots[2] is .Some(ci) && args[fi].kind==.Character && args[ci].kind==.Character && args[fi].len()>0 && args[ci].len()>0 {
+            "${args[fi].text(0)}.${args[ci].text(0)}"
+        } else {
+            return logical(false)
+        }
+        if s3_lookup(mut s, target_env, mname)?.is_some() || base_s3_methods().contains(mname) || package_method(s, mname).is_some() {
+            return logical(true)
+        }
+        return logical(false)
+    }
+    let key = method_name(s,env,args[0])?
+    if name is "setGroupGeneric" | "getGroup" | "getGroupMembers" | "isGroup" {
+        return group_operation(mut s,env,name,key,args,names)?
+    }
+    if name is "setReplaceMethod" | "getReplaceMethod" | "removeReplaceMethod" { key.push("<-") }
+    if name is "getGeneric" | "isGeneric" {
+        let where=argument(names,"where",std.u64.MAX)
+        if where.is_some() || !s.methods.generics.contains(key) {
+            for pkg in s.packages.order {
+                if where is .Some(i) && args[i].kind==.Environment && generic_package_name(s,args[i].id)!=pkg { continue }
+                if s.packages.loaded.get_view(pkg) is .Some(ns) && ns.formal_generics.lookup(key) is .Some(fun) {
+                    // A cached export is visible to isGeneric only through
+                    // an attachment, an import, or an explicit namespace.
+                    if name=="isGeneric" {
+                        if where.is_none() {
+                            let .Some(scope)=locate_binding(s,env,key) else { continue }
+                            let .Some(binding)=s.frames[scope].locals.get_view(key) else { continue }
+                            if !method_binding(s,binding)?.classes.contains("standardGeneric") { continue }
+                        }
+                        return logical(true)
+                    }
+                    return fun
+                }
+            }
+        }
+    }
+    match name {
+        "standardGeneric" => return standard_dispatch(mut s,env,key)?
+        "setGeneric" => {
+            let replacing_non_generic = false
+            let needs_install = !s.methods.generics.contains(key) || argument(names,"def",1).is_some()
+            if !needs_install && locate_binding(s,env,key).is_some() {
+                let cur = lookup_symbol(mut s,env,key,true)?
+                if cur.kind == .Closure && !cur.classes.contains("standardGeneric") {
+                    needs_install = true
+                    replacing_non_generic = true
+                }
+            }
+            if needs_install {
+                let g = install_generic(mut s,env,key,args,names)?
+                if !replacing_non_generic && s.methods.generics.get_view(key) is .Some(old) && old.signature==g.signature {
+                    g.entries=old.entries.clone()
+                }
+                s.methods.generics.insert(key.clone(),move g)
+            }
+            s.visible=true
+            return string(key)
+        }
+        "isGeneric" => {
+            if argument(names,"fdef",std.u64.MAX) is .Some(i) {
+                let declared = args[i].attrs.lookup("generic") ?? Value {}
+                if declared.kind != .Character || declared.len() != 1 {
+                    if args[i].kind!=.Builtin || (args[i].strings.get_cloned(0) ?? "")!=key || !s.methods.generics.contains(key) { return logical(false) }
+                } else if declared.text(0) != key {
+                    signal(mut s,"warning","generic function has name '${declared.text(0)}' instead of '$key'")?
+                    return logical(false)
+                }
+            } else if !s.methods.generics.contains(key) { return logical(false) }
+            if io_flag(args,names,"getName",std.u64.MAX,false) {
+                let out = string(key)
+                let package = if s.methods.generics.get_view(key) is .Some(g) {
+                    if g.primitive { "base" } else { generic_package_name(s,g.owner) }
+                } else { "methods" }
+                out.attrs.insert("package",string(package))
+                return out
+            }
+            return logical(true)
+        }
+        "setMethod" | "setReplaceMethod" => return register_method(mut s,env,key,args,names)?
+        "removeMethods" => {
+            let .Some(g) = s.methods.generics.remove(key) else { s.visible=false; return logical(false) }
+            if !g.primitive && g.owner<s.frames.len() && !s.frames[g.owner].locked {
+                if g.fallback.kind==.Closure { bind_value(mut s,g.owner,key,g.fallback.clone())? }
+                else { let _=s.frames[g.owner].locals.remove(key) }
+            }
+            s.visible=false
+            return logical(true)
+        }
+        "removeGeneric" => {
+            let .Some(g) = s.methods.generics.remove(key) else { return logical(false) }
+            if !g.primitive && g.owner<s.frames.len() {
+                let _ = s.frames[g.owner].locals.remove(key)
+            }
+            s.visible=false
+            return logical(true)
+        }
+        _ => {}
+    }
+    let optional = io_flag(args,names,"optional",std.u64.MAX,false)
+    let registered = s.methods.generics.lookup(key)
+    if registered.is_none() && key=="Ops" && (name is "selectMethod" | "getMethod" | "hasMethod") {
+        let ops = install_generic(mut s,2,key,[],[])?
+        s.methods.generics.insert(key.clone(),ops.clone())
+        registered=.Some(ops)
+    }
+    if name == "getGeneric" && (registered.is_none() || (registered is .Some(entry) && entry.primitive)) {
+        if basic_generic(mut s,key)? is .Some(fun) { return fun }
+    }
+    if registered.is_none() && (!formal_group(key).is_empty() || key=="show") && name is "selectMethod" | "hasMethod" {
+        registered = .Some(effective_primitive(s,key))
+    }
+    if registered.is_none() && key == "coerce" && name is "selectMethod" | "hasMethod" {
+        let sig = if argument(names, "signature", 1) is .Some(si) { args[si].clone() } else { Value {} }
+        if name == "hasMethod" { return logical(true) }
+        let coerce_def = eval_text(mut s, 2, "function(from, to) as(from, to)")?
+        coerce_def.s4 = true
+        coerce_def.classes = ["MethodDefinition"]
+        coerce_def.attrs.insert("generic", string("coerce"))
+        coerce_def.attrs.insert("defined", sig.clone())
+        coerce_def.attrs.insert("target", sig)
+        return coerce_def
+    }
+    let .Some(g) = registered else {
+        if name is "hasMethod" | "removeMethod" | "removeReplaceMethod" { return logical(false) }
+        if optional || name=="getGeneric" { return Value {} }
+        fail Error { message:"no generic function found for '$key'" }
+    }
+    if name=="getGeneric" { return g.definition.clone() }
+    let spec = if argument(names,"signature",1) is .Some(i) { args[i].clone() } else { Value {} }
+    let (target,_) = normalize_signature(g,spec)?
+    if name is "removeMethod" | "removeReplaceMethod" {
+        for j in 0..g.entries.len() {
+            if g.entries[j].classes!=target { continue }
+            if g.entries[j].sealed { fail Error { message:"cannot remove a sealed method" } }
+            let _ = g.entries.remove(j) ?? FormalMethod { classes:[],definition:Value {} }
+            s.methods.generics.insert(key.clone(),move g)
+            s.visible=false
+            return logical(true)
+        }
+        return logical(false)
+    }
+    let inherited = (name=="selectMethod" || name=="hasMethod") && io_flag(args,names,"useInherited",std.u64.MAX,true)
+    let methods = inherited_methods(s,g,target,inherited)
+    if name=="hasMethod" { return logical(!methods.is_empty()) }
+    if methods.is_empty() {
+        if key == "coerce" && name == "selectMethod" {
+            let coerce_def = eval_text(mut s, 2, "function(from, to) as(from, to)")?
+            coerce_def.s4 = true
+            coerce_def.classes = ["MethodDefinition"]
+            coerce_def.attrs.insert("generic", string("coerce"))
+            coerce_def.attrs.insert("defined", Value { kind:.Character,strings:target.clone(),names:g.signature.clone() })
+            coerce_def.attrs.insert("target", Value { kind:.Character,strings:target,names:g.signature.clone() })
+            return coerce_def
+        }
+        if inherited && g.fallback.kind is .Closure | .Builtin { return g.fallback.clone() }
+        if optional { return Value {} }
+        fail Error { message:"no method found for function '$key' and signature ${std.text.join(target,", ")}" }
+    }
+    let method = methods[0].definition.clone()
+    if method.s4 { method.attrs.insert("target",Value { kind:.Character,strings:target,names:g.signature.clone() }) }
+    method
+}
+
+// Debug a copy of one selected method. The original closure stays untouched
+// for other signatures, and untrace restores it via the ordinary registry.
+priv fn debug_method(mut s: Runtime, env: u64, mode: str, fun: Value, signature: Value) -> Value fails { Error, Jump } {
+    let key = method_name(s,env,fun)?
+    let method = formal_operation(mut s,env,"selectMethod",[string(key),signature.clone()],["f","signature"])?
+    if method.kind!=.Closure || method.id>=s.closures.len() { fail Error { message:"cannot debug a non-closure method" } }
+    let traced = method.classes.contains("MethodDefinitionWithTrace")
+    if mode=="isdebugged" { return debugger_flag(mut s,mode,method)? }
+    if mode=="undebug" && !traced { return debugger_flag(mut s,mode,method)? }
+    let original = if traced { method.attrs.lookup("original") ?? method.clone() } else { method.clone() }
+    if original.kind!=.Closure || original.id>=s.closures.len() {
+        fail Error { message:"invalid original method in trace" }
+    }
+    let wrapped = original.clone()
+    if mode!="undebug" {
+        if traced && mode=="debugonce" && s.closures[method.id].once { s.visible=false; return Value {} }
+        let copy = s.closures[original.id]
+        copy.once = mode=="debugonce"
+        copy.debug = mode=="debug"
+        wrapped.id=s.closures.len()
+        s.closures.push(move copy)
+        s.captures+=1
+        wrapped.s4=true
+        wrapped.classes=["MethodDefinitionWithTrace"]
+        wrapped.attrs.insert("original",original.clone())
+    }
+    let _ = register_method(mut s,env,key,[string(key),signature.clone(),wrapped],["f","signature","definition"])?
+    s.visible=false
+    Value {}
+}
+
+priv fn method_list_invalid(x: Value) -> Option<str> {
+    if !x.attrs.contains("arguments") { return .Some("invalid class 'listOfMethods' object: missing 'arguments' slot") }
+    if !x.attrs.contains("generic") { return .Some("invalid class 'listOfMethods' object: missing 'generic' slot") }
+    if x.attrs.get_view("signatures") is .Some(sig) && sig.kind==.List && sig.len()==x.items.len() { return .None }
+    .Some("invalid class 'listOfMethods' object: signatures do not match methods")
+}

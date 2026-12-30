@@ -1,0 +1,516 @@
+namespace rblood
+
+// Pure Blood implementations of the 32 stats smoothing, spline, loess,
+// density, bandwidth, PPR, and STL native routines.
+priv fn stats_smooth_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let key = spec.symbol
+    let a = dense_arguments(args)?
+    match key {
+        "SplineCoef" => {
+            let method = internal_natural(a[0])?
+            let x = numeric_slice(a[1])
+            let y = numeric_slice(a[2])
+            let n = x.len()
+            if n == 0 || y.len() != n { fail Error { message: "invalid spline arguments" } }
+            let natural = method == 2
+            let slopes = opt_slopes(x, y, natural)
+            let b: Vec<f64> = Vec.filled(n, 0.0)
+            let c: Vec<f64> = Vec.filled(n, 0.0)
+            let d: Vec<f64> = Vec.filled(n, 0.0)
+            if method == 3 && n >= 2 {
+                // Periodic / mono fallback using natural spline coefficients
+                slopes = opt_slopes(x, y, true)
+            }
+            for i in 0..n { b[i] = slopes[i] }
+            if n >= 2 {
+                for i in 0..(n - 1) {
+                    let h = x[i + 1] - x[i]
+                    if h > 0.0 {
+                        let dy = (y[i + 1] - y[i]) / h
+                        c[i] = (3.0 * dy - 2.0 * b[i] - b[i + 1]) / h
+                        d[i] = (b[i] + b[i + 1] - 2.0 * dy) / (h * h)
+                    }
+                }
+            }
+            return Value {
+                kind: .List,
+                names: ["method", "n", "x", "y", "b", "c", "d"],
+                items: [
+                    integer(method.to_i64()),
+                    integer(n.to_i64()),
+                    Value { kind: .Double, nums: x },
+                    Value { kind: .Double, nums: y },
+                    Value { kind: .Double, nums: b },
+                    Value { kind: .Double, nums: c },
+                    Value { kind: .Double, nums: d },
+                ],
+            }
+        }
+        "SplineEval" => {
+            return opt_interp_values(a[1], a[0], 0)?
+        }
+        "Approx" => {
+            let x = numeric_slice(a[0])
+            let y = numeric_slice(a[1])
+            let v = numeric_slice(a[2])
+            let method = internal_natural(a[3])?
+            let yleft = a[4].numeric_at(0)
+            let yright = a[5].numeric_at(0)
+            let f = a[6].numeric_at(0)
+            let _ = a[7]
+            let n = x.len()
+            let out = Value { kind: .Double, nums: Vec.with_capacity(v.len()) }
+            for i in 0..v.len() {
+                if v[i].is_nan() || a[2].is_na(i) || n == 0 { append_na(mut out); continue }
+                let xi = v[i]
+                if xi < x[0] { out.nums.push(yleft); continue }
+                if xi > x[n - 1] { out.nums.push(yright); continue }
+                let lo: u64 = 0
+                let hi: u64 = n - 1
+                while hi > lo + 1 {
+                    let mid = (lo + hi) / 2
+                    if xi < x[mid] { hi = mid } else { lo = mid }
+                }
+                if method == 2 {
+                    if xi == x[lo] { out.nums.push(y[lo]) }
+                    else if xi == x[hi] { out.nums.push(y[hi]) }
+                    else { out.nums.push((1.0 - f) * y[lo] + f * y[hi]) }
+                } else {
+                    let dx = x[hi] - x[lo]
+                    let t = if dx == 0.0 { 0.0 } else { (xi - x[lo]) / dx }
+                    out.nums.push(y[lo] + t * (y[hi] - y[lo]))
+                }
+            }
+            return out
+        }
+        "ApproxTest" => {
+            let x = numeric_slice(a[0])
+            let y = numeric_slice(a[1])
+            let method = internal_natural(a[2])?
+            let f = a[3].numeric_at(0)
+            let _ = a[4]
+            if x.len() != y.len() || !(method is 1 | 2) || f < 0.0 || f > 1.0 {
+                fail Error { message: "invalid approx arguments" }
+            }
+            return Value {}
+        }
+        "monoFC_m" => {
+            let m = numeric_slice(a[0])
+            let s_val = numeric_slice(a[1])
+            let out = m.clone()
+            for k in 0..s_val.len() {
+                if s_val[k] == 0.0 {
+                    out[k] = 0.0
+                    if k + 1 < out.len() { out[k + 1] = 0.0 }
+                } else {
+                    let a_k = out[k] / s_val[k]
+                    let b_k = if k + 1 < out.len() { out[k + 1] / s_val[k] } else { 0.0 }
+                    let r2 = a_k * a_k + b_k * b_k
+                    if r2 > 9.0 {
+                        let tau = 3.0 / r2.sqrt()
+                        out[k] = tau * a_k * s_val[k]
+                        if k + 1 < out.len() { out[k + 1] = tau * b_k * s_val[k] }
+                    }
+                }
+            }
+            return Value { kind: .Double, nums: out }
+        }
+        "BinDist" => {
+            let x = numeric_slice(a[0])
+            let w = numeric_slice(a[1])
+            let lo = a[2].numeric_at(0)
+            let hi = a[3].numeric_at(0)
+            let n = internal_natural(a[4])?
+            let y: Vec<f64> = Vec.filled(n, 0.0)
+            if n >= 2 && hi > lo {
+                let delta = (hi - lo) / (n - 1).to_f64()
+                for i in 0..x.len() {
+                    let wi = if i < w.len() { w[i] } else { 1.0 }
+                    let ix = (x[i] - lo) / delta
+                    if ix >= 0.0 && ix < (n - 1).to_f64() {
+                        let k = ix.floor().to_u64()
+                        let frac = ix - k.to_f64()
+                        y[k] += (1.0 - frac) * wi
+                        y[k + 1] += frac * wi
+                    }
+                }
+            }
+            return Value { kind: .Double, nums: y }
+        }
+        "bw_den" => {
+            let nb = internal_natural(a[0])?
+            let x = numeric_slice(a[1])
+            let pairs = lag_counts(x, nb)?
+            return Value { kind: .List, items: [number(pairs.step), Value { kind: .Double, nums: pairs.distances }] }
+        }
+        "bw_den_binned" => {
+            let bins = numeric_slice(a[0])
+            return Value { kind: .List, items: [number(1.0), Value { kind: .Double, nums: bins }] }
+        }
+        "bw_ucv" | "bw_bcv" | "bw_phi4" | "bw_phi6" => {
+            let n = internal_natural(a[0])?
+            let d = a[2].numeric_at(0)
+            let h = a[3].numeric_at(0)
+            let counts = numeric_slice(a[1])
+            let pairs = PairCounts { step: d, n: n.to_f64(), distances: counts }
+            let kind = if key == "bw_ucv" { "ucv" } else if key == "bw_bcv" { "bcv" } else if key == "bw_phi4" { "phi4" } else { "phi6" }
+            return number(bandwidth_score(pairs, h, kind))
+        }
+        "ksmooth" => {
+            return smooth_kernel(numeric_slice(a[0]), numeric_slice(a[1]), a, ["x", "y", "kernel", "bandwidth", "x.points"])?
+        }
+        "lowess" => {
+            let x = numeric_slice(a[0])
+            let y = numeric_slice(a[1])
+            let f = a[2].numeric_at(0)
+            let nsteps = internal_natural(a[3])?
+            let delta = a[4].numeric_at(0)
+            return Value { kind: .Double, nums: lowess_curve(x, y, f, nsteps, delta) }
+        }
+        "runmed" => {
+            let x = numeric_slice(a[0])
+            let k = internal_natural(a[1])?
+            let endrule = internal_natural(a[2])?
+            let rule = if endrule == 0 { "keep" } else if endrule == 1 { "constant" } else { "median" }
+            let _ = a[3]; let _ = a[4]; let _ = a[5]
+            return rolling_median(x, k, rule)?
+        }
+        "isoreg" => {
+            let y = numeric_slice(a[0])
+            let x: Vec<f64> = Vec.from_fn(y.len()) { i => (i + 1).to_f64() }
+            return isotonic_fit(x, y)?
+        }
+        "Rsm" => {
+            let data = numeric_slice(a[0])
+            let kind_code = internal_natural(a[1])?
+            let ends = condition_true(a[2])?
+            let kind = match kind_code {
+                1 => "3RS3R"
+                2 => "3RSS"
+                3 => "3RSR"
+                4 => "3R"
+                _ => "3"
+            }
+            let iters = median_sequence(mut data, kind, true, ends)
+            return Value { kind: .List, names: ["y", "iter"], items: [Value { kind: .Double, nums: data }, integer(iters.to_i64())] }
+        }
+        "loess_raw" | "loess_dfit" | "loess_dfitse" | "loess_ifit" | "loess_ise" => {
+            return loess_native(key,a,names)?
+        }
+        "lowesw" => {
+            let out = a.clone()
+            if a.len() < 4 || a[1].len() == 0 || !a[1].is_numeric() || a[1].is_na(0) || a[1].numeric_at(0) < 0.0 {
+                fail Error { message: "invalid integer argument" }
+            }
+            let n = a[1].numeric_at(0).to_u64()
+            let res = numeric_slice(a[0])
+            if n > res.len() || n > out[2].nums.len() || n > out[3].nums.len() {
+                fail Error { message: "invalid workspace length in 'lowesw'" }
+            }
+            let (rw, pi) = loess_lowesw_work(res, n)
+            for i in 0..n {
+                out[2].nums[i] = rw[i]
+                out[3].nums[i] = pi[i].to_f64()
+            }
+            let out_names: Vec<str> = []
+            for nm in names { if !nm.is_empty() { out_names = names.clone(); break } }
+            return Value { kind: .List, items: out, names: out_names }
+        }
+        "lowesp" => {
+            let out = a.clone()
+            if a.len() < 7 || a[0].len() == 0 || !a[0].is_numeric() || a[0].is_na(0) || a[0].numeric_at(0) < 0.0 {
+                fail Error { message: "invalid integer argument" }
+            }
+            let n = a[0].numeric_at(0).to_u64()
+            let y = numeric_slice(a[1])
+            let yhat = numeric_slice(a[2])
+            let pwgts = numeric_slice(a[3])
+            let rwgts = numeric_slice(a[4])
+            if n > y.len() || n > yhat.len() || n > pwgts.len() || n > rwgts.len() || n > out[5].nums.len() || n > out[6].nums.len() {
+                fail Error { message: "invalid workspace length in 'lowesp'" }
+            }
+            let (pi, ytilde) = loess_lowesp_work(n, y, yhat, pwgts, rwgts)
+            for i in 0..n {
+                out[5].nums[i] = pi[i].to_f64()
+                out[6].nums[i] = ytilde[i]
+            }
+            let out_names: Vec<str> = []
+            for nm in names { if !nm.is_empty() { out_names = names.clone(); break } }
+            return Value { kind: .List, items: out, names: out_names }
+        }
+        "bvalus" => {
+            // Fortran bvalus(n, knot, coef, nk, x, s, order)
+            let out = a.clone()
+            let n = internal_natural(a[0])?
+            let knot = numeric_slice(a[1])
+            let coef = numeric_slice(a[2])
+            let x = numeric_slice(a[4])
+            let order = internal_natural(a[6])?
+            let nk = internal_natural(a[3])?
+            if n > x.len() || nk < 4 || nk > coef.len() || nk+4 > knot.len() {
+                fail Error { message: "invalid spline buffers" }
+            }
+            let knots = knot.slice(0,nk+4)
+            let res: Vec<f64> = Vec.from_fn(n) { i => sms_evaluate(knots,coef,x[i],order) }
+            routine_write(mut out[5],res)?
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "rbart" => return spline_buffers(a,names)?
+        "setsmu" => return projection_routine(mut s,key,a,names)?
+        "supsmu" => {
+            // Fortran supsmu(n, x, y, w, iper, span, alpha, smo, sc, edf)
+            let out = a.clone()
+            let n = internal_natural(a[0])?
+            let x = numeric_slice(a[1])
+            let y = numeric_slice(a[2])
+            let w = numeric_slice(a[3])
+            if n == 0 || x.len() < n || y.len() < n || w.len() < n || a[7].nums.len() < n ||
+                a[4].len() == 0 || a[5].len() == 0 || a[6].len() == 0 {
+                fail Error { message: "invalid supsmu buffers" }
+            }
+            let iper: i64 = if a[4].numeric_at(0) == 2.0 { 2 } else { 1 }
+            let span = a[5].numeric_at(0)
+            if !(span >= 0.0 && span <= 1.0) { fail Error { message: "invalid supsmu span" } }
+            let trace = SmootherTrace { enabled: s.projection.trace }
+            if s.projection.method == 0 {
+                let smo = supsmu_core(mut trace,n,x,y,w,iper,span,a[6].numeric_at(0))?
+                routine_write(mut out[7],smo)?
+            } else {
+                if n < 6 { fail Error { message: "too few observations for spline" } }
+                let (smo,edf) = projection_smooth(mut trace,s.projection,x.slice(0,n),y.slice(0,n),w.slice(0,n))?
+                routine_write(mut out[7],smo)?
+                routine_write(mut out[9],[edf])?
+            }
+            smoother_output(mut s,trace)?
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "stl" => {
+            let n = internal_natural(a[1])?
+            if n != a[0].nums.len() { fail Error { message: "invalid STL series" } }
+            let settings: Vec<u64> = []
+            for i in 2..14 {
+                let v = internal_natural(a[i])?
+                if v > 2147483647 { fail Error { message: "invalid STL parameter" } }
+                settings.push(v)
+            }
+            let (rw,season,trend) = stl_components(a[0].nums,settings[0],
+                stl_win_check(settings[1].to_f64()),stl_win_check(settings[2].to_f64()),stl_win_check(settings[3].to_f64()),
+                settings[4].to_i64(),settings[5].to_i64(),settings[6].to_i64(),settings[7],settings[8],settings[9],settings[10],settings[11])?
+            let out = a.clone()
+            routine_write(mut out[14],rw)?
+            routine_write(mut out[15],season)?
+            routine_write(mut out[16],trend)?
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "pppred" => return projection_predict(a,names)?
+        "setppr" | "smart" => return projection_routine(mut s,key,a,names)?
+        _ => fail Error { message: "unknown stats smoothing routine '$key'" }
+    }
+}
+
+priv fn supsmu_smooth(mut trace: SmootherTrace, n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, span: f64, iper: i64, vsmlsq: f64) -> (Vec<f64>, Vec<f64>) fails { Error } {
+    let smo: Vec<f64> = Vec.filled(n, 0.0)
+    let acvr: Vec<f64> = Vec.filled(n, 0.0)
+    if n == 0 { return (smo, acvr) }
+    let ni = n.to_i64()
+    let xm: f64 = 0.0
+    let ym: f64 = 0.0
+    let var: f64 = 0.0
+    let cvar: f64 = 0.0
+    let fbw: f64 = 0.0
+    let jper: i64 = if iper < 0 { -iper } else { iper }
+    let ibw: i64 = (0.5 * span * n.to_f64() + 0.5).to_i64()
+    if ibw < 2 { ibw = 2 }
+    let it: i64 = 2 * ibw + 1
+    if it > ni { it = ni }
+    let i: i64 = 1
+    while i <= it {
+        let j: i64 = if jper == 2 { i - ibw - 1 } else { i }
+        let xti: f64 = 0.0
+        if j >= 1 {
+            xti = x[(j - 1).to_u64()]
+        } else {
+            j = ni + j
+            while j < 1 { j += ni }
+            xti = x[(j - 1).to_u64()] - 1.0
+        }
+        if j > ni {
+            while j > ni { j -= ni }
+        }
+        let ju = (j - 1).to_u64()
+        let wt = w[ju]
+        let fbo = fbw
+        fbw = fbw + wt
+        if fbw > 0.0 {
+            xm = (fbo * xm + wt * xti) / fbw
+            ym = (fbo * ym + wt * y[ju]) / fbw
+        }
+        let tmp: f64 = 0.0
+        if fbo > 0.0 { tmp = fbw * wt * (xti - xm) / fbo }
+        var = var + tmp * (xti - xm)
+        cvar = cvar + tmp * (y[ju] - ym)
+        i += 1
+    }
+    let j: i64 = 1
+    while j <= ni {
+        let out_i: i64 = j - ibw - 1
+        let in_i: i64 = j + ibw
+        if jper == 2 || (out_i >= 1 && in_i <= ni) {
+            let xto: f64 = 0.0
+            let xti: f64 = 0.0
+            if out_i < 1 {
+                out_i = ni + out_i
+                while out_i < 1 { out_i += ni }
+                xto = x[(out_i - 1).to_u64()] - 1.0
+                let in_clamped = in_i
+                while in_clamped > ni { in_clamped -= ni }
+                xti = x[(in_clamped - 1).to_u64()]
+                in_i = in_clamped
+            } else if in_i > ni {
+                in_i = in_i - ni
+                while in_i > ni { in_i -= ni }
+                xti = x[(in_i - 1).to_u64()] + 1.0
+                xto = x[(out_i - 1).to_u64()]
+            } else {
+                xto = x[(out_i - 1).to_u64()]
+                xti = x[(in_i - 1).to_u64()]
+            }
+            let out_u = (out_i - 1).to_u64()
+            let in_u = (in_i - 1).to_u64()
+            let wt_out = w[out_u]
+            let fbo = fbw
+            fbw = fbw - wt_out
+            let tmp: f64 = 0.0
+            if fbw > 0.0 { tmp = fbo * wt_out * (xto - xm) / fbw }
+            var = var - tmp * (xto - xm)
+            cvar = cvar - tmp * (y[out_u] - ym)
+            if fbw > 0.0 {
+                xm = (fbo * xm - wt_out * xto) / fbw
+                ym = (fbo * ym - wt_out * y[out_u]) / fbw
+            }
+            let wt_in = w[in_u]
+            fbo = fbw
+            fbw = fbw + wt_in
+            if fbw > 0.0 {
+                xm = (fbo * xm + wt_in * xti) / fbw
+                ym = (fbo * ym + wt_in * y[in_u]) / fbw
+            }
+            tmp = 0.0
+            if fbo > 0.0 { tmp = fbw * wt_in * (xti - xm) / fbo }
+            var = var + tmp * (xti - xm)
+            cvar = cvar + tmp * (y[in_u] - ym)
+        }
+        let ju = (j - 1).to_u64()
+        let a: f64 = if var > vsmlsq { cvar / var } else { 0.0 }
+        smo[ju] = a * (x[ju] - xm) + ym
+        if iper > 0 {
+            let h: f64 = if fbw > 0.0 { 1.0 / fbw } else { 0.0 }
+            if var > vsmlsq { h = h + (x[ju] - xm) * (x[ju] - xm) / var }
+            let denom = 1.0 - w[ju] * h
+            if denom > 0.0 {
+                acvr[ju] = (y[ju] - smo[ju]).abs() / denom
+            } else if j > 1 {
+                acvr[ju] = acvr[ju - 1]
+            } else {
+                acvr[ju] = 0.0
+            }
+        }
+        j += 1
+    }
+    if trace.enabled {
+        let line = sprintf([string("smooth(span=%4g, iper=%+2d) -> (var, cvar) = (%g, %g)\n"),number(span),integer(iper),number(var),number(cvar)])?
+        trace.lines.push(line.text(0))
+    }
+    // Recompute fitted values smo(j) as weighted mean for non-unique x(.) values.
+    let k: u64 = 0
+    while k < n {
+        let k0 = k
+        let sy = smo[k] * w[k]
+        let sw = w[k]
+        while k + 1 < n && x[k + 1] <= x[k] {
+            k += 1
+            sy += w[k] * smo[k]
+            sw += w[k]
+        }
+        if k > k0 {
+            let avg: f64 = if sw > 0.0 { sy / sw } else { 0.0 }
+            for m in k0..=k { smo[m] = avg }
+        }
+        k += 1
+    }
+    (smo, acvr)
+}
+
+priv fn supsmu_core(mut trace: SmootherTrace, n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, iper: i64, span: f64, alpha: f64) -> Vec<f64> fails { Error } {
+    if n == 0 { return [] }
+    if x[n - 1] <= x[0] {
+        let sy: f64 = 0.0
+        let sw: f64 = 0.0
+        for j in 0..n {
+            sy += w[j] * y[j]
+            sw += w[j]
+        }
+        let avg: f64 = if sw > 0.0 { sy / sw } else { 0.0 }
+        return Vec.filled(n, avg)
+    }
+    let spans: Vec<f64> = [0.05, 0.2, 0.5]
+    let big: f64 = 1.0e20
+    let sml: f64 = 1.0e-7
+    let eps: f64 = 1.0e-3
+    let i: u64 = n / 4
+    let j: u64 = 3 * i
+    if i < 1 { i = 1 }
+    if j < 1 { j = n }
+    if j > n { j = n }
+    let scale = x[j - 1] - x[i - 1]
+    while scale <= 0.0 && (i > 1 || j < n) {
+        if j < n { j += 1 }
+        if i > 1 { i -= 1 }
+        scale = x[j - 1] - x[i - 1]
+    }
+    let vsmlsq = (eps * scale) * (eps * scale)
+    let jper: i64 = iper
+    if iper == 2 && (x[0] < 0.0 || x[n - 1] > 1.0) { jper = 1 }
+    if jper < 1 || jper > 2 { jper = 1 }
+    if span > 0.0 {
+        let (smo, _) = supsmu_smooth(mut trace,n, x, y, w, span, jper, vsmlsq)?
+        return smo
+    }
+    let (s1, ac1) = supsmu_smooth(mut trace,n, x, y, w, spans[0], jper, vsmlsq)?
+    let (c1, _) = supsmu_smooth(mut trace,n, x, ac1, w, spans[1], -jper, vsmlsq)?
+    let (s2, ac2) = supsmu_smooth(mut trace,n, x, y, w, spans[1], jper, vsmlsq)?
+    let (c2, _) = supsmu_smooth(mut trace,n, x, ac2, w, spans[1], -jper, vsmlsq)?
+    let (s3, ac3) = supsmu_smooth(mut trace,n, x, y, w, spans[2], jper, vsmlsq)?
+    let (c3, _) = supsmu_smooth(mut trace,n, x, ac3, w, spans[1], -jper, vsmlsq)?
+    let best: Vec<f64> = Vec.filled(n, spans[0])
+    for idx in 0..n {
+        let resmin = big
+        let chosen = spans[0]
+        if c1[idx] < resmin { resmin = c1[idx]; chosen = spans[0] }
+        if c2[idx] < resmin { resmin = c2[idx]; chosen = spans[1] }
+        if c3[idx] < resmin { resmin = c3[idx]; chosen = spans[2] }
+        if alpha > 0.0 && alpha <= 10.0 && resmin < c3[idx] && resmin > 0.0 {
+            let ratio = resmin / c3[idx]
+            if ratio < sml { ratio = sml }
+            chosen = chosen + (spans[2] - chosen) * ratio.pow(10.0 - alpha)
+        }
+        best[idx] = chosen
+    }
+    let (sm_best, _) = supsmu_smooth(mut trace,n, x, best, w, spans[1], -jper, vsmlsq)?
+    let interp: Vec<f64> = Vec.filled(n, 0.0)
+    for idx in 0..n {
+        let sp = sm_best[idx]
+        if sp <= spans[0] { sp = spans[0] }
+        if sp >= spans[2] { sp = spans[2] }
+        let f = sp - spans[1]
+        if f < 0.0 {
+            let frac = -f / (spans[1] - spans[0])
+            interp[idx] = (1.0 - frac) * s2[idx] + frac * s1[idx]
+        } else {
+            let frac = f / (spans[2] - spans[1])
+            interp[idx] = (1.0 - frac) * s2[idx] + frac * s3[idx]
+        }
+    }
+    let (out, _) = supsmu_smooth(mut trace,n, x, interp, w, spans[0], -jper, vsmlsq)?
+    out
+}

@@ -1,0 +1,146 @@
+namespace rblood
+
+// Lookup and invocation share the same registry so first-class references
+// to builtins (e.g. lapply(x, length)) cannot drift from direct calls.
+@derive(Copy)
+priv enum VectorOp {
+    Construct
+    Transcode
+    Margins
+    FormatC
+    Radix
+    Reshape
+    GroupSummary
+    Approximate
+    Bits
+    Strings
+    Sequence
+    Subset
+    Replace
+    Metadata
+    Predicate
+    Missing
+    Convert
+    Choose
+    Sets
+    Order
+    Repeat
+    Factor
+    Cut
+    Split
+    Proportions
+    Frame
+    Table
+    Complete
+    Ends
+    Paste
+    Text
+}
+
+priv fn vector_op(name: str) -> Option<VectorOp> {
+    match name {
+        "rle" | "inverse.rle" | "findInterval" | "tabulate" => .Some(.Sequence)
+        "casefold" | "make.names" | "make.unique" | "glob2rx" | "encodeString" |
+        "file_ext" | "file_path_sans_ext" => .Some(.Strings)
+        "bitwNot" | "bitwAnd" | "bitwOr" | "bitwXor" | "bitwShiftL" | "bitwShiftR" | "rawToBits" | "intToBits" | "numToInts" | "numToBits" | "rawShift" | "packBits" => .Some(.Bits)
+        "agrep" | "agrepl" | "aregexec" | "adist" => .Some(.Approximate)
+        "ave" | "rowsum" | "reorder" => .Some(.GroupSummary)
+        "expand.grid" | "stack" | "unstack" => .Some(.Reshape)
+        "as.roman" | "format.roman" | "as.character.roman" | "as.hexmode" | "as.octmode" | "format.hexmode" | "format.octmode" | "as.character.hexmode" | "as.character.octmode" => .Some(.Radix)
+        "formatC" | "prettyNum" => .Some(.FormatC)
+        "addmargins" | "margin.table" | "marginSums" => .Some(.Margins)
+        "iconv" | "iconvlist" => .Some(.Transcode)
+        "single" | "c" | "pairlist" | "list" | "vector" | "numeric" | "double" | "integer" | "logical" | "character" | "raw" | "complex" => .Some(.Construct)
+        "[" | "[[" | "$" | ".subset" | ".subset2" => .Some(.Subset)
+        "[<-" | "[[<-" | "$<-" => .Some(.Replace)
+        "names" | "names<-" | "dim" | "dim<-" | "dimnames" | "dimnames<-" | "class" | "class<-" |
+        "is.na<-" | "levels" | "levels<-" | "nlevels" | "length" | "length<-" | "lengths" | "setNames" | "unname" |
+        "nrow" | "ncol" | "NROW" | "NCOL" | "rownames" | "rownames<-" | "colnames" | "colnames<-" |
+        "row.names" | "row.names<-" | "typeof" | "mode" | "mode<-" | "storage.mode" | "storage.mode<-" |
+        "oldClass" | "oldClass<-" | "unclass" | "structure" | "attr" | "attr<-" | "attributes" | "attributes<-" | "mostattributes<-" |
+        "comment" | "comment<-" => .Some(.Metadata)
+        "is.logical" | "is.numeric" | "is.integer" | "is.double" | "is.real" | "is.complex" | "is.character" |
+        "is.raw" | "is.pairlist" | "is.list" | "is.null" | "is.vector" | "is.atomic" | "is.function" | "is.environment" |
+        "is.primitive" | "is.factor" | "is.ordered" | "is.matrix" | "is.array" | "is.data.frame" | "is.object" |
+        "isTRUE" | "isFALSE" | "identical" | "inherits" => .Some(.Predicate)
+        "is.na" | "is.nan" | "is.finite" | "is.infinite" | "anyNA" => .Some(.Missing)
+        "as.numeric" | "as.double" | "as.single" | "as.single.default" | "as.integer" | "as.logical" | "as.character" | "as.raw" | "as.complex" |
+        "as.vector" | "as.expression" | "as.pairlist" | "as.list" | "as.null" | "as.null.default" | "unlist" => .Some(.Convert)
+        "ifelse" => .Some(.Choose)
+        "match" | "pmatch" | "charmatch" | "%in%" | "%notin%" | "union" | "intersect" | "setdiff" | "setequal" | "unique" | "duplicated" |
+        "anyDuplicated" | "duplicated.array" | "duplicated.matrix" | "rev" => .Some(.Sets)
+        "sort" | "sort.list" | "order" | "rank" | "is.unsorted" => .Some(.Order)
+        "rep" | "rep.int" | "rep_len" => .Some(.Repeat)
+        ".valid.factor" | "addNA" | "factor" | "ordered" | "as.factor" | "as.ordered" | "relevel" | "droplevels" | "gl" | "interaction" => .Some(.Factor)
+        ".bincode" | "cut" | "cut.default" => .Some(.Cut)
+        "split" | "unsplit" => .Some(.Split)
+        "prop.table" | "proportions" => .Some(.Proportions)
+        "data.frame" => .Some(.Frame)
+        "complete.cases" | "na.omit" | "na.exclude" => .Some(.Complete)
+        "head" | "tail" => .Some(.Ends)
+        "table" => .Some(.Table)
+        "paste" | "paste0" | "file.path" => .Some(.Paste)
+        "format" | "format.default" | "format.info" | "format.data.frame" |
+        "sprintf" |
+        "regexpr" | "gregexpr" | "gregexec" | "regexec" | "regmatches" | "regmatches<-" | "strwrap" |
+        "grepRaw" | "grep" | "grepl" | "sub" | "gsub" | "strsplit" |
+        "toString" | "nchar" | "nzchar" | "Encoding" | "Encoding<-" | "startsWith" | "endsWith" | "strrep" | "strtrim" |
+        "substr" | "substring" | "substr<-" | "substring<-" | "toupper" | "tolower" | "chartr" | "trimws" |
+        "basename" | "dirname" | "charToRaw" | "rawToChar" | "utf8ToInt" | "intToUtf8" => .Some(.Text)
+        _ => .None
+    }
+}
+
+pub fn is_vector_builtin(name: str) -> bool { vector_op(name).is_some() }
+
+pub fn vectors(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
+    let .Some(op) = vector_op(name) else { return .None }
+    if altrep_builtin(name,args,names)? is .Some(value) { return .Some(value.clone()) }
+    if altrep_needs_dense(name,args) { return vectors(name,dense_arguments(args)?,names)? }
+    if name == "length" && args.len() != 1 {
+        fail Error { message: "${args.len()} arguments passed to 'length' which requires 1" }
+    }
+    if args.is_empty() && name != "complete.cases" && !(name is "as.null" | "as.null.default") {
+        match op {
+            .Construct | .Factor | .Frame | .Paste | .Transcode => {}
+            _ => fail Error { message: "argument \"x\" is missing, with no default" }
+        }
+    }
+    if (name == "format" || name == "as.character") && (args[0].classes.contains("hexmode") || args[0].classes.contains("octmode") || args[0].classes.contains("roman")) {
+        return .Some(radix_vector(name, args, names)?)
+    }
+    let result = match op {
+        .Sequence => sequence_builtin(name, args, names)?
+        .Strings => character_utility(name, args, names)?
+        .Bits => bit_vectors(name, args, names)?
+        .Approximate => approximate(name, args, names)?
+        .GroupSummary => group_summary(name, args, names)?
+        .Reshape => reshape_vectors(name, args, names)?
+        .Radix => radix_vector(name, args, names)?
+        .FormatC => format_c(name, args, names)?
+        .Margins => margins(name, args, names)?
+        .Transcode => transcode(name, args, names)?
+        .Construct => make_vector(name, args, names)?
+        .Subset => subset(if name == ".subset" { "[" } else if name == ".subset2" { "[[" } else { name.clone() }, args, names)?
+        .Replace => replace_subset(name, args)?
+        .Metadata => vector_metadata(name, args, names)?
+        .Predicate => vector_predicate(name, args, names)
+        .Missing => missing_predicate(name, args[0])?
+        .Convert => convert_vector(name, args, names)?
+        .Choose => choose_elements(args)?
+        .Sets => sets(name, args, names)?
+        .Order => order_vector(name, args, names)?
+        .Repeat => repeat_vector(name, args, names)?
+        .Cut => if name == ".bincode" { bin_codes(args,names)? } else { cut_values(args, names)? }
+        .Factor => factor_builtin(name, args, names)?
+        .Split => grouped_rows(name, args, names)?
+        .Proportions => proportions(args, names)?
+        .Frame => data_frame(args, names)?
+        .Complete => complete_rows(name, args)?
+        .Ends => end_rows(name, args, names)?
+        .Table => frequency_table(args, names)?
+        .Paste => paste_values(name, args, names)?
+        .Text => text_vector(name, args, names)?
+    }
+    .Some(move result)
+}

@@ -1,0 +1,376 @@
+namespace rblood
+
+priv fn option_defaults() -> Map<str, Value> {
+    let options: Map<str, Value> = Map.new()
+    options.insert("useFancyQuotes",logical(true))
+    options.insert("verbose",logical(false))
+    options.insert("width", integer(80))
+    options.insert("digits", integer(7))
+    options.insert("scipen", integer(0))
+    options.insert("max.print", integer(99999))
+    options.insert("warnPartialMatchArgs", logical(false))
+    options.insert("warnPartialMatchDollar", logical(false))
+    options.insert("warnPartialMatchAttr", logical(false))
+    options.insert("warn", integer(0))
+    options.insert("warning.length",integer(1000))
+    options.insert("OutDec", string("."))
+    options.insert("prompt", string("> "))
+    options.insert("continue", string("+ "))
+    options.insert("stringsAsFactors", logical(false))
+    options.insert("na.action", string("na.omit"))
+    options
+}
+
+priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "getOption" {
+        if args.is_empty() || !(args[0].kind is .Character) || args[0].len() != 1 { fail Error { message: "'x' must be a character string" } }
+        if s.options.lookup(args[0].text(0)) is .Some(value) { return value }
+        if args.len() > 1 { return args[1].clone() }
+        return Value {}
+    }
+    if args.len() == 1 && args[0].kind is .List && (names.is_empty() || names[0].is_empty()) {
+        return option_builtin(mut s, name, args[0].items, args[0].names)?
+    }
+    let result = Value { kind: .List }
+    if args.is_empty() || (args.len() == 1 && args[0].kind is .Null && (names.is_empty() || names[0].is_empty())) {
+        for key in s.options.keys_view() { result.names.push(key.clone()) }
+        result.names.sort()
+        for key in result.names { result.items.push(s.options.lookup(key) ?? Value {}) }
+        return result
+    }
+    s.visible = false
+    for i in 0..args.len() {
+        let key = names.get_cloned(i) ?? ""
+        let write = !key.is_empty()
+        if !write {
+            if args[i].kind is .Null { continue }
+            if !(args[i].kind is .Character) || args[i].len() != 1 { fail Error { message: "invalid argument" } }
+            key = args[i].text(0)
+            s.visible = true
+        }
+        result.names.push(key.clone())
+        result.items.push(s.options.lookup(key) ?? Value {})
+        if write {
+            if key=="scipen" && args[i].kind==.Null { fail Error { message:"invalid 'scipen' parameter" } }
+            if args[i].kind is .Null { let _ = s.options.remove(key); continue }
+            let value = args[i].clone()
+            if key is "width" | "digits" | "max.print" | "scipen" | "warn" | "warning.length" {
+                if value.kind == .Double && value.len() == 1 && !value.is_na(0) && !value.is_nan(0) && !fits_integer(value.numeric_at(0).trunc()) {
+                    signal(mut s,"warning","NAs introduced by coercion to integer range")?
+                }
+                if !value.is_numeric() || value.len() != 1 || value.is_na(0) || !fits_integer(value.numeric_at(0).trunc()) {
+                    fail Error { message: "invalid '$key' parameter" }
+                }
+                let n = value.numeric_at(0).to_i64()
+                if (key == "digits" && (n < 1 || n > 22)) || (key == "width" && (n < 10 || n > 10000)) ||
+                    (key == "warning.length" && (n < 100 || n > 8170)) || (key == "max.print" && n < 1) { fail Error { message: "invalid '$key' parameter" } }
+                if key=="scipen" && (n < -9 || n > 9999) {
+                    let bound=if n < -9 { -9i64 } else { 9999i64 }
+                    signal(mut s,"warning","'scipen' out of range, set to $bound")?
+                    n=bound
+                }
+                value = integer(n)
+            }
+            if key == "OutDec" {
+                if value.kind != .Character || value.len() != 1 || value.is_na(0) {
+                    fail Error { message: "invalid 'OutDec' parameter" }
+                }
+                if value.text(0).char_count() != 1 { signal(mut s,"warning","'OutDec' must be a string of one character")? }
+            }
+            if key == "catch.script.errors" {
+                if value.kind != .Logical || value.len() != 1 || value.is_na(0) {
+                    fail Error { message: "invalid 'catch.script.errors' parameter" }
+                }
+            }
+            s.options.insert(move key, move value)
+        }
+    }
+    result
+}
+
+priv fn equal_mode_name(v: Value) -> str {
+    match v.kind {
+        .Closure | .Builtin => "function"
+        .List => "list"
+        .Double | .Integer => "numeric"
+        .Logical => "logical"
+        .Character => "character"
+        .Complex => "complex"
+        .Raw => "raw"
+        .Null => "NULL"
+        .Environment => "environment"
+        .Language => "call"
+        .Symbol => "name"
+        .Expression => "expression"
+        _ => storage_name(v.kind)
+    }
+}
+
+priv fn equal_values(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let idx_a: Option<u64> = .None
+    let idx_b: Option<u64> = .None
+    for i in 0..names.len() {
+        if i >= args.len() { break }
+        if names[i] == "target" && idx_a.is_none() { idx_a = .Some(i) }
+        else if names[i] == "current" && idx_b.is_none() { idx_b = .Some(i) }
+    }
+    for i in 0..args.len() {
+        if !(names.get_cloned(i) ?? "").is_empty() { continue }
+        if idx_a.is_none() { idx_a = .Some(i) }
+        else if idx_b.is_none() { idx_b = .Some(i) }
+    }
+    let .Some(ia) = idx_a else { fail Error { message: "argument \"target\" is missing, with no default" } }
+    let .Some(ib) = idx_b else { fail Error { message: "argument \"current\" is missing, with no default" } }
+    let a = args[ia]
+    let b = args[ib]
+    if same_value(a, b) { return logical(true) }
+    if a.dots || b.dots {
+        if a.dots && b.dots { return string("... objects of same length, but not identical") }
+        return Value { kind:.Character,strings:["Modes differ","deparse differs"] }
+    }
+    if a.kind == b.kind && (a.kind is .Language | .Symbol) {
+        // Compare the text R would print, since parsing can add grouping
+        // calls to preserve precedence around expressions such as if/else.
+        let left = if a.kind == .Symbol { a.text(0) } else { dput_formatted_bt_d17(a,60,false,false,true,true,false) }
+        let right = if b.kind == .Symbol { b.text(0) } else { dput_formatted_bt_d17(b,60,false,false,true,true,false) }
+        if left == right { return logical(true) }
+        if right.starts_with(left) { return string("target is a subset of current") }
+        if left.starts_with(right) { return string("current is a subset of target") }
+        return string("target, current do not match when deparsed")
+    }
+    if a.classes.contains("factor") && b.classes.contains("factor") && a.len()==b.len() {
+        for i in 0..a.len() { if a.is_na(i)!=b.is_na(i) { return string("NA mismatch") } }
+    }
+    if a.kind == .ExternalPtr || b.kind == .ExternalPtr {
+        if a.kind == .ExternalPtr && b.kind == .ExternalPtr && a.id == b.id { return logical(true) }
+        return string("External pointer mismatch")
+    }
+    if a.classes.contains("POSIXt") && b.classes.contains("POSIXt") {
+        let ca = cal_atomic(a)
+        let cb = cal_atomic(b)
+        ca.classes.clear()
+        ca.attrs.clear()
+        cb.classes.clear()
+        cb.attrs.clear()
+        let sub_args = args.clone()
+        sub_args[ia] = move ca
+        sub_args[ib] = move cb
+        return equal_values(s,sub_args, names)?
+    }
+    if (a.kind == .List) != (b.kind == .List) || ((a.kind is .Closure | .Builtin) != (b.kind is .Closure | .Builtin)) {
+        let msgs: Vec<str> = []
+        let ma = equal_mode_name(a)
+        let mb = equal_mode_name(b)
+        if ma != mb { msgs.push("Modes: $ma, $mb") }
+        if a.len() != b.len() { msgs.push("Lengths: ${a.len()}, ${b.len()}") }
+        let ta = class_names(a).get_cloned(0) ?? ma
+        let tb = class_names(b).get_cloned(0) ?? mb
+        msgs.push("target is $ta, current is $tb")
+        return Value { kind: .Character, strings: msgs }
+    }
+    if a.len() != b.len() {
+        if a.is_numeric() && b.is_numeric() {
+            return string("Numeric: lengths (${a.len()}, ${b.len()}) differ")
+        }
+        return string("Lengths (${a.len()}, ${b.len()}) differ")
+    }
+    let check = math_flag(args, names, "check.attributes", true)?
+    let check_class = math_flag(args,names,"check.class",true)?
+    let check_names = math_flag(args,names,"check.names",true)?
+    if check && (a.dim != b.dim || (check_names && a.names != b.names) || (check_class && a.classes != b.classes)) { return string("Attributes differ") }
+    if !check && check_class && a.classes!=b.classes && (a.attrs.len()>0 || b.attrs.len()>0) {
+        let left=class_names(a).get_cloned(0) ?? equal_mode_name(a)
+        let right=class_names(b).get_cloned(0) ?? equal_mode_name(b)
+        if left!=right { return string("target is $left, current is $right") }
+    }
+    if check && a.attrs.lookup("srcfile") is .Some(left) && b.attrs.lookup("srcfile") is .Some(right) && !same_value(left,right) {
+        let from = srcfile_value(s,left,"filename")?
+        let to = srcfile_value(s,right,"filename")?
+        if !same_value(from,to) {
+            return string("Attributes: < Component \"srcfile\": Component \"filename\": 1 string mismatch >")
+        }
+    }
+    if check && (a.s4 || b.s4) {
+        let keys_a: Vec<str> = []
+        for k in a.attrs.keys_view() { keys_a.push(k.clone()) }
+        keys_a.sort()
+        let keys_b: Vec<str> = []
+        for k in b.attrs.keys_view() { keys_b.push(k.clone()) }
+        keys_b.sort()
+        if keys_a != keys_b { return string("Attributes: < Names: lengths or names differ >") }
+        let attr_msgs: Vec<str> = []
+        for k in keys_a {
+            let sub_args = args.clone()
+            sub_args[ia] = a.attrs.lookup(k) ?? Value {}
+            sub_args[ib] = b.attrs.lookup(k) ?? Value {}
+            let res = equal_values(s,sub_args, names)?
+            if !(res.kind == .Logical && res.len() == 1 && !res.is_na(0) && res.nums[0] != 0.0) {
+                for m in 0..res.len() { attr_msgs.push("Attributes: < Component \"$k\": ${res.text(m)} >") }
+            }
+        }
+        if !attr_msgs.is_empty() { return Value { kind: .Character, strings: attr_msgs } }
+    }
+    if a.kind == b.kind && (a.kind is .List | .Expression) {
+        let msgs: Vec<str> = []
+        for i in 0..a.items.len() {
+            let sub_args = args.clone()
+            sub_args[ia] = a.items[i].clone()
+            sub_args[ib] = b.items[i].clone()
+            let res = equal_values(s,sub_args, names)?
+            if !(res.kind == .Logical && res.len() == 1 && !res.is_na(0) && res.nums[0] != 0.0) {
+                let nm = a.names.get_cloned(i) ?? ""
+                let prefix = if nm.is_empty() { "Component ${i + 1}: " } else { "Component \"$nm\": " }
+                for m in 0..res.len() { msgs.push("$prefix${res.text(m)}") }
+            }
+        }
+        if msgs.is_empty() { return logical(true) }
+        return Value { kind: .Character, strings: msgs }
+    }
+    let tol_default = std.f64.EPSILON.sqrt()
+    let tol_pos: Option<u64> = .None
+    for i in 0..names.len() {
+        if i >= args.len() { break }
+        if names[i] == "tolerance" { tol_pos = .Some(i); break }
+    }
+    if tol_pos.is_none() {
+        for i in 0..names.len() {
+            if i >= args.len() { break }
+            if names[i] == "tol" { tol_pos = .Some(i); break }
+        }
+    }
+    if tol_pos.is_none() {
+        for i in 0..args.len() {
+            if i != ia && i != ib && (names.get_cloned(i) ?? "").is_empty() { tol_pos = .Some(i); break }
+        }
+    }
+    let tolerance = if tol_pos is .Some(ti) && args[ti].is_numeric() && args[ti].len() > 0 && !args[ti].is_na(0) {
+        args[ti].numeric_at(0)
+    } else { tol_default }
+    if a.kind == .Complex || b.kind == .Complex {
+        if !(a.kind == .Complex || a.is_numeric()) || !(b.kind == .Complex || b.is_numeric()) { return string("Values differ") }
+        let max_scale: f64 = 0.0
+        let n: u64 = 0
+        for i in 0..a.len() {
+            if a.is_na(i) != b.is_na(i) || a.is_nan(i) != b.is_nan(i) { return string("Missing values differ") }
+            if a.is_na(i) || a.is_nan(i) { continue }
+            let ar = a.nums[i]
+            let ai = if a.kind == .Complex { a.imag[i] } else { 0.0 }
+            let br = b.nums[i]
+            let bi = if b.kind == .Complex { b.imag[i] } else { 0.0 }
+            if ar == br && ai == bi { continue }
+            if !ar.is_finite() || !ai.is_finite() || !br.is_finite() || !bi.is_finite() { return string("Non-finite values differ") }
+            let mag = ar.hypot(ai)
+            if mag > max_scale { max_scale = mag }
+            n += 1
+        }
+        if n == 0 { return logical(true) }
+        if max_scale == 0.0 { max_scale = 1.0 }
+        let distance: f64 = 0.0
+        let scale: f64 = 0.0
+        for i in 0..a.len() {
+            if a.is_na(i) || a.is_nan(i) { continue }
+            let ar = a.nums[i]
+            let ai = if a.kind == .Complex { a.imag[i] } else { 0.0 }
+            let br = b.nums[i]
+            let bi = if b.kind == .Complex { b.imag[i] } else { 0.0 }
+            if ar == br && ai == bi { continue }
+            distance += ((ar - br).hypot(ai - bi)) / max_scale
+            scale += ar.hypot(ai) / max_scale
+        }
+        let relative = scale > tolerance * (n.to_f64() / max_scale)
+        let difference = if relative { distance / scale } else { (distance / n.to_f64()) * max_scale }
+        if difference <= tolerance { return logical(true) }
+        let measure = if relative { "relative" } else { "absolute" }
+        return string("Mean $measure difference: ${decimal(difference, 7)}")
+    }
+    if a.kind == .Closure && b.kind == .Closure {
+        return if deparse_value(a) == deparse_value(b) { logical(true) } else { string("Functions differ") }
+    }
+    if a.kind==b.kind && (a.kind is .Character | .Raw) {
+        for i in 0..a.len() {
+            if a.is_na(i)!=b.is_na(i) || (!a.is_na(i) && a.text(i)!=b.text(i)) { return string("Values differ") }
+        }
+        return logical(true)
+    }
+    if !a.is_numeric() || !b.is_numeric() { return string("Values differ") }
+    let max_scale: f64 = 0.0
+    let n: u64 = 0
+    for i in 0..a.len() {
+        if a.is_na(i) != b.is_na(i) || a.is_nan(i) != b.is_nan(i) { return string("Missing values differ") }
+        if a.is_na(i) || a.is_nan(i) || a.nums[i] == b.nums[i] { continue }
+        if !a.nums[i].is_finite() || !b.nums[i].is_finite() { return string("Non-finite values differ") }
+        let mag = a.nums[i].abs()
+        if mag > max_scale { max_scale = mag }
+        n += 1
+    }
+    if n == 0 { return logical(true) }
+    if max_scale == 0.0 { max_scale = 1.0 }
+    let distance: f64 = 0.0
+    let scale: f64 = 0.0
+    for i in 0..a.len() {
+        if a.is_na(i) || a.is_nan(i) || a.nums[i] == b.nums[i] { continue }
+        distance += (a.nums[i] - b.nums[i]).abs() / max_scale
+        scale += a.nums[i].abs() / max_scale
+    }
+    if argument(names,"scale",std.u64.MAX) is .Some(k) && args[k].kind!=.Null {
+        let sc = args[k]
+        if !sc.is_numeric() || (sc.len()!=1 && sc.len()!=a.len()) { fail Error { message:"invalid 'scale' argument" } }
+        let total = Accumulator {}
+        for i in 0..a.len() {
+            if a.is_na(i) || a.is_nan(i) || a.nums[i]==b.nums[i] { continue }
+            let unit = sc.numeric_at(i%sc.len())
+            if !(unit>0.0) { fail Error { message:"'scale' must be positive" } }
+            accumulate_number(mut total,(a.nums[i]-b.nums[i]).abs()/unit)
+        }
+        let difference = accumulated_number(total)/n.to_f64()
+        if difference<=tolerance { return logical(true) }
+        return string("Mean scaled difference: ${decimal(difference,7)}")
+    }
+    let relative = scale > tolerance * (n.to_f64() / max_scale)
+    let difference = if relative { distance / scale } else { (distance / n.to_f64()) * max_scale }
+    if difference <= tolerance { return logical(true) }
+    let measure = if relative { "relative" } else { "absolute" }
+    string("Mean $measure difference: ${decimal(difference, 7)}")
+}
+
+// Compare lexical bindings only when both inputs carry environments.
+// Ellipses are compared by their unevaluated expressions and tags.
+priv fn equal_dispatch(mut s: Runtime,args: Vec<Value>,names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.len()<2 { return equal_values(s,args,names)? }
+    let a = args[0]
+    let b = args[1]
+    let left: u64 = 0
+    let right: u64 = 0
+    if a.kind==.Closure && b.kind==.Closure && a.id<s.closures.len() && b.id<s.closures.len() {
+        if deparse_value(a)!=deparse_value(b) || !math_flag(args,names,"check.environment",true)? { return equal_values(s,args,names)? }
+        left = s.closures[a.id].env
+        right = s.closures[b.id].env
+    } else if a.kind==.Environment && b.kind==.Environment {
+        left = a.id
+        right = b.id
+    } else { return equal_values(s,args,names)? }
+    if left==right { return logical(true) }
+    let keys = env_binding_names(s,left,true)
+    if keys!=env_binding_names(s,right,true) || s.frames[left].has_dots!=s.frames[right].has_dots { return string("Environments have different names") }
+    if !math_flag(args,names,"evaluate",true)? { return string("Environments have same names but are not identical") }
+    if s.frames[left].has_dots {
+        let x = lookup_dots(mut s,left)?
+        let y = lookup_dots(mut s,right)?
+        if !same_value(x,y) {
+            if x.len()!=y.len() { return string("Component '...': lengths differ") }
+            return string("Component '...': objects of same length, but not identical")
+        }
+    }
+    for key in keys {
+        let x = lookup_symbol(mut s,left,key,false)?
+        let y = lookup_symbol(mut s,right,key,false)?
+        let comparison = equal_values(s,[x,y],["",""])?
+        if comparison.kind!=.Logical { return string("Component '$key': ${comparison.text(0)}") }
+    }
+    logical(true)
+}
+
+test "all.equal compares nested calls using canonical deparse output" {
+    let s = Session.new()
+    let _ = s.run("x <- quote(2 * if (a) 30 else 90); y <- parse(text=deparse(x))[[1]]; stopifnot(all.equal(x,y), all.equal(list(x),list(y)), is.character(all.equal(x,quote(2 * if (a) 40 else 90))))")?
+}

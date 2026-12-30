@@ -1,0 +1,2710 @@
+namespace rblood
+
+@derive(Copy)
+priv enum PrimitiveGroup {
+    TableMethod
+    Inspection
+    Standard
+    Output
+    Resource
+    SexpTools
+    Environment
+    Apply
+    Numeric
+    Random
+    Distribution
+    Vector
+    Identity
+    Condition
+    Language
+    Reflection
+    Formula
+    File
+    Streams
+    Learning
+    Options
+    Equality
+    Loader
+    Graphics
+    Table
+    Calendar
+    Serialization
+    Packages
+    Compiler
+    Search
+    Restarts
+    Dots
+    Series
+    Optimization
+    Descriptive
+    Memory
+    Modify
+    Primitive
+    Classes
+    Binding
+    Stack
+}
+
+priv fn family(name: str) -> Option<PrimitiveGroup> {
+    match name {
+        "options" | "getOption" => .Some(.Options)
+        "all.equal" | "all.equal.numeric" => .Some(.Equality)
+        "infoRDS" | "readRDS" | "saveRDS" | "unserialize" | "serialize" | "save" | "save.image" | "sys.load.image" | "load" => .Some(.Serialization)
+        "cmpfun" | "compile" | "disassemble" | "enableJIT" | "isByteCode" | "cmpfile" | "loadcmp" |
+        "compilePKGS" | "getCompilerOption" | "setCompilerOptions" => .Some(.Compiler)
+        "textConnection" | "textConnectionValue" | "sink" | "sink.number" => .Some(.Streams)
+        "baseenv" | "attach" | "detach" | "find" | "search" | "searchpaths" => .Some(.Search)
+        "gc" | "gcinfo" | "gctorture" | "gctorture2" => .Some(.Memory)
+        ".Primitive" | "geterrmessage" => .Some(.Primitive)
+        "modifyList" => .Some(.Modify)
+        "dyn.load" | "dyn.unload" | "is.loaded" | "getNativeSymbolInfo" | "getDLLRegisteredRoutines" | "getLoadedDLLs" => .Some(.Loader)
+        "RNGkind" | "set.seed" | "sample" | "sample.int" | "runif" | "rnorm" | "rlnorm" | "rweibull" |
+        "rexp" | "rlogis" | "rcauchy" | "rgamma" | "rpois" | "rgeom" | "rbeta" | "rt" | "rf" |
+        "nextRNGStream" | "nextRNGSubStream" | "max.col" | "rsignrank" | "rwilcox" | "rchisq" | "rbinom" | "rnbinom" | "rmultinom" | "rhyper" | "r2dtable" | "rsmirnov" => .Some(.Random)
+        "model.matrix" | "model.matrix.lm" | "model.matrix.default" | "formula" | "as.formula" | "terms" | "terms.formula" |
+        "model.frame" | "model.frame.default" | "model.response" | "model.extract" | "model.weights" | "model.offset" |
+        ".getXlevels" | "delete.response" | "drop.terms" | "drop.scope" | "add.scope" | "factor.scope" |
+        "expand.model.frame" | "lm" | "glm" | "getCall" => .Some(.Formula)
+        "body" | "formals" | "is.recursive" | "quote" | "expression" | "parse" | "eval" | "is.call" | "is.symbol" | "is.language" | "is.name" |
+        "is.expression" | "deparse" | "deparse1" | "dput" | "dget" | "source" | "sys.source" | "as.name" | "as.symbol" | "call" | "as.call" => .Some(.Language)
+        "cat" | "write" | "print" | "print.default" | "print.function" | "invisible" | "stop" | "stopifnot" | "message" | "warning" => .Some(.Output)
+        "environmentIsLocked" | "lockEnvironment" | "lockBinding" | "unlockBinding" | "bindingIsLocked" | "bindingIsActive" | "activeBindingFunction" | "makeActiveBinding" => .Some(.Binding)
+        "sys.frames" | "sys.calls" | "sys.parents" | "sys.status" | "nargs" | "sys.nframe" | "sys.parent" | "sys.call" | "sys.function" | "sys.frame" | "parent.frame" => .Some(.Stack)
+        "parent.env<-" | "as.environment" | "pos.to.env" | "getS3method" | "assign" | "get" | "exists" | "rm" | "remove" | "apropos" | "ls" | "objects" | "new.env" | "environment" |
+        "environmentName" | "parent.env" | "emptyenv" | "globalenv" => .Some(.Environment)
+        "dendrapply" | "rapply" | "mapply" | ".mapply" | "Vectorize" | "by" | "tapply" | "lapply" | "sapply" | "vapply" | "apply" | "do.call" | "Reduce" | "Filter" | "Find" | "Position" | "Negate" | "Map" => .Some(.Apply)
+        "(" | "identity" | "force" | "I" => .Some(.Identity)
+        "...length" | "...names" | "...elt" => .Some(.Dots)
+        "invokeRestart" | "tryInvokeRestart" | "findRestart" | "computeRestarts" | "isRestart" | "restartDescription" | "restartFormals" | "print.restart" | "invokeRestartInteractively" => .Some(.Restarts)
+        _ => {
+            if table_generic(name) { return .Some(.TableMethod) }
+            if inspection_name(name) { return .Some(.Inspection) }
+            if standard_name(name) { return .Some(.Standard) }
+            if lookup_builtin_name(name) { return .Some(.Environment) }
+            if condition_builtin_name(name) { return .Some(.Condition) }
+            if is_resource_builtin(name) { return .Some(.Resource) }
+            if sexp_builtin_name(name) { return .Some(.SexpTools) }
+            if is_reflection_builtin(name) { return .Some(.Reflection) }
+            if is_class_builtin(name) { return .Some(.Classes) }
+            if is_learning_builtin(name) { return .Some(.Learning) }
+            if is_package_builtin(name) { return .Some(.Packages) }
+            if is_series_builtin(name) { return .Some(.Series) }
+            if is_optimizer(name) { return .Some(.Optimization) }
+            if is_descriptive(name) { return .Some(.Descriptive) }
+            if is_calendar_builtin(name) { return .Some(.Calendar) }
+            if is_table_builtin(name) { return .Some(.Table) }
+            if is_graphics_builtin(name) { return .Some(.Graphics) }
+            if is_file_builtin(name) { return .Some(.File) }
+            if is_numeric_builtin(name) { return .Some(.Numeric) }
+            if is_vector_builtin(name) { return .Some(.Vector) }
+            if is_distribution(name) { return .Some(.Distribution) }
+            .None
+        }
+    }
+}
+
+priv fn is_builtin(name: str) -> bool { family(name).is_some() }
+
+priv fn option_flag(s: Runtime, key: str) -> bool {
+    let opt = s.options.lookup(key) ?? logical(false)
+    opt.kind == .Logical && opt.len() == 1 && !opt.is_na(0) && opt.nums[0] != 0.0
+}
+
+priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    s.visible = true
+    if args.is_empty() && name is "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sqrt" | "exp" | "floor" | "ceiling" | "abs" {
+        fail Error {message:"0 arguments passed to '$name' which requires 1"}
+    }
+    if name is "Sys.getlocale" | "Sys.setlocale" {
+        let key=io_string(args,names,"category",0,"LC_ALL")
+        if key is "LC_CTYPE" | "LC_MESSAGES" | "LC_ALL" { return session_locale(mut s,name,key,args,names) }
+    }
+    if name is "summary" | "summary.lm" | "summary.aov" | "summary.mlm" &&
+        !args.is_empty() && args[0].classes.contains("lm") && !args[0].classes.contains("glm") && perfect_linear_fit(args[0]) {
+        signal(mut s,"warning","essentially perfect fit: summary may be unreliable")?
+    }
+    if name=="format" && !args.is_empty() && args[0].kind==.Double &&
+        args[0].classes.contains("summaryDefault") && !is_calendar(args[0]) {
+        let default_digits=summary_digits(session_print_options(s).digits)
+        return summary_numbers(args[0],numeric_arg(args,names,"digits",1,default_digits.to_f64()),numeric_arg(args,names,"zdigits",2,4.0))?
+    }
+    if name is "format" | "format.default" && !args.is_empty() && args[0].kind == .Expression && args[0].bytecode.is_some() {
+        fail Error { message: "no format() method for object of class \"bytecode\"", call: "format.default(x)" }
+    }
+    if (name is ".pretty" | "pretty" | "pretty.default") && !args.is_empty() && args[0].is_numeric() {
+        let limits=AxisRange {}
+        for i in 0..args[0].len() { wider(mut limits,plot_number(args[0],i)) }
+        let span=limits.high-limits.low
+        let n=io_number(args,names,"n",1,5.0).max(1.0)
+        if span>0.0 && span/n < std.f64.MIN_POSITIVE*io_number(args,names,"f.min",7,0.00000095367431640625) {
+            signal(mut s,"warning","'pretty()' very small range.. corrected")?
+        }
+    }
+    if name=="glm.fit" && args.len()>=2 && argument(names,"family",7) is .Some(k) && args[k].kind==.List {
+        let family = args[k]
+        let weights = if argument(names,"weights",2) is .Some(i) { args[i].clone() } else { Value {} }
+        let offset = if argument(names,"offset",6) is .Some(i) { args[i].clone() } else { Value {} }
+        let control = if argument(names,"control",8) is .Some(i) { args[i].clone() } else { Value {} }
+        let design = args[0].clone()
+        if design.dim.is_empty() { design.dim=[design.len(),1] }
+        let fit = glm_runtime_iterations(mut s,env,design,args[1],family,weights,offset,glm_initial(args,names,3),control)?
+        set_named_slot(mut fit,"family",family.clone())
+        return fit
+    }
+    if name=="tail" && names.contains("addrownums") {
+        signal(mut s,"warning","'addrownums' is deprecated. Use 'keepnums' instead.")?
+    }
+    if name == "bxp" {
+        let seen: Vec<str> = []
+        let repeated: Vec<str> = []
+        for i in 0..names.len() {
+            let key = names[i]
+            if key.is_empty() { continue }
+            if seen.contains(key) { repeated.push("$key = ${deparse_value(args[i])}") }
+            else { seen.push(key.clone()) }
+        }
+        if !repeated.is_empty() {
+            let extra = std.text.join(repeated,", ")
+            signal(mut s,"warning","Duplicated argument(s) $extra are disregarded")?
+        }
+    }
+    if name == "normalizePath" && argument(names,"path",0) is .Some(k) && args[k].kind==.Character {
+        let warn = if argument(names,"mustWork",2) is .Some(i) { args[i].len() > 0 && args[i].is_na(0) } else { true }
+        if warn {
+            for j in 0..args[k].len() {
+                if args[k].is_na(j) { signal(mut s,"warning","path[${j+1}]=\"NA\": No such file or directory")? }
+            }
+        }
+    }
+    if name is "kruskal.test" | "bartlett.test" | "fligner.test" && !args.is_empty() && args[0].classes.contains("formula") {
+        let data = if argument(names,"data",1) is .Some(i) { args[i].clone() } else { Value {} }
+        let frame = formula_builtin(mut s,env,"model.frame",[args[0].clone(),data],["formula","data"])?
+        if args[0].items.len()!=3 || frame.items.len()!=2 { fail Error { message:"invalid formula" } }
+        return group_tests(name,frame.items,["x","g"])?
+    }
+    if name=="cor.test" && !args.is_empty() && args[0].classes.contains("formula") {
+        let data = if argument(names,"data",1) is .Some(i) { args[i].clone() } else { Value {} }
+        let frame = formula_builtin(mut s,env,"model.frame",[args[0].clone(),data],["formula","data"])?
+        if args[0].items.len()!=2 || frame.items.len()!=2 { fail Error { message:"invalid formula" } }
+        let test_args = frame.items.clone()
+        let labels:Vec<str> = ["x","y"]
+        for i in 1..args.len() {
+            if argument(names,"data",1)==.Some(i) { continue }
+            test_args.push(args[i].clone())
+            labels.push(names.get_cloned(i) ?? "")
+        }
+        return inference(name,test_args,labels)?
+    }
+    if name == "which" && !args.is_empty() && args[0].kind == .Logical && io_flag(args, names, "arr.ind", 1, false) && args[0].dim.len() >= 2 {
+        let x = args[0]
+        let dims = x.dim
+        let ndim = dims.len()
+        let hits: Vec<u64> = []
+        for i in 0..x.len() {
+            if !x.is_na(i) && !x.is_nan(i) && x.nums[i] != 0.0 { hits.push(i) }
+        }
+        let nrow = hits.len()
+        let out = Value { kind: .Integer, dim: [nrow, ndim], nums: Vec.filled(nrow * ndim, 0.0) }
+        for r in 0..nrow {
+            let rem = hits[r]
+            for d in 0..ndim {
+                out.nums[r + d * nrow] = (rem % dims[d] + 1).to_f64()
+                rem /= dims[d]
+            }
+        }
+        if io_flag(args, names, "useNames", 2, true) {
+            let rn = Value {}
+            if x.attrs.get_view("dimnames") is .Some(dn) && dn.items.len() >= 1 && dn.items[0].len() == dims[0] {
+                let rnames = Value { kind: .Character }
+                for r in 0..nrow {
+                    let row_i = hits[r] % dims[0]
+                    rnames.strings.push(dn.items[0].text(row_i))
+                }
+                rn = rnames
+            }
+            let cn_strings: Vec<str> = if ndim == 2 { ["row", "col"] } else { Vec.from_fn(ndim) { d => "dim${d + 1}" } }
+            if x.attrs.get_view("dimnames") is .Some(dn) && dn.names.len() == ndim {
+                let any_named = false
+                for d in 0..ndim { if !dn.names[d].is_empty() { any_named = true; break } }
+                if any_named {
+                    for d in 0..ndim {
+                        if !dn.names[d].is_empty() { cn_strings[d] = dn.names[d].clone() }
+                    }
+                }
+            }
+            let cn = Value { kind: .Character, strings: cn_strings }
+            out.attrs.insert("dimnames", Value { kind: .List, items: [rn, cn] })
+        }
+        s.visible = true
+        return out
+    }
+    if name=="summary" && !args.is_empty() && args[0].classes.contains("srcfile") {
+        let filename=srcfile_value(s,args[0],"filename")?.strings.get_cloned(0) ?? ""
+        let dir=srcfile_value(s,args[0],"wd")?.strings.get_cloned(0) ?? ""
+        let encoding=srcfile_value(s,args[0],"encoding")?.strings.get_cloned(0) ?? "unknown"
+        let path=if filename.starts_with("/") { filename.clone() } else { std.path.join(dir,filename) }
+        emit_output(mut s,"$path\nEncoding: \"$encoding\"\n")?
+        s.visible=false
+        return args[0].clone()
+    }
+    if name == "summary" && !args.is_empty() && args[0].kind == .Null {
+        return Value { kind:.Character,classes:["summaryDefault","table"],
+            names:["Length","Class","Mode"],strings:["0","NULL","NULL"] }
+    }
+    if name == "summary" && !args.is_empty() && args[0].kind == .List && args[0].classes.is_empty() {
+        let x = args[0]
+        let n = x.items.len()
+        let out = Value { kind: .Character, classes: ["summaryDefault", "table"], dim: [n, 3] }
+        let rn: Vec<str> = []
+        let max_len_w: u64 = 0
+        for i in 0..n {
+            let lw = "${x.items[i].len()}".len()
+            if lw > max_len_w { max_len_w = lw }
+        }
+        for i in 0..n {
+            rn.push(x.names.get_cloned(i) ?? "")
+            let ls = "${x.items[i].len()}"
+            let pad = if ls.len() < max_len_w { " ".repeat(max_len_w - ls.len()) } else { "" }
+            out.strings.push("$pad$ls")
+        }
+        for i in 0..n {
+            let item = x.items[i]
+            let cls = if item.classes.is_empty() { "-none-" } else { item.classes[0].clone() }
+            out.strings.push(cls)
+        }
+        for i in 0..n {
+            let item = x.items[i]
+            let md = if item.kind is .Integer | .Double { "numeric" } else if item.kind is .Closure | .Builtin { "function" } else { storage_name(item.kind) }
+            out.strings.push(md)
+        }
+        out.attrs.insert("dimnames", Value { kind: .List, items: [Value { kind: .Character, strings: rn }, Value { kind: .Character, strings: ["Length", "Class", "Mode"] }] })
+        s.visible = true
+        return out
+    }
+    if name is "which.min" | "which.max" | "cumsum" | "cumprod" && !args.is_empty() && args[0].kind == .Character {
+        let coerced = coerce_vector(args[0], .Double)
+        let bad = false
+        for i in 0..args[0].len() {
+            if !args[0].is_na(i) && coerced.is_na(i) { bad = true; break }
+        }
+        if bad { signal(mut s, "warning", "NAs introduced by coercion")? }
+    }
+    if name == "make.names" && !args.is_empty() && !args[0].classes.is_empty() {
+        if builtin_dispatch(mut s, env, "as.character", [args[0].clone()], [""])? is .Some(ch) {
+            let fixed = args.clone()
+            fixed[0] = ch
+            return vectors(name, fixed, names)? ?? Value {}
+        }
+    }
+    if name == "solve" && !args.is_empty() && args[0].classes.contains("qr") {
+        let q = args[0].clone()
+        let qr_m = model_field(q, "qr")?
+        let (rows, _) = matrix_shape(qr_m)?
+        let b = if argument(names, "b", 1) is .Some(bi) { args[bi].clone() } else {
+            let id = Value { kind: .Double, nums: Vec.filled(rows * rows, 0.0), dim: [rows, rows] }
+            for j in 0..rows { id.nums[j * (rows + 1)] = 1.0 }
+            id
+        }
+        let ans = regression_builtin("qr.coef", [q, b], ["qr", "y"])?
+        if qr_m.attrs.lookup("dimnames").is_none() { let _ = ans.attrs.shift_remove("dimnames") }
+        return ans
+    }
+    if name == "xtfrm" && !args.is_empty() && args[0].classes.contains("data.frame") {
+        fail Error { message: "cannot xtfrm data frames" }
+    }
+    if name == "reorder" && !args.is_empty() && args[0].classes.contains("dendrogram") {
+        let wts = if args.len() > 1 { args[1].clone() } else { Value {} }
+        return reorder_dendrogram(args[0], wts)
+    }
+    if (name == "summary" || name == "summary.data.frame") && !args.is_empty() && args[0].classes.contains("data.frame") {
+        let df = args[0]
+        let ncols = df.items.len()
+        let cols: Vec<Vec<str>> = []
+        let col_names: Vec<str> = []
+        let col_bytes: Vec<bool> = []
+        let col_latin1: Vec<bool> = []
+        let col_raw: Vec<Vec<u8>> = []
+        let max_rows: u64 = 0
+        for j in 0..ncols {
+            let col = df.items[j]
+            let nm = df.names.get_cloned(j) ?? ""
+            let nm_has_raw = j < df.name_raw.len() && !df.name_raw[j].is_empty()
+            let nm_bytes: Vec<u8> = if nm_has_raw { df.name_raw[j].clone() } else { std.bytes.of_str(nm) }
+            let entries: Vec<str> = []
+            if col.dim.len() == 2 {
+                let nr = col.dim[0]
+                let nc = col.dim[1]
+                let sub_val = if col.attrs.get_view("dimnames") is .Some(d) && d.items.len() > 1 && d.items[1].kind == .Character {
+                    d.items[1].clone()
+                } else { Value { kind: .Character } }
+                let sub_names = sub_val.strings.clone()
+                let sub_bytes: Vec<bool> = sub_val.bytes.clone()
+                let sub_cols: Vec<Vec<str>> = []
+                let sub_max: u64 = 0
+                let name_parts: Vec<str> = []
+                let raw_acc: Vec<u8> = []
+                let any_raw = nm_has_raw || !sub_val.raw_strings.is_empty()
+                let any_latin1 = (j < df.name_latin1.len() && df.name_latin1[j]) || sub_val.latin1.contains(true)
+                for c in 0..nc {
+                    let sub_v = gather(col, Vec.from_fn(nr) { r => r + c * nr }, false)
+                    let sub_e: Vec<str> = []
+                    if sub_v.classes.contains("factor") {
+                        let counts = summary_factor(sub_v, [], [])?
+                        for k in 0..counts.len() {
+                            let lbl = counts.names.get_cloned(k) ?? ""
+                            sub_e.push("$lbl:${counts.numeric_at(k).to_i64()}")
+                        }
+                    } else if sub_v.kind == .Logical {
+                        let n_false: i64 = 0
+                        let n_true: i64 = 0
+                        let n_na: i64 = 0
+                        for k in 0..sub_v.len() {
+                            if sub_v.is_na(k) { n_na += 1 }
+                            else if sub_v.nums[k] != 0.0 { n_true += 1 }
+                            else { n_false += 1 }
+                        }
+                        sub_e.push("Mode   :logical")
+                        sub_e.push("FALSE  :$n_false")
+                        sub_e.push("TRUE   :$n_true")
+                        if n_na > 0 { sub_e.push("NA's   :$n_na") }
+                    } else if sub_v.is_numeric() {
+                        let desc = numeric_description(sub_v)?
+                        for k in 0..desc.len() {
+                            let lbl = desc.names.get_cloned(k) ?? ""
+                            let val = if desc.is_na(k) { "NA" } else { decimal(desc.numeric_at(k), 5) }
+                            sub_e.push("$lbl:$val")
+                        }
+                    } else {
+                        sub_e.push("Length:${sub_v.len()}")
+                        sub_e.push("Class :${if sub_v.classes.is_empty() { storage_name(sub_v.kind) } else { sub_v.classes[0].clone() }}")
+                        sub_e.push("Mode  :${storage_name(sub_v.kind)}")
+                    }
+                    if sub_e.len() > sub_max { sub_max = sub_e.len() }
+                    sub_cols.push(sub_e)
+                    let sn = sub_names.get_cloned(c) ?? "V${c + 1}"
+                    name_parts.push("$nm.$sn")
+                    if any_raw {
+                        if c > 0 { raw_acc.push(' '); raw_acc.push(' ') }
+                        for b in nm_bytes { raw_acc.push(b) }
+                        raw_acc.push('.')
+                        let sn_raw: Vec<u8> = if c < sub_val.raw_strings.len() && !sub_val.raw_strings[c].is_empty() {
+                            sub_val.raw_strings[c].clone()
+                        } else {
+                            std.bytes.of_str(sn)
+                        }
+                        for b in sn_raw { raw_acc.push(b) }
+                    }
+                }
+                for r in 0..sub_max {
+                    let row_parts: Vec<str> = []
+                    for c in 0..nc {
+                        row_parts.push(if r < sub_cols[c].len() { sub_cols[c][r].clone() } else { "" })
+                    }
+                    entries.push(std.text.join(row_parts, "  "))
+                }
+                col_names.push(std.text.join(name_parts, "  "))
+                col_bytes.push((j < df.name_bytes.len() && df.name_bytes[j]) || sub_bytes.contains(true))
+                col_latin1.push(any_latin1)
+                col_raw.push(raw_acc)
+            } else {
+                if col.classes.contains("factor") {
+                    let counts = summary_factor(col, [], [])?
+                    for k in 0..counts.len() {
+                        let lbl = counts.names.get_cloned(k) ?? ""
+                        entries.push("$lbl:${counts.numeric_at(k).to_i64()}")
+                    }
+                } else if col.kind == .Logical {
+                    let n_false: i64 = 0
+                    let n_true: i64 = 0
+                    let n_na: i64 = 0
+                    for k in 0..col.len() {
+                        if col.is_na(k) { n_na += 1 }
+                        else if col.nums[k] != 0.0 { n_true += 1 }
+                        else { n_false += 1 }
+                    }
+                    entries.push("Mode   :logical")
+                    entries.push("FALSE  :$n_false")
+                    entries.push("TRUE   :$n_true")
+                    if n_na > 0 { entries.push("NA's   :$n_na") }
+                } else if col.is_numeric() {
+                    let desc = numeric_description(col)?
+                    for k in 0..desc.len() {
+                        let lbl = desc.names.get_cloned(k) ?? ""
+                        let val = if desc.is_na(k) { "NA" } else { decimal(desc.numeric_at(k), 5) }
+                        entries.push("$lbl:$val")
+                    }
+                } else {
+                    entries.push("Length:${col.len()}")
+                    entries.push("Class :${if col.classes.is_empty() { storage_name(col.kind) } else { col.classes[0].clone() }}")
+                    entries.push("Mode  :${storage_name(col.kind)}")
+                }
+                col_names.push(nm)
+                col_bytes.push(j < df.name_bytes.len() && df.name_bytes[j])
+                col_latin1.push(j < df.name_latin1.len() && df.name_latin1[j])
+                col_raw.push(if nm_has_raw { df.name_raw[j].clone() } else { [] })
+            }
+            if entries.len() > max_rows { max_rows = entries.len() }
+            cols.push(entries)
+        }
+        let out = Value { kind: .Character, dim: [max_rows, ncols], classes: ["table"] }
+        for j in 0..ncols {
+            for r in 0..max_rows {
+                if r < cols[j].len() { out.strings.push(cols[j][r].clone()) }
+                else { append_na(mut out) }
+            }
+        }
+        let rn = Value { kind: .Character, strings: Vec.filled(max_rows, "") }
+        let any_col_raw = false
+        for rv in col_raw { if !rv.is_empty() { any_col_raw = true; break } }
+        let cn_val = Value {
+            kind: .Character,
+            strings: col_names,
+            bytes: col_bytes,
+            latin1: col_latin1,
+            raw_strings: if any_col_raw { col_raw } else { [] },
+        }
+        out.attrs.insert("dimnames", Value { kind: .List, items: [rn, cn_val] })
+        return out
+    }
+    if name == "summary" && !args.is_empty() {
+        let sx = args[0]
+        if sx.classes.contains("POSIXt") || sx.classes.contains("Date") {
+            let values = cal_atomic(sx)
+            let result = numeric_description(values)?
+            if result.len()>6 {
+                result.attrs.insert("NAs",number(result.nums[6]))
+                let _ = result.names.pop() ?? ""
+                let _ = result.nums.pop() ?? 0.0
+            }
+            result.classes = ["summaryDefault"]
+            result.classes.append_cloned(values.classes)
+            if values.attrs.lookup("tzone") is .Some(tz) { result.attrs.insert("tzone",tz.clone()) }
+            return result
+        }
+        if sx.classes.contains("infl") {
+            let infmat = model_field(sx, "infmat")?
+            let is_inf = model_field(sx, "is.inf")?
+            if infmat.dim.len() == 3 {
+                let nr = infmat.dim[0]
+                let nc = infmat.dim[1]
+                let nm = infmat.dim[2]
+                let rnames = axis_labels(infmat, 0)
+                let cnames = axis_labels(infmat, 1)
+                let mnames = axis_labels(infmat, 2)
+                let list_out = Value { kind: .List, names: mnames }
+                let plane = nr * nc
+                for k in 0..nm {
+                    let keep: Vec<u64> = []
+                    for i in 0..nr {
+                        let any_flag = false
+                        for j in 0..nc {
+                            let idx = i + j * nr + k * plane
+                            if is_inf.nums[idx] != 0.0 && !is_inf.is_na(idx) {
+                                any_flag = true; break
+                            }
+                        }
+                        if any_flag { keep.push(i) }
+                    }
+                    let slice_out = Value { kind: .Double, dim: [keep.len(), nc], nums: Vec.with_capacity(keep.len() * nc) }
+                    for j in 0..nc {
+                        for r in keep { slice_out.nums.push(infmat.nums[r + j * nr + k * plane]) }
+                    }
+                    let kept_rn: Vec<str> = keep.map { r => rnames.get_cloned(r) ?? "${r + 1}" }
+                    label_matrix(mut slice_out, kept_rn, cnames.clone())
+                    list_out.items.push(slice_out)
+                }
+                return list_out
+            }
+            let (nr, nc) = matrix_shape(infmat)?
+            let keep: Vec<u64> = []
+            for i in 0..nr {
+                let any_flag = false
+                for j in 0..nc {
+                    if is_inf.nums[i + j * nr] != 0.0 && !is_inf.is_na(i + j * nr) {
+                        any_flag = true; break
+                    }
+                }
+                if any_flag { keep.push(i) }
+            }
+            let out = Value { kind: .Double, dim: [keep.len(), nc], nums: Vec.with_capacity(keep.len() * nc) }
+            for j in 0..nc {
+                for r in keep { out.nums.push(infmat.nums[r + j * nr]) }
+            }
+            let rnames = axis_labels(infmat, 0)
+            let kept_rn: Vec<str> = keep.map { r => rnames.get_cloned(r) ?? "${r + 1}" }
+            label_matrix(mut out, kept_rn, axis_labels(infmat, 1))
+            return out
+        }
+        if sx.classes.contains("warnings") {
+            return condition_builtin(mut s, env, "summary.warnings", args, names)?
+        }
+        if sx.classes.contains("difftime") {
+            let out=numeric_description(sx)?
+            out.classes=["summaryDefault","difftime"]
+            out.attrs.insert("units",attribute(sx,"units"))
+            if out.names.contains("NAs") {
+                out.attrs.insert("NAs",integer(out.nums[6].to_i64()))
+                out.nums.truncate(6)
+                out.names.truncate(6)
+                if out.na.len()>6 { out.na.truncate(6) }
+            }
+            return out
+        }
+        if sx.classes.contains("Date") {
+            let out = numeric_description(sx)?
+            out.classes = ["summaryDefault", "Date"]
+            return out
+        }
+        if sx.classes.contains("POSIXct") {
+            let out = numeric_description(sx)?
+            out.classes = ["summaryDefault", "POSIXct", "POSIXt"]
+            return out
+        }
+        if sx.kind == .Complex {
+            let mods = math_function("Mod", [sx.clone()], [""])?
+            let args_v = math_function("Arg", [sx.clone()], [""])?
+            let out = Value { kind: .Double, classes: ["summaryDefault", "table"],
+                names: ["Min.Mod", "Median.Mod", "Max.Mod", "Min.Arg", "Median.Arg", "Max.Arg"] }
+            append_element(mut out, extremes("min", [mods.clone()], [""], true)?, 0)
+            append_element(mut out, ordered_summary("median", mods, [mods.clone()], [""], true)?, 0)
+            append_element(mut out, extremes("max", [mods.clone()], [""], true)?, 0)
+            append_element(mut out, extremes("min", [args_v.clone()], [""], true)?, 0)
+            append_element(mut out, ordered_summary("median", args_v, [args_v.clone()], [""], true)?, 0)
+            append_element(mut out, extremes("max", [args_v.clone()], [""], true)?, 0)
+            return out
+        }
+    }
+    if name == "rank" && !args.is_empty() && args[0].classes.contains("data.frame") {
+        let flat = convert_vector("unlist", [args[0].clone()], [""])?
+        let rargs = args.clone()
+        rargs[0] = flat.clone()
+        let out = vectors("rank", rargs, names)? ?? Value {}
+        if flat.len() > 0 {
+            let nms: Vec<str> = []
+            let nna: Vec<bool> = []
+            let col0 = args[0].names.get_cloned(0) ?? ""
+            for i in 0..flat.len() {
+                if i == 0 && !col0.is_empty() { nms.push(col0.clone()); nna.push(false) }
+                else { nms.push(""); nna.push(true) }
+            }
+            out.names = nms
+            out.name_na = nna
+        }
+        return out
+    }
+    if name == "rank" && !args.is_empty() && string_arg(args, names, "ties.method", 2, "average") == "random" {
+        let rx = args[0]
+        let non_na: u64 = 0
+        for i in 0..rx.len() {
+            if !rx.is_na(i) && !rx.is_nan(i) { non_na += 1 }
+        }
+        let u: Vec<f64> = []
+        for _ in 0..non_na { u.push(uniform(mut s.random)) }
+        return rank_vector_random(args, names, u)?
+    }
+    if name == "attr" && !args.is_empty() {
+        let formals: Vec<str> = ["x", "which", "exact"]
+        let slots: Vec<Option<u64>> = [Option.None, .None, .None]
+        let consumed: Vec<bool> = Vec.filled(args.len(), false)
+        for j in 0..3 {
+            for i in 0..args.len() {
+                let tag = names.get_cloned(i) ?? ""
+                if tag == formals[j] {
+                    slots[j] = .Some(i)
+                    consumed[i] = true
+                    break
+                }
+            }
+        }
+        let partials: Vec<(u64, u64)> = []
+        for j in 0..3 {
+            if slots[j].is_some() { continue }
+            for i in 0..args.len() {
+                if consumed[i] { continue }
+                let tag = names.get_cloned(i) ?? ""
+                if !tag.is_empty() && formals[j].starts_with(tag) {
+                    slots[j] = .Some(i)
+                    consumed[i] = true
+                    partials.push((i, j))
+                    break
+                }
+            }
+        }
+        let next_s: u64 = 0
+        for i in 0..args.len() {
+            if consumed[i] { continue }
+            let tag = names.get_cloned(i) ?? ""
+            if !tag.is_empty() { continue }
+            while next_s < 3 && slots[next_s].is_some() { next_s += 1 }
+            if next_s < 3 {
+                slots[next_s] = .Some(i)
+                consumed[i] = true
+                next_s += 1
+            }
+        }
+        if !partials.is_empty() && option_flag(s, "warnPartialMatchArgs") {
+            for pair in partials {
+                let key = names.get_cloned(pair.0) ?? ""
+                let full = formals[pair.1]
+                signal(mut s, "warning", "partial argument match of '$key' to '$full'")?
+            }
+        }
+        let xi = slots[0] ?? 0
+        let x = args[xi].clone()
+        if x.kind == .Environment && x.id < s.frames.len() {
+            x.attrs = s.frames[x.id].env_attrs.clone()
+            x.classes = s.frames[x.id].env_classes.clone()
+            x.s4 = s.frames[x.id].env_s4
+        }
+        let which_key = if slots[1] is .Some(wi) { args[wi].text(0) } else { "" }
+        let exact = if slots[2] is .Some(ei) { condition_true(args[ei])? } else { false }
+        let value = attribute(x, which_key)
+        if value.kind != .Null || exact || which_key.is_empty() {
+            s.visible = true
+            return value
+        }
+        let all = attributes(x)
+        let pos = name_index(all.names, which_key, true)
+        if pos != NA_INDEX {
+            if option_flag(s, "warnPartialMatchAttr") {
+                signal(mut s, "warning", "partial match of '$which_key' to '${all.names[pos]}'")?
+            }
+            s.visible = true
+            return all.items[pos].clone()
+        }
+        s.visible = true
+        return Value {}
+    }
+    if name == "seq_len" {
+        if args.len() != 1 { fail Error { message: "'seq_len' requires one argument" } }
+        let arg = args[0]
+        if arg.len() != 1 {
+            signal(mut s, "warning", "first element used of 'length.out' argument")?
+        }
+        if arg.len() == 0 {
+            fail Error { message: "argument must be coercible to non-negative integer" }
+        }
+        let val = std.f64.NAN
+        if arg.kind == .Complex {
+            if !arg.is_na(0) {
+                let rv = arg.nums[0]
+                let iv = arg.imag.get_cloned(0) ?? 0.0
+                if !rv.is_nan() && !iv.is_nan() {
+                    if iv != 0.0 { signal(mut s, "warning", "imaginary parts discarded in coercion")? }
+                    val = rv
+                }
+            }
+        } else if arg.kind == .Character {
+            if !arg.is_na(0) {
+                let txt = arg.text(0).trim()
+                let parsed = if parse_hex_numeric(txt) is .Some(hx) { hx }
+                    else { std.num.parse_f64(txt) catch { std.Malformed { .. } => std.f64.NAN } }
+                if parsed.is_nan() {
+                    signal(mut s, "warning", "NAs introduced by coercion")?
+                } else {
+                    val = parsed
+                }
+            }
+        } else if arg.is_numeric() {
+            if !arg.is_na(0) && !arg.is_nan(0) { val = arg.numeric_at(0) }
+        }
+        if !val.is_finite() || val.trunc() < 0.0 {
+            fail Error { message: "argument must be coercible to non-negative integer" }
+        }
+        let n = compact_count(val.trunc()) catch {
+            Error { .. } => fail Error { message: "argument must be coercible to non-negative integer" }
+        }
+        return range_value(range_kind(1.0, n.to_f64()), 1.0, 1.0, n)?
+    }
+    if name == "summary" && !args.is_empty() && args[0].classes.contains("manova") {
+        return stats_extended_builtin(mut s, env, "summary.manova", args, names)?
+    }
+    if name == "summary" && !args.is_empty() && args[0].classes.contains("aovlist") {
+        return stats_extended_builtin(mut s, env, "summary.aovlist", args, names)?
+    }
+    if name == "summary" && !args.is_empty() && args[0].classes.contains("aov") {
+        return stats_extended_builtin(mut s, env, "summary.aov", args, names)?
+    }
+    if name == "summary" && !args.is_empty() && args[0].classes.contains("connection") {
+        return connection_summary(s.heap.files,args[0])?
+    }
+    if ((name=="[[" && args.len()==2) || (name=="[[<-" && args.len()==3)) && args[1].kind == .Missing {
+        let site = s.current_call
+        let location = condition_origin(mut s,env,site)?
+        let message = "missing subscript"
+        let cond = Value { kind:.List,classes:["MissingSubscriptError","error","condition"],
+            names:["message","call","object"],items:[string(message),location.clone(),args[0].clone()] }
+        s.last_error = string(message)
+        let _ = dispatch_condition_at(mut s,cond,location,false)?
+        fail Jump.Reported(Error { message })
+    }
+    if name == "(" {
+        if args.len() != 1 { fail Error { message: "${args.len()} arguments passed to '(' which requires 1" } }
+        if args[0].kind == .Missing { fail Error { message: "argument 1 is empty" } }
+        return args[0].clone()
+    }
+    if name == "as.character" && args.len() == 1 && args[0].custom.is_none() && args[0].mapping.is_none() && (args[0].kind is .Integer | .Double) &&
+        args[0].classes.is_empty() && !args[0].s4 {
+        let format = text_format(s,args[0].kind==.Double)
+        if args[0].len()>=COMPACT_MIN { return defer_text(args[0],format) }
+        if format.real && (format.scipen!=0 || format.mark!=".") {
+            return defer_text(args[0],format).materialized()?
+        }
+    }
+    if name == "inverse.rle" && args.len() == 1 && inverse_runs(s,args[0])? is .Some(runs) { return runs.clone() }
+    if !args.is_empty() && args[0].mapping.is_some() && mapped_assignment(mut s,name,args)? is .Some(result) { return result.clone() }
+    let overflow = false
+    if checked_altrep_builtin(name,args,names,mut overflow)? is .Some(x) {
+        if overflow { signal(mut s,"warning","NAs produced by integer overflow")? }
+        return x.clone()
+    }
+    if altrep_needs_dense(name,args) { return builtin(mut s,env,name,dense_arguments(args)?,names)? }
+    if !args.is_empty() && args[0].kind is .Environment && name is "$" | "[[" | "$<-" | "[[<-" {
+        let scope = args[0].id
+        if args.len() < 2 || !(args[1].kind is .Character) || args[1].len() != 1 || args[1].is_na(0) {
+            fail Error { message: "wrong arguments for subsetting an environment" }
+        }
+        let key = args[1].strings[0]
+        if name is "$<-" | "[[<-" {
+            if args.len() != 3 { fail Error { message: "wrong arguments for subsetting an environment" } }
+            if scope == 1 { fail Error { message: "cannot assign values in the empty environment" } }
+            bind_value(mut s, scope, key, args[2].clone())?
+            return args[0].clone()
+        }
+        if key=="..." && s.frames[scope].has_dots { return lookup_dots(mut s,scope)? }
+        if !s.frames[scope].locals.contains(key) && !(scope==2 && base_symbol(key)) { return Value {} }
+        return lookup_symbol(mut s, scope, key, false)?
+    }
+    let .Some(op) = family(name) else { fail Error { message: "could not find function \"$name\"" } }
+    // Math2 generics dispatch on x after matching arguments. An empty
+    // second argument requests the default number of digits.
+    if name is "round" | "signif" && !args.is_empty() {
+        let x=argument(names,"x",0) ?? 0
+        if x!=0 || args[0].kind==.Missing || (args.len()==2 && args[1].kind==.Missing) {
+            let slots=match_evaluated(["x","digits"],args,names)?
+            let .Some(i)=slots[0] else { fail Error { message:"argument 'x' is missing, with no default" } }
+            if args[i].kind==.Missing { fail Error { message:"argument 'x' is missing, with no default" } }
+            if slots[1] is .Some(j) && args[j].kind!=.Missing {
+                return builtin(mut s,env,name,[args[i].clone(),args[j].clone()],["",""])?
+            }
+            return builtin(mut s,env,name,[args[i].clone()],[""])?
+        }
+    }
+    if formal_builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
+    if builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
+    if name is "head" | "tail" && argument(names,"n",1) is .Some(i) && args[i].kind != .Missing {
+        let simple=args[0].dim.is_empty() && !args[0].classes.contains("data.frame")
+        if !args[i].is_numeric() || (simple && (args[i].len()!=1 || args[i].is_na(0) || args[i].is_nan(0))) {
+            let site=s.current_call
+            let loc=condition_origin(mut s,env,site)?
+            if loc.kind==.Language && !loc.items.is_empty() && simple {
+                loc.items[0]=symbol("$name.default")
+                refresh_syntax(mut loc)
+            }
+            let msg=if !args[i].is_numeric() { "invalid 'n' - must be numeric, possibly NA" } else { "invalid 'n' argument" }
+            let origin=deparse_value(loc)
+            return report_error(mut s,string(msg),move loc,Error {message:msg,call:origin})?
+        }
+    }
+    if name == "predict" && !args.is_empty() && args[0].classes.contains("princomp") {
+        if argument(names,"newdata",1) is .Some(i) { return principal_scores(args[0],as_data_matrix(args[i])?)? }
+        return model_field(args[0],"scores")?
+    }
+    if name == "@" && args.len() >= 2 && !args[0].s4 {
+        let x = args[0]
+        if !x.classes.is_empty() && args[1].kind == .Character && args[1].len() == 1 && !args[1].is_na(0) {
+            let classes = dispatch_classes(s, x)
+            if s3_select(mut s, env, "@", "", classes.clone(), 0, true)? is .Some(hit) {
+                let mark = checkpoint(s)
+                defer release_call(mut s, mark)
+                let actuals: Vec<Actual> = [value_actual(mut s, "x", x.clone())?, value_actual(mut s, "name", args[1].clone())?]
+                let state = Dispatch { generic: "@", group: "", classes, actuals, operands: [], call_env: env, invocation: s.current_call, primitive: true }
+                return s3_invoke(mut s, move state, hit)?
+            }
+        }
+        if args[1].kind == .Character && args[1].len() == 1 && args[1].text(0) == ".Data" {
+            return x.clone()
+        }
+    }
+    if name == "inherits" && args.len() >= 2 && args[1].kind != .Character && !class_names(args[1]).is_empty() {
+        let what_val = args[1].clone()
+        let classes = dispatch_classes(s, what_val)
+        let candidate = s3_select(mut s, env, "nameOfClass", "", classes.clone(), 0, true)?
+        let .Some(hit) = candidate else {
+            let cname = classes.get_cloned(0) ?? ""
+            fail Error { message: "no applicable method for 'nameOfClass' applied to an object of class \"$cname\"" }
+        }
+        let mark = checkpoint(s)
+        defer release_call(mut s, mark)
+        let actuals: Vec<Actual> = [value_actual(mut s, "x", what_val)?]
+        let state = Dispatch { generic: "nameOfClass", group: "", classes, actuals, operands: [], call_env: env, invocation: s.current_call, primitive: true }
+        let resolved = s3_invoke(mut s, move state, hit)?
+        if resolved.kind != .Character {
+            fail Error { message: "nameOfClass() must return a character vector" }
+        }
+        let next_args = args.clone()
+        next_args[1] = resolved
+        return vector_predicate("inherits", next_args, names)
+    }
+    if name is "any" | "all" {
+        let decisive = name == "any"
+        // Match exact "na.rm" only (GNU R summary.c does not partial-match na.rm in any/all).
+        let na_idx: Option<u64> = .None
+        let skip: Vec<bool> = Vec.filled(args.len(), false)
+        for i in 0..args.len() {
+            let lbl = names.get_cloned(i) ?? ""
+            if lbl == "na.rm" {
+                if na_idx.is_some() {
+                    fail Error { message: "formal argument \"na.rm\" matched by multiple actual arguments" }
+                }
+                na_idx = .Some(i)
+                skip[i] = true
+            }
+        }
+        // GNU R summary.c: int narm = asLogical(na_rm); if (narm) ...
+        // Both TRUE (1) and NA_LOGICAL (-2147483648) are truthy in C; only explicit FALSE (0) is false.
+        let remove = false
+        if na_idx is .Some(ni) {
+            let nv = args[ni]
+            if nv.kind is .Logical | .Integer | .Double | .Complex | .Raw | .Character {
+                if nv.len() > 1 {
+                    fail Error { message: "'length = ${nv.len()}' in coercion to 'logical(1)'" }
+                }
+                if nv.len() == 0 || nv.is_na(0) || nv.is_nan(0) {
+                    remove = true
+                } else if nv.kind == .Character {
+                    let txt = nv.text(0).trim()
+                    remove = !(txt is "FALSE" | "false" | "False" | "F")
+                } else {
+                    let im = if nv.kind == .Complex { nv.imag.get_cloned(0) ?? 0.0 } else { 0.0 }
+                    remove = nv.numeric_at(0) != 0.0 || im != 0.0
+                }
+            } else {
+                remove = true
+            }
+        }
+        let unknown = false
+        for i in 0..args.len() {
+            if skip[i] { continue }
+            let x = args[i].clone()
+            if x.kind == .Missing { fail Error { message: "argument ${i + 1} is empty" } }
+            if x.kind == .Null { continue }
+            if x.kind == .Environment {
+                if s.frames[x.id].locals.is_empty() { continue }
+                signal(mut s, "warning", "coercing argument of type 'environment' to logical")?
+                fail Error { message: "environments cannot be coerced to other types" }
+            }
+            if x.formal && x.s4 {
+                if x.attrs.lookup(".Data") is .Some(data) {
+                    x = data.clone()
+                } else {
+                    signal(mut s, "warning", "coercing argument of type 'S4' to logical")?
+                    fail Error { message: "no method for coercing this S4 class to a vector" }
+                }
+            }
+            if x.len() == 0 { continue }
+            if x.kind is .Double | .Character | .Raw | .Complex {
+                signal(mut s, "warning", "coercing argument of type '${storage_name(x.kind)}' to logical")?
+                x = coerce_vector(x, .Logical)
+            } else if x.kind == .Builtin {
+                let tname = if primitive_special(x.strings.get_cloned(0) ?? "") { "special" } else { "builtin" }
+                signal(mut s, "warning", "coercing argument of type '$tname' to logical")?
+                fail Error { message: "cannot coerce type '$tname' to vector of type 'logical'" }
+            } else if x.kind is .Closure | .ExternalPtr | .WeakRef {
+                let tname = storage_name(x.kind)
+                signal(mut s, "warning", "coercing argument of type '$tname' to logical")?
+                fail Error { message: "cannot coerce type '$tname' to vector of type 'logical'" }
+            } else if x.kind is .Symbol | .Language {
+                let tname = storage_name(x.kind)
+                signal(mut s, "warning", "coercing argument of type '$tname' to logical")?
+                fail Error { message: "'$tname' object cannot be coerced to type 'logical'" }
+            } else if x.kind == .Expression {
+                signal(mut s, "warning", "coercing argument of type 'expression' to logical")?
+                fail Error { message: "'list' object cannot be coerced to type 'logical'" }
+            } else if x.pairlist {
+                signal(mut s, "warning", "coercing argument of type 'pairlist' to logical")?
+                let lv = Value { kind: .Logical }
+                for item in x.items.clone() {
+                    if item.len() == 1 && (item.is_numeric() || item.kind is .Character | .Raw | .Complex) {
+                        let c = coerce_vector(item, .Logical)
+                        append_element(mut lv, c, 0)
+                    } else {
+                        fail Error { message: "'pairlist' object cannot be coerced to type 'logical'" }
+                    }
+                }
+                x = lv
+            } else if x.kind == .List {
+                signal(mut s, "warning", "coercing argument of type 'list' to logical")?
+                let lv = Value { kind: .Logical }
+                for item in x.items.clone() {
+                    if item.kind == .Null || item.kind is .Symbol | .Language | .Closure | .Builtin | .ExternalPtr {
+                        fail Error { message: "'list' object cannot be coerced to type 'logical'" }
+                    }
+                    if item.len() == 0 || item.kind == .List {
+                        append_na(mut lv)
+                    } else if item.len() == 1 && (item.is_numeric() || item.kind is .Character | .Raw | .Complex) {
+                        let c = coerce_vector(item, .Logical)
+                        append_element(mut lv, c, 0)
+                    } else {
+                        fail Error { message: "'list' object cannot be coerced to type 'logical'" }
+                    }
+                }
+                x = lv
+            }
+            for j in 0..x.len() {
+                if x.is_na(j) || x.is_nan(j) {
+                    if !remove { unknown = true }
+                    continue
+                }
+                if (x.nums[j] != 0.0) == decisive {
+                    s.visible = true
+                    return logical(decisive)
+                }
+            }
+        }
+        s.visible = true
+        if unknown { return missing(.Logical) }
+        return logical(!decisive)
+    }
+    if name == "chartr" && args.len() >= 2 {
+        for (idx, lbl) in [(0u64, "old"), (1u64, "new")] {
+            let v = args[idx]
+            if v.kind != .Character || v.len() == 0 || v.is_na(0) {
+                fail Error { message: "invalid '$lbl' argument" }
+            }
+            if v.len() > 1 {
+                signal(mut s, "warning", "argument '$lbl' has length > 1 and only the first element will be used")?
+            }
+        }
+    }
+    if name is "choose" | "lchoose" && args.len() >= 2 && args[1].is_numeric() {
+        for i in 0..args[1].len() {
+            if args[1].is_na(i) || args[1].is_nan(i) { continue }
+            let kv = args[1].numeric_at(i)
+            let rv = kv.round_ties_even()
+            if kv.is_finite() && (kv - rv).abs() > 1e-7 * kv.abs().max(1.0) {
+                let rtxt = if rv == 0.0 && kv < 0.0 { "-0" } else { "${rv.to_i64()}" }
+                signal(mut s, "warning", "'k' (${std.text.fmt_f64_fixed_ties_even(kv, 2)}) must be integer, rounded to $rtxt")?
+            }
+        }
+    }
+    if name is "abs" | "sign" | "sqrt" | "floor" | "ceiling" | "trunc" | "round" | "signif" |
+        "exp" | "expm1" | "log" | "log1p" | "log10" | "log2" | "sin" | "cos" | "tan" |
+        "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" |
+        "gamma" | "lgamma" | "digamma" | "trigamma" | "cumsum" | "cumprod" | "cummax" | "cummin" &&
+        !args.is_empty() && args[0].classes.contains("factor") {
+        let call = if s.current_call is .Some(cid) && cid < s.code.len() {
+            let items: Vec<Value> = [symbol("Math.factor")]
+            for ai in 1..s.code[cid].args.len() {
+                items.push(quoted(mut s, env, s.code[cid].args[ai], "quote", 0)?)
+            }
+            deparse_value(as_call(move items, [])?)
+        } else { "Math.factor(x)" }
+        fail Error { message: "‘$name’ not meaningful for factors", call }
+    }
+    if name == "relevel" && !args.is_empty() && args[0].classes.contains("factor") {
+        let call = if s.current_call is .Some(cid) && cid < s.code.len() {
+            let items: Vec<Value> = [symbol("relevel.factor")]
+            for ai in 1..s.code[cid].args.len() {
+                items.push(quoted(mut s, env, s.code[cid].args[ai], "quote", 0)?)
+            }
+            deparse_value(as_call(move items, [])?)
+        } else { "relevel.factor(x)" }
+        return factor_builtin(name, args, names) catch {
+            Error { message, .. } => fail Error { message, call }
+        }
+    }
+    if name is "basename" | "dirname" && !args.is_empty() {
+        if args[0].kind != .Character { fail Error { message: "a character vector argument expected" } }
+        let expanded = args[0].clone()
+        for i in 0..expanded.len() {
+            if !expanded.is_na(i) && expanded.strings[i].starts_with("~") {
+                expanded.strings[i] = expand_home(s.heap.files, expanded.strings[i])
+            }
+        }
+        let fixed = args.clone()
+        fixed[0] = move expanded
+        let .Some(v) = vectors(name, fixed, names)? else { fail Error { message: "unimplemented '$name'" } }
+        s.visible = true
+        return v
+    }
+    if (name is "formatC" | "prettyNum") && !args.is_empty() && args[0].is_numeric() && argument(names,"zero.print",std.u64.MAX) is .Some(k) &&
+        args[k].kind==.Character && args[k].len()==1 && !io_flag(args,names,"replace.zero",std.u64.MAX,name=="formatC") {
+        let width=numeric_arg(args,names,"width",2,1.0).abs()
+        for i in 0..args[0].len() {
+            if !args[0].is_na(i) && args[0].numeric_at(i)==0.0 && args[k].text(0).char_count().to_f64()>width {
+                signal(mut s,"warning","'zero.print' is truncated to fit into formatted zeros; consider 'replace=TRUE'")?
+                break
+            }
+        }
+    }
+    if name == "structure" {
+        let has_dep = false
+        for key in names {
+            if key is ".Names" | ".Dim" | ".Dimnames" | ".Tsp" | ".Label" { has_dep = true; break }
+        }
+        if has_dep {
+            let msg = "use of .Dim, .Dimnames, .Names, .Tsp or .Label in structure() is deprecated"
+            let cond = simple_condition("warning", string(msg), Value {})
+            cond.classes = ["deprecatedWarning", "warning", "condition"]
+            signal_resumable(mut s, cond, true, msg, Value {}, false)?
+        }
+    }
+    if name is "[<-" | "[[<-" && args.len() >= 3 && args[0].classes.contains("factor") {
+        let lvls = args[0].levels
+        let rhs = args[args.len() - 1]
+        let bad = false
+        for i in 0..rhs.len() {
+            if !rhs.is_na(i) && !lvls.contains(factor_label(rhs, i)) {
+                bad = true
+                break
+            }
+        }
+        if bad {
+            let loc = Value {}
+            if s.current_call is .Some(cid) && cid < s.code.len() {
+                let items: Vec<Value> = [symbol("[<-.factor"), symbol("*tmp*")]
+                let nm_list: Vec<str> = ["", ""]
+                for ai in 2..s.code[cid].args.len() {
+                    items.push(quoted(mut s, env, s.code[cid].args[ai], "quote", 0)?)
+                    let tag = s.code[cid].names.get_cloned(ai - 1) ?? ""
+                    nm_list.push(if ai + 1 == s.code[cid].args.len() && tag.is_empty() { "value" } else { tag })
+                }
+                loc = as_call(move items, move nm_list)?
+            }
+            let msg = "invalid factor level, NA generated"
+            let cond = simple_condition("warning", string(msg), loc.clone())
+            signal_resumable(mut s, cond, true, msg, loc, false)?
+        }
+    }
+    if name is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "==" | "!=" | "<" | "<=" | ">" | ">=" &&
+        !args.is_empty() && (args[0].classes.contains("factor") || (args.len() >= 2 && args[1].classes.contains("factor"))) {
+        let ordered = args[0].classes.contains("ordered") || (args.len() >= 2 && args[1].classes.contains("ordered"))
+        let n = if args.len() == 1 { args[0].len() }
+            else if args[0].len() == 0 || args[1].len() == 0 { 0u64 }
+            else { std.num.max(args[0].len(), args[1].len()) }
+        if !ordered && args.len() == 2 && (name is "==" | "!=") {
+            // Ops.factor converts its left factor to labels first. For
+            // a scalar this enables the right factor's character fast path
+            // unless one of its levels represents NA.
+            if args[0].classes.contains("factor") && args[1].classes.contains("factor") &&
+                !(args[0].len()==1 && args[1].missing_level.is_none()) {
+                let l1 = args[0].levels.clone()
+                let l2 = args[1].levels.clone()
+                let same = l1.len() == l2.len()
+                if same {
+                    for a in 1..l1.len() {
+                        let key = l1[a].clone()
+                        let j = a
+                        while j > 0 && l1[j - 1] > key { l1[j] = l1[j - 1].clone(); j -= 1 }
+                        l1[j] = key
+                    }
+                    for a in 1..l2.len() {
+                        let key = l2[a].clone()
+                        let j = a
+                        while j > 0 && l2[j - 1] > key { l2[j] = l2[j - 1].clone(); j -= 1 }
+                        l2[j] = key
+                    }
+                    same = l1 == l2
+                }
+                if !same {
+                    fail Error { message: "level sets of factors are different" }
+                }
+            }
+            let out = Value { kind: .Logical }
+            for i in 0..n {
+                let ia = i % args[0].len()
+                let ib = i % args[1].len()
+                if args[0].is_na(ia) || args[1].is_na(ib) { append_na(mut out); continue }
+                let sa = factor_label(args[0], ia)
+                let sb = factor_label(args[1], ib)
+                let eq = sa == sb
+                out.nums.push(if (name == "==") == eq { 1.0 } else { 0.0 })
+            }
+            s.visible = true
+            return out
+        }
+        if !(ordered && args.len() == 2 && (name is "==" | "!=" | "<" | "<=" | ">" | ">=")) {
+            let cls_fn = if ordered { "Ops.ordered" } else { "Ops.factor" }
+            let msg = if ordered { "'$name' is not meaningful for ordered factors" }
+                else { "‘$name’ not meaningful for factors" }
+            let loc = Value {}
+            if s.current_call is .Some(cid) && cid < s.code.len() {
+                let items: Vec<Value> = [symbol(cls_fn)]
+                for ai in 1..s.code[cid].args.len() {
+                    items.push(quoted(mut s, env, s.code[cid].args[ai], "quote", 0)?)
+                }
+                loc = as_call(move items, [])?
+            }
+            let cond = simple_condition("warning", string(msg), loc.clone())
+            signal_resumable(mut s, cond, true, msg, loc, false)?
+            let out = Value { kind: .Logical }
+            for _ in 0..n { append_na(mut out) }
+            s.visible = true
+            return out
+        }
+    }
+    if (name is "as.character" | "print" | "print.default") && !args.is_empty() && args[0].classes.contains("factor") {
+        let f = args[0]
+        if f.kind != .Integer { fail Error { message: "malformed factor" } }
+        for i in 0..f.len() {
+            if f.is_na(i) { continue }
+            let code = f.nums[i]
+            if code < 1.0 || code > f.levels.len().to_f64() || code != code.trunc() {
+                fail Error { message: "malformed factor" }
+            }
+        }
+    }
+    if name is "row.names<-" | "rownames<-" && args.len() >= 2 && args[0].classes.contains("data.frame") && args[1].kind != .Null {
+        let data = args[1]
+        if data.len() == frame_rows(args[0]) {
+            let has_na = false
+            for i in 0..data.len() { if data.is_na(i) || data.is_nan(i) { has_na = true; break } }
+            if !has_na {
+                let seen: Set<str> = Set.new()
+                let dups: Vec<str> = []
+                for i in 0..data.len() {
+                    let k = data.text(i)
+                    if !seen.insert(k.clone()) && !dups.contains(k) { dups.push(move k) }
+                }
+                if !dups.is_empty() {
+                    let quoted_dups: Vec<str> = []
+                    for d in dups { quoted_dups.push("'$d'") }
+                    let msg = if quoted_dups.len() == 1 {
+                        "non-unique value when setting 'row.names': ${quoted_dups[0]}"
+                    } else {
+                        "non-unique values when setting 'row.names': ${std.text.join(quoted_dups, ", ")}"
+                    }
+                    signal(mut s, "warning", msg)?
+                }
+            }
+        }
+    }
+    if name == "complex" {
+        let bad = false
+        for i in 0..args.len() {
+            let lbl = names.get_cloned(i) ?? ""
+            if lbl is "" | "length.out" | "real" | "imaginary" | "modulus" | "argument" {
+                if args[i].kind == .Character {
+                    for j in 0..args[i].len() {
+                        if args[i].is_na(j) { continue }
+                        let t = args[i].text(j).trim()
+                        if (try std.num.parse_f64(t)).is_err() { bad = true; break }
+                    }
+                }
+            }
+            if bad { break }
+        }
+        if bad { signal(mut s, "warning", "NAs introduced by coercion")? }
+    }
+    if name == "as.character" && !args.is_empty() && args[0].classes.contains("unit") {
+        let u = (args[0].attrs.lookup("unit") ?? string("")).text(0)
+        let out = Value { kind: .Character }
+        for i in 0..args[0].len() {
+            out.strings.push("${args[0].text(i)}$u")
+        }
+        s.visible = true
+        return out
+    }
+    if name == "as.character" && !args.is_empty() && args[0].classes.contains("condition") {
+        return condition_builtin(mut s,env,name,args,names)?
+    }
+    if name == "is.na" && !args.is_empty() && args[0].kind == .Builtin && primitive_special(args[0].strings.get_cloned(0) ?? "") {
+        let loc = as_call([symbol("is.na"), symbol("alias")], [])?
+        let msg = "is.na() applied to non-(list or vector) of type 'special'"
+        let cond = simple_condition("warning", string(msg), loc.clone())
+        signal_resumable(mut s, cond, true, msg, loc, false)?
+    }
+    if name == "is.na" && !args.is_empty() && args[0].kind == .Expression {
+        let loc = as_call([symbol("is.na"), symbol("x")], [])?
+        let msg = "is.na() applied to non-(list or vector) of type 'expression'"
+        let cond = simple_condition("warning", string(msg), loc.clone())
+        signal_resumable(mut s, cond, true, msg, loc, false)?
+    }
+    if name == "rank" && !args.is_empty() && args[0].kind == .Expression {
+        let loc = as_call([symbol("is.na"), symbol("x")], [])?
+        let msg = "is.na() applied to non-(list or vector) of type 'expression'"
+        let cond = simple_condition("warning", string(msg), loc.clone())
+        signal_resumable(mut s, cond, true, msg, loc, false)?
+    }
+    if name == "cbind" && !args.is_empty() {
+        let all_series=true
+        for a in args { if !a.classes.contains("ts") { all_series=false; break } }
+        if all_series { return join_series(args,names,false)? }
+        let any_df = false
+        for a in args { if a.classes.contains("data.frame") { any_df = true; break } }
+        if any_df {
+            let nrows: u64 = 0
+            let row_names = Value {}
+            let cols: Vec<Value> = []
+            let col_names: Vec<str> = []
+            for i in 0..args.len() {
+                if (names.get_cloned(i) ?? "") == "deparse.level" { continue }
+                let a = args[i]
+                if a.classes.contains("data.frame") {
+                    let r = frame_rows(a)
+                    if nrows == 0 { nrows = r; row_names = a.attrs.lookup("row.names") ?? Value {} }
+                    else if r != nrows { fail Error { message: "arguments imply differing number of rows: $nrows, $r" } }
+                    for j in 0..a.items.len() {
+                        cols.push(a.items[j].clone())
+                        col_names.push(a.names.get_cloned(j) ?? "V${cols.len()}")
+                    }
+                } else if a.kind != .Null {
+                    cols.push(a.clone())
+                    let nm = names.get_cloned(i) ?? ""
+                    col_names.push(if nm.is_empty() { "V${cols.len()}" } else { nm })
+                }
+            }
+            let out = build_data_frame(cols, col_names)?
+            if row_names.kind != .Null { out.attrs.insert("row.names", move row_names) }
+            if cols.is_empty() { out.empty_names = true }
+            return out
+        }
+    }
+    if (name is "rbind" | "rbind.data.frame") && !args.is_empty() {
+        let any_df = false
+        for a in args { if a.classes.contains("data.frame") { any_df = true; break } }
+        if name=="rbind.data.frame" && !any_df {
+            let labels: Vec<str> = []
+            let columns: Vec<Value> = []
+            for i in 0..args.len() {
+                let tag = names.get_cloned(i) ?? ""
+                if tag is "deparse.level" | "make.row.names" | "stringsAsFactors" | "factor.exclude" { continue }
+                labels.push(if tag.is_empty() { deparse_value(args[i]) } else { tag })
+                columns.push(args[i].clone())
+            }
+            return data_frame_raw(columns,labels,false)?
+        }
+        if any_df {
+            let col_names: Vec<str> = []
+            let cols: Vec<Value> = []
+            let total_rows: u64 = 0
+            for i in 0..args.len() {
+                if (names.get_cloned(i) ?? "") is "deparse.level" | "make.row.names" | "stringsAsFactors" | "factor.exclude" { continue }
+                let a = args[i]
+                if a.kind == .Null { continue }
+                if a.classes.contains("data.frame") {
+                    let r = frame_rows(a)
+                    if a.items.is_empty() && r == 0 { continue }
+                    if cols.is_empty() {
+                        for j in 0..a.items.len() {
+                            col_names.push(a.names.get_cloned(j) ?? "V${j + 1}")
+                            cols.push(a.items[j].clone())
+                        }
+                        total_rows = r
+                    } else {
+                        if a.items.len() != cols.len() {
+                            fail Error { message: "numbers of columns of arguments do not match" }
+                        }
+                        if r == 0 { continue }
+                        for j in 0..cols.len() {
+                            let ci = name_index(a.names, col_names[j], false)
+                            let src = if ci != NA_INDEX { a.items[ci] } else { a.items[j] }
+                            cols[j] = rbind_column(cols[j].clone(), src.clone())?
+                        }
+                        total_rows += r
+                    }
+                } else if a.dim.len() == 2 {
+                    let (nr, nc) = matrix_shape(a)?
+                    if cols.is_empty() {
+                        for j in 0..nc {
+                            let col = Value { kind: a.kind }
+                            for ri in 0..nr { append_element(mut col, a, ri + j * nr) }
+                            col_names.push("V${j + 1}")
+                            cols.push(move col)
+                        }
+                        total_rows = nr
+                    } else {
+                        if nc != cols.len() {
+                            fail Error { message: "numbers of columns of arguments do not match" }
+                        }
+                        if nr == 0 { continue }
+                        for j in 0..nc {
+                            let col = Value { kind: a.kind }
+                            for ri in 0..nr { append_element(mut col, a, ri + j * nr) }
+                            cols[j] = rbind_column(cols[j].clone(), col)?
+                        }
+                        total_rows += nr
+                    }
+                } else {
+                    if a.len() == 0 { continue }
+                    if cols.is_empty() {
+                        for j in 0..a.len() {
+                            col_names.push("V${j + 1}")
+                            cols.push(a.at(j))
+                        }
+                        total_rows = 1
+                    } else {
+                        if cols.len()%a.len()!=0 { signal(mut s,"warning","number of columns of result is not a multiple of vector length (arg ${i+1})")? }
+                        for j in 0..cols.len() {
+                            let item = a.at(j % a.len())
+                            cols[j] = rbind_column(cols[j].clone(), item)?
+                        }
+                        total_rows += 1
+                    }
+                }
+            }
+            if argument(names,"factor.exclude",std.u64.MAX) is .Some(k) && args[k].len()==1 && args[k].is_na(0) {
+                for col in mut cols {
+                    if col.missing_level is .Some(missing) && missing<col.levels.len() {
+                        let _ = col.levels.remove(missing) ?? ""
+                        col.missing_level = .None
+                        for j in 0..col.len() {
+                            if col.is_na(j) { continue }
+                            if col.nums[j] == (missing+1).to_f64() { col.mark_na(j) }
+                            else if col.nums[j] > (missing+1).to_f64() { col.nums[j] -= 1.0 }
+                        }
+                    }
+                }
+            }
+            let out = build_data_frame(cols, col_names)?
+            out.attrs.insert("row.names", bound_row_names(args,names,total_rows))
+            return out
+        }
+        let columns: u64 = 0
+        for arg in args {
+            if arg.dim.len()==2 { columns=arg.dim[1]; break }
+            columns=std.num.max(columns,arg.len())
+        }
+        for i in 0..args.len() {
+            let part=args[i]
+            if part.dim.len()!=2 && part.len()>0 && columns%part.len()!=0 {
+                signal(mut s,"warning","number of columns of result is not a multiple of vector length (arg ${i+1})")?
+                break
+            }
+        }
+    }
+    if name == "sprintf" && args.len() >= 2 && args[0].kind == .Character && args[0].len() > 0 {
+        let coerced = args.clone()
+        // Determine each argument slot's conversion code from fmt[0] so S3
+        // as.character / as.double dispatch runs BEFORE recycling length calc.
+        let fmt = args[0].text(0)
+        let cur: u64 = 0
+        let next_idx: u64 = 1
+        while cur < fmt.len() {
+            let st = fmt.find_from("%", cur) ?? fmt.len()
+            if st == fmt.len() { break }
+            cur = st + 1
+            if cur < fmt.len() && fmt.byte(cur) == '%' { cur += 1; continue }
+            let idx = next_idx
+            let num_start = cur
+            let pos_val: u64 = 0
+            while cur < fmt.len() && std.text.is_ascii_digit(fmt.byte(cur)) {
+                pos_val = pos_val * 10 + (fmt.byte(cur) - '0').to_u64()
+                cur += 1
+            }
+            if cur < fmt.len() && fmt.byte(cur) == '$' { idx = pos_val; cur += 1 }
+            else { cur = num_start; next_idx += 1 }
+            while cur < fmt.len() && !std.text.is_ascii_alpha(fmt.byte(cur)) { cur += 1 }
+            if cur >= fmt.len() { break }
+            let code = fmt.byte(cur)
+            cur += 1
+            if idx == 0 || idx >= coerced.len() { continue }
+            let av = coerced[idx]
+            if code == 's' && !av.classes.is_empty() {
+                coerced[idx] = builtin(mut s, env, "as.character", [av.clone()], [""])?
+            } else if code != 's' && !av.classes.is_empty() && av.kind == .List {
+                coerced[idx] = builtin(mut s, env, "as.double", [av.clone()], [""])?
+            }
+        }
+        let max_len: u64 = 0
+        let any_empty = false
+        for av in coerced {
+            if av.len() == 0 { any_empty = true; break }
+            max_len = std.num.max(max_len, av.len())
+        }
+        let divisible = !any_empty && max_len > 0
+        if divisible {
+            for av in coerced {
+                if max_len % av.len() != 0 { divisible = false; break }
+            }
+        }
+        if divisible {
+            for row in 0..max_len {
+                let rfmt = coerced[0].text(row % coerced[0].len())
+                if coerced[0].is_na(row % coerced[0].len()) { continue }
+                let rc: u64 = 0
+                let rnext: u64 = 1
+                while rc < rfmt.len() {
+                    let st = rfmt.find_from("%", rc) ?? rfmt.len()
+                    if st == rfmt.len() { break }
+                    rc = st + 1
+                    if rc < rfmt.len() && rfmt.byte(rc) == '%' { rc += 1; continue }
+                    let num_start = rc
+                    let pos_val: u64 = 0
+                    while rc < rfmt.len() && std.text.is_ascii_digit(rfmt.byte(rc)) {
+                        pos_val = pos_val * 10 + (rfmt.byte(rc) - '0').to_u64()
+                        rc += 1
+                    }
+                    let idx = rnext
+                    if rc < rfmt.len() && rfmt.byte(rc) == '$' { idx = pos_val; rc += 1 }
+                    else { rc = num_start; rnext += 1 }
+                    while rc < rfmt.len() && (rfmt.byte(rc) is '-' | '+' | ' ' | '0' | '#') { rc += 1 }
+                    while rc < rfmt.len() && std.text.is_ascii_digit(rfmt.byte(rc)) { rc += 1 }
+                    if rc < rfmt.len() && rfmt.byte(rc) == '.' {
+                        rc += 1
+                        if rc < rfmt.len() && rfmt.byte(rc) == '*' {
+                            rc += 1
+                            idx = rnext
+                            rnext += 1
+                        } else {
+                            while rc < rfmt.len() && std.text.is_ascii_digit(rfmt.byte(rc)) { rc += 1 }
+                        }
+                    }
+                    if rc >= rfmt.len() { break }
+                    let rcode = rfmt.byte(rc)
+                    rc += 1
+                    if rcode == 's' && rc - st > 2 && idx > 0 && idx < coerced.len() {
+                        let av = coerced[idx]
+                        let ai = row % av.len()
+                        if av.kind == .Character && !av.is_na(ai) && value_raw_bytes(av, ai).len() > 8191 {
+                            signal(mut s, "warning", "likely truncation of character string to 8191 characters")?
+                        }
+                    }
+                }
+            }
+        }
+        return sprintf(coerced)?
+    }
+    if name=="format" && !args.is_empty() && args[0].kind is .Closure | .Builtin {
+        let text=dput_formatted(args[0],60)
+        return Value { kind:.Character,strings:text.split("\n") }
+    }
+    if (name is "print" | "format") && !args.is_empty() && args[0].classes.contains("object_size") {
+        return size_builtin(mut s,"$name.object_size",args,names)?
+    }
+    if name == "c" && !args.is_empty() && args[0].s4 { return named_list(args,names)? }
+    let group = if is_package_version_dispatch(name,args) { PrimitiveGroup.Packages }
+        else if is_learning_dispatch(name,args) { PrimitiveGroup.Learning }
+        else if is_series_dispatch(name,args) { PrimitiveGroup.Series }
+        else if is_calendar_dispatch(name,args) { PrimitiveGroup.Calendar } else { op }
+    if name == "cut" && !args.is_empty() && args[0].classes.contains("dendrogram") {
+        return stats_extended_builtin(mut s, env, "cut.dendrogram", args, names)?
+    }
+    if name == "as.list" && !args.is_empty() && args[0].kind == .Environment {
+        return lookup_values(mut s,env,"as.list.environment",args,names)?
+    }
+    if name == "as.list" && !args.is_empty() && args[0].kind is .Closure | .Builtin {
+        return function_list(mut s,args[0])?
+    }
+    if name == "names" && args.len() == 1 && args[0].kind == .Environment && args[0].id < s.frames.len() {
+        return Value { kind: .Character, strings: env_binding_names(s, args[0].id, true) }
+    }
+    if name == "length" && args.len() == 1 && args[0].kind == .Environment && args[0].id < s.frames.len() {
+        return integer(env_binding_names(s, args[0].id, true).len().to_i64())
+    }
+    if name == "identical" { return session_identical(s,args,names) }
+    let consumes_random = name is "kmeans" | "jitter"
+    if consumes_random { import_random(mut s)? }
+    defer { if consumes_random { export_random(mut s) } }
+    let result = match group {
+        .TableMethod => {
+            if deprecated_frame_method(name) { signal(mut s,"warning","'$name' is deprecated. Use 'as.data.frame.vector' instead.")? }
+            if (name is "AIC" | "BIC") && args.len() > 1 {
+                return information_criteria(mut s,env,name,args,names)?
+            }
+            return table_method(name,args,names)?
+        }
+        .Inspection => return inspection_builtin(mut s,env,name,args,names)?
+        .Standard => return standard_builtin(mut s,env,name,args,names)?
+        .Resource => return resource_builtin(mut s,env,name,args,names)?
+        .SexpTools => return sexp_builtin(mut s,env,name,args,names)?
+        .Series => {
+            if name == "arima.sim" { return simulate_arima(mut s,args,names)? }
+            if !args.is_empty() && args[0].kind == .Environment && args[0].id < s.frames.len() {
+                let fid = args[0].id
+                let synced = args.clone()
+                synced[0].attrs = s.frames[fid].env_attrs.clone()
+                synced[0].classes = s.frames[fid].env_classes.clone()
+                synced[0].s4 = s.frames[fid].env_s4
+                let out = series_builtin(name, synced, names)?
+                if name.ends_with("<-") && out.kind == .Environment && out.id == fid {
+                    s.frames[fid].env_attrs = out.attrs.clone()
+                    s.frames[fid].env_classes = out.classes.clone()
+                    s.frames[fid].env_s4 = out.s4
+                }
+                return out
+            }
+            if name=="-" && args.len()==2 && args[0].classes.contains("ts") && args[1].classes.contains("ts") {
+                let a=series_axis(args[0])?
+                let b=series_axis(args[1])?
+                if a.first.max(b.first)>axis_end(a).min(axis_end(b))+1e-5/a.rate {
+                    signal(mut s,"warning","non-intersecting series")?
+                    if args[0].dim.len()==2 { return matrix_subset(args[0],Value { kind:.Integer },Value { kind:.Missing },false)? }
+                    return Value { kind:args[0].kind }
+                }
+            }
+            let result = series_builtin(name,args,names)?
+            if name=="window" && !args.is_empty() && !io_flag(args,names,"extend",5,false) {
+                let axis = series_axis(args[0])?
+                let first = series_point(series_arg(args,names,"start",1),axis.rate,axis.first)?
+                let last = series_point(series_arg(args,names,"end",2),axis.rate,axis_end(axis))?
+                if (axis.first-first)*axis.rate>1e-5 { signal(mut s,"warning","'start' value not changed")? }
+                if (last-axis_end(axis))*axis.rate>1e-5 { signal(mut s,"warning","'end' value not changed")? }
+            }
+            if (name is "acf" | "pacf" | "ccf") && !args.is_empty() && result.classes.contains("acf") {
+                let series = statistical_input(s,env,name,args[0])
+                model_add(mut result,"series",string(series))
+            }
+            return result
+        }
+        .Optimization => return optimizer_builtin(mut s,env,name,args,names)?
+        .Descriptive => {
+            let out = descriptive_builtin(mut s,env,name,args,names)?
+            if (name is "ecdf" | "stepfun") && s.current_call is .Some(cid) && cid < s.code.len() {
+                out.attrs.insert("call", quoted(mut s, env, cid, "quote", 0)?)
+            }
+            return out
+        }
+        .Calendar => {
+            let zone = s.heap.files.variables.lookup("TZ") ?? "UTC"
+            if zone.is_empty() { zone = "UTC" }
+            if !cal_finite(s.unix_time) { fail Error { message: "clock out of range" } }
+            let opt_digits_secs: Option<u64> = if s.options.get_view("digits.secs") is .Some(v) && v.is_numeric() && v.len() > 0 && !v.is_na(0) && v.numeric_at(0) >= 0.0 {
+                .Some(v.numeric_at(0).to_u64())
+            } else { .None }
+            return cal_call(name,args,names,zone,s.unix_time,opt_digits_secs)?
+        }
+        .Table => {
+            if name is "write.csv" | "write.csv2" {
+                for key in ["col.names", "append", "sep", "dec", "qmethod"] {
+                    if names.contains(key) {
+                        signal(mut s, "warning", "attempt to set '$key' ignored")?
+                    }
+                }
+            }
+            if name == "xtabs" && argument(names, "data", 1).is_none() && !args.is_empty() &&
+                args[0].kind == .Language && (args[0].items.len() is 2 | 3) && args[0].items[0].text(0) == "~" {
+                let has_lhs = args[0].items.len() == 3
+                let weights = if has_lhs {
+                    let lnode = install_language(mut s, args[0].items[1].clone(), 0)?
+                    eval(mut s, env, lnode)?
+                } else { Value {} }
+                let rhs = args[0].items[if has_lhs { 2 } else { 1 }].clone()
+                let term_nodes: Vec<Value> = []
+                let stack: Vec<Value> = [rhs]
+                while !stack.is_empty() {
+                    let cur = stack.pop() ?? Value {}
+                    if cur.kind == .Language && cur.items.len() == 3 && cur.items[0].text(0) == "+" {
+                        stack.push(cur.items[2].clone())
+                        stack.push(cur.items[1].clone())
+                    } else {
+                        term_nodes.push(cur)
+                    }
+                }
+                let cols: Vec<Value> = []
+                let labels: Vec<str> = []
+                for term in term_nodes {
+                    labels.push(deparse_value(term))
+                    let node = install_language(mut s, term, 0)?
+                    cols.push(eval(mut s, env, node)?)
+                }
+                let out = cross_counts(cols, labels, weights, io_flag(args, names, "na.rm", std.u64.MAX, false))?
+                out.classes = ["xtabs", "table"]
+                return out
+            }
+            let result = table_builtin(mut s.heap.files, name, args, names)?
+            if name=="xtabs" && io_flag(args,names,"sparse",std.u64.MAX,false) {
+                if result.dim.len()!=2 { fail Error { message:"sparse tables must have two dimensions" } }
+                register_matrix_classes(mut s)
+                return pack_matrix_data(mut s,result,.Some(true),false,true)?
+            }
+            if name is "merge" | "merge.data.frame" {
+                let seen: Set<str> = Set.new()
+                let duplicates: Vec<str> = []
+                for label in result.names {
+                    if !seen.insert(label.clone()) && !duplicates.contains(label) { duplicates.push(label.clone()) }
+                }
+                if !duplicates.is_empty() {
+                    let columns = std.text.join(duplicates,"', '")
+                    signal(mut s,"warning","column names '$columns' are duplicated in the result")?
+                }
+            }
+            if name.starts_with("write.") {
+                if result.kind is .Character { emit_output(mut s,result.text(0))? }
+                s.visible = false
+                return Value {}
+            }
+            return result
+        }
+        .Graphics => {
+            if name is "densCols" | "smoothScatter" { return density_scatter(mut s,env,name,args,names)? }
+            if name==".scatterPairs" { return scatter_pairs(mut s,env,args,names)? }
+            if name==".labRamp" { return lab_ramp(args)? }
+            if name=="par" && !(args.len()==1 && args[0].kind==.List) {
+                let filtered: Vec<Value> = []
+                let tags: Vec<str> = []
+                for i in 0..args.len() {
+                    let tag = names.get_cloned(i) ?? ""
+                    if tag.is_empty() && args[i].kind!=.Character {
+                        signal(mut s,"warning","argument ${i+1} does not name a graphical parameter")?
+                    } else {
+                        tags.push(tag.clone())
+                        filtered.push(args[i].clone())
+                    }
+                }
+                if filtered.len()!=args.len() {
+                    if filtered.is_empty() { return Value {} }
+                    return builtin(mut s,env,name,filtered,tags)?
+                }
+            }
+            if name == "pushViewport" && !args.is_empty() && args[0].classes.contains("viewport") {
+                let spec = args[0]
+                let cur_rot: f64 = if !s.device.current.grid_stack.is_empty() {
+                    s.device.current.grid_stack[s.device.current.grid_stack.len() - 1].angle
+                } else { 0.0 }
+                let add_ang: f64 = if name_index(spec.names, "angle", false) != NA_INDEX {
+                    let av = spec.items[name_index(spec.names, "angle", false)]
+                    if av.is_numeric() && av.len() > 0 && !av.is_na(0) { av.numeric_at(0) } else { 0.0 }
+                } else { 0.0 }
+                let total_rot = cur_rot + add_ang
+                let clip_on = false
+                let ci = name_index(spec.names, "clip", false)
+                if ci != NA_INDEX {
+                    let cv = spec.items[ci]
+                    if cv.kind == .Character && cv.len() > 0 && cv.text(0) == "on" { clip_on = true }
+                    else if cv.kind == .Logical && cv.len() > 0 && !cv.is_na(0) && cv.nums[0] != 0.0 { clip_on = true }
+                }
+                if clip_on && total_rot != 0.0 && total_rot != 90.0 && total_rot != 270.0 && total_rot != 360.0 {
+                    let loc = as_call([symbol("grid.Call.graphics"), symbol("C_setviewport"), symbol("vp"), logical(true)], [])?
+                    let cond = simple_condition("warning", string("cannot clip to rotated viewport"), loc.clone())
+                    signal_resumable(mut s, cond, true, "cannot clip to rotated viewport", loc, false)?
+                }
+            }
+            if name is "downViewport" | "seekViewport" && !args.is_empty() {
+                if name == "seekViewport" {
+                    s.device.current.views.clear()
+                    s.device.current.view_specs.clear()
+                    s.device.current.grid_stack.clear()
+                }
+                let is_path = args[0].classes.contains("vpPath")
+                let target = args[0].text(0)
+                let parts = target.split("::")
+                let warned = false
+                for part in parts {
+                    if part.is_empty() || (is_path && warned) { continue }
+                    let idx = s.device.current.grid_tree.len()
+                    while idx > 0 {
+                        idx -= 1
+                        let gf = s.device.current.grid_tree[idx]
+                        if gf.name == part {
+                            let ci = name_index(gf.spec.names, "clip", false)
+                            let clip_on = false
+                            if ci != NA_INDEX {
+                                let cv = gf.spec.items[ci]
+                                if cv.kind == .Character && cv.len() > 0 && cv.text(0) == "on" { clip_on = true }
+                                else if cv.kind == .Logical && cv.len() > 0 && !cv.is_na(0) && cv.nums[0] != 0.0 { clip_on = true }
+                            }
+                            if clip_on && gf.angle != 0.0 && gf.angle != 90.0 && gf.angle != 270.0 && gf.angle != 360.0 {
+                                warned = true
+                                let loc = if is_path {
+                                    as_call([symbol("grid.Call.graphics"), symbol("C_downvppath"), as_call([symbol("$$"), symbol("name"), symbol("path")], [])?, as_call([symbol("$$"), symbol("name"), symbol("name")], [])?, symbol("strict")], [])?
+                                } else {
+                                    as_call([symbol("grid.Call.graphics"), symbol("C_downviewport"), as_call([symbol("$$"), symbol("name"), symbol("name")], [])?, symbol("strict")], [])?
+                                }
+                                let cond = simple_condition("warning", string("cannot clip to rotated viewport"), loc.clone())
+                                signal_resumable(mut s, cond, true, "cannot clip to rotated viewport", loc, false)?
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+            if name == "plot" && argument(names, "type", 2) is .Some(ti) && args[ti].kind == .Character && args[ti].len() > 0 {
+                let raw = args[ti].text(0)
+                if raw.len() > 1 {
+                    let loc = as_call([symbol("plot.xy"), symbol("xy"), symbol("type"), symbol("...")], [])?
+                    let msg = "plot type '$raw' will be truncated to first character"
+                    let cond = simple_condition("warning", string(msg), loc.clone())
+                    signal_resumable(mut s, cond, true, msg, loc, false)?
+                    let ch = raw[0..1].clone()
+                    if !(ch is "p" | "l" | "b" | "o" | "s" | "S" | "h" | "n" | "t" | "c") {
+                        fail Error { message: "invalid plot type '$ch'", call: "plot.xy(xy, type, ...)" }
+                    }
+                    let fixed = args.clone()
+                    fixed[ti] = string(ch)
+                    let result = graphics_builtin(mut s.device, mut s.heap.files, name, fixed, names)?
+                    s.visible = graphics_visible(name, fixed, names)
+                    return result
+                }
+            }
+            if (name is "hist" | "hist.default") && !io_flag(args,names,"plot",std.u64.MAX,true) &&
+                io_flag(args,names,"warn.unused",std.u64.MAX,true) {
+                let unused:Vec<str> = []
+                for key in names {
+                    if !(key is "" | "x" | "breaks" | "nclass" | "plot" | "include.lowest" | "right" | "fuzz" | "warn.unused") {
+                        unused.push(message_quote(s,"sQuote",[string(key)],[""])?.text(0))
+                    }
+                }
+                if !unused.is_empty() { signal(mut s,"warning","argument(s) ${std.text.join(unused,", ")} not made use of")? }
+            }
+            if (name is "hist" | "hist.default") && argument(names, "breaks", 1) is .Some(bi) && args[bi].kind == .Character && args[bi].len() > 0 {
+                let rule = std.text.lower(args[bi].text(0))
+                let method = match rule {
+                    "sturges" => "nclass.Sturges"
+                    "scott" => "nclass.scott"
+                    "fd" | "freedman-diaconis" => "nclass.FD"
+                    _ => ""
+                }
+                if !method.is_empty() && argument(names, "x", 0) is .Some(xi) && args[xi].is_numeric() {
+                    if (try sample_data(args[xi], true)) is .Ok(hdata) && !hdata.is_empty() {
+                        sample_sort(mut hdata)
+                        let b = histogram_classes(method, hdata, 5.0).nums[0]
+                        if b > 2147483647.0 || !b.is_finite() {
+                            signal(mut s, "warning", "NAs introduced by coercion to integer range")?
+                        }
+                    }
+                }
+            }
+            if name == "hist" && argument(names,"breaks",1) is .Some(i) && args[i].kind is .Closure | .Builtin {
+                let .Some(x) = argument(names,"x",0) else { fail Error { message: "missing histogram data" } }
+                let resolved = args.clone()
+                resolved[i] = invoke_values(mut s,env,args[i],[args[x].clone()],[""])?
+                let result = graphics_builtin(mut s.device,mut s.heap.files,name,resolved,names)?
+                s.visible = graphics_visible(name,resolved,names)
+                return result
+            }
+            if (name is "plot" | "plot.default" | "lines" | "points" | "text") &&
+                !args.is_empty() && args[0].classes.contains("formula") {
+                let mf_args: Vec<Value> = [args[0].clone()]
+                let mf_names: Vec<str> = ["formula"]
+                let has_na_action = false
+                for i in 1..args.len() {
+                    let nm = names.get_cloned(i) ?? ""
+                    if nm is "data" | "subset" | "na.action" {
+                        mf_args.push(args[i].clone())
+                        mf_names.push(nm.clone())
+                        if nm == "na.action" { has_na_action = true }
+                    }
+                }
+                if !has_na_action {
+                    mf_args.push(string("na.pass"))
+                    mf_names.push("na.action")
+                }
+                let mf = formula_builtin(mut s, env, "model.frame", mf_args, mf_names)?
+                if !mf.items.is_empty() {
+                    let one = mf.items.len()==1
+                    let categorical = one && mf.items[0].classes.contains("factor")
+                    let draw = if categorical { "barplot" } else { name.clone() }
+                    let resolved_args: Vec<Value> = if categorical {
+                        let counts = vectors("table",[mf.items[0].clone()],[""])? ?? Value {}
+                        [counts]
+                    } else if one { [mf.items[0].clone()] }
+                    else { [mf.items[1].clone(), mf.items[0].clone()] }
+                    let resolved_names: Vec<str> = if categorical { ["height"] } else if one { ["x"] } else { ["x","y"] }
+                    for i in 1..args.len() {
+                        let nm = names.get_cloned(i) ?? ""
+                        if !(nm is "data" | "subset" | "na.action") {
+                            resolved_args.push(args[i].clone())
+                            resolved_names.push(nm)
+                        }
+                    }
+                    let result = graphics_builtin(mut s.device, mut s.heap.files, draw, resolved_args, resolved_names)?
+                    s.visible = graphics_visible(draw, resolved_args, resolved_names)
+                    return result
+                }
+            }
+            if (name is "boxplot" | "boxplot.default") &&
+                !args.is_empty() && args[0].classes.contains("formula") {
+                let mf_args: Vec<Value> = [args[0].clone()]
+                let mf_names: Vec<str> = ["formula"]
+                for i in 1..args.len() {
+                    let nm = names.get_cloned(i) ?? ""
+                    if nm is "data" | "subset" | "na.action" {
+                        mf_args.push(args[i].clone())
+                        mf_names.push(nm.clone())
+                    }
+                }
+                let mf = formula_builtin(mut s, env, "model.frame", mf_args, mf_names)?
+                if mf.items.len() >= 2 {
+                    let grouped = vectors("split", [mf.items[0].clone(), mf.items[1].clone()], ["x", "f"])? ?? Value {}
+                    let resolved_args: Vec<Value> = [grouped]
+                    let resolved_names: Vec<str> = ["x"]
+                    for i in 1..args.len() {
+                        let nm = names.get_cloned(i) ?? ""
+                        if !(nm is "data" | "subset" | "na.action") {
+                            resolved_args.push(args[i].clone())
+                            resolved_names.push(nm)
+                        }
+                    }
+                    let result = graphics_builtin(mut s.device, mut s.heap.files, name, resolved_args, resolved_names)?
+                    s.visible = graphics_visible(name, resolved_args, resolved_names)
+                    return result
+                }
+            }
+            if (name is "plot.new" | "frame" | "grid.newpage") && !s.device.active {
+                if s.options.lookup("device") is .Some(dev_opt) && dev_opt.kind is .Closure | .Builtin {
+                    let _ = invoke_values(mut s, env, dev_opt, [], [])?
+                    if !s.device.active { fail Error { message: "unable to start device" } }
+                }
+            }
+            let result = graphics_builtin(mut s.device, mut s.heap.files, name, args, names)?
+            s.visible = graphics_visible(name,args,names)
+            return result
+        }
+        .Streams => return stream_builtin(mut s,env,name,args,names)?
+        .Learning => return learning_builtin(mut s,env,name,args,names)?
+        .File => {
+            if name == "file.copy" {
+                let fi = argument(names, "from", 0)
+                let ti = argument(names, "to", 1)
+                if fi is .Some(fidx) && ti is .Some(tidx) && args[fidx].kind == .Character && args[tidx].kind == .Character {
+                    let from_v = args[fidx]
+                    let to_v = args[tidx]
+                    let as_dir = to_v.len() == 1 && !to_v.is_na(0) && directory_exists(s.heap.files, to_v.strings[0])
+                    let rec_idx = argument(names, "recursive", 3)
+                    let rec_is_na = rec_idx is .Some(k) && args[k].kind == .Logical && args[k].len() > 0 && args[k].is_na(0)
+                    let rec = !rec_is_na && io_flag(args, names, "recursive", 3, false)
+                    if rec && !as_dir {
+                        signal(mut s, "warning", "'recursive' will be ignored as 'to' is not a single existing directory")?
+                    }
+                    if !rec && !rec_is_na && !as_dir {
+                        let any_dir = false
+                        for i in 0..from_v.len() {
+                            if !from_v.is_na(i) && directory_exists(s.heap.files, from_v.strings[i]) {
+                                any_dir = true
+                                break
+                            }
+                        }
+                        if any_dir {
+                            let ov_idx = argument(names, "overwrite", 2)
+                            let ov = ov_idx is .Some(k) && args[k].kind == .Logical && args[k].len() > 0 && !args[k].is_na(0) && args[k].nums[0] != 0.0
+                            let target_file = to_v.len() == 1 && !to_v.is_na(0) && entry_id(s.heap.files, canonical(s.heap.files, to_v.strings[0])) is .Some(tid) && !s.heap.files.entries[tid].directory
+                            if ov && target_file {
+                                signal(mut s, "warning", "cannot overwrite a non-directory with a directory")?
+                            } else if !(ov && target_file) {
+                                signal(mut s, "warning", "directories are omitted unless 'recursive = TRUE'")?
+                            }
+                        }
+                    }
+                }
+            }
+            let x = stream_file(mut s,name,args,names)?
+            if name is "Sys.setenv" | "Sys.unsetenv" | "writeLines" | "writeChar" | "close" | "close.connection" | "closeAllConnections" | "open" | "flush" |
+                "unlink" | "dir.create" | "setwd" | "Sys.chmod" | "Sys.setFileTime" || (name == "writeBin" && x.kind is .Null) {
+                s.visible = false
+            }
+            return x
+        }
+        .Serialization => return persistence(mut s, env, name, args, names)?
+        .Restarts => return restart_builtin(mut s,env,name,args,names)?
+        .Dots => return dots_builtin(mut s,env,name,args)?
+        .Modify => {
+            if args.len() < 2 { fail Error { message: "missing list" } }
+            return merge_named_list(args[0],args[1],io_flag(args,names,"keep.null",2,false))?
+        }
+        .Memory => return memory_builtin(mut s,name,args,names)?
+        .Primitive => {
+            if name == "geterrmessage" { return s.last_error.clone() }
+            let key = io_string(args,names,"name",0,"")
+            if (key is "eval" | "options" | "cbind" | "do.call") || (!is_builtin(key) && !is_special(key)) {
+                fail Error { message: "no such primitive function" }
+            }
+            return Value { kind: .Builtin, strings: [key] }
+        }
+        .Search => {
+            if name == "detach" { return package_detach(mut s,args,names)? }
+            return search_builtin(mut s,name,args,names)?
+        }
+        .Compiler => {
+            if name == "cmpfile" { return compile_file(mut s,args,names)? }
+            if name == "loadcmp" { return load_compiled_file(mut s,args,names)? }
+            if name is "compilePKGS" | "getCompilerOption" | "setCompilerOptions" {
+                return compiler_settings(mut s,name,args,names)?
+            }
+            return compiler_apply(mut s,name,args,names)?
+        }
+        .Packages => return package_builtin(mut s,env,name,args,names)?
+        .Binding => return binding_builtin(mut s,name,args)?
+        .Stack => return stack_builtin(mut s,env,name,args)?
+        .Classes => return class_builtin(mut s,env,name,args,names)?
+        .Options => return option_builtin(mut s, name, args, names)?
+        .Equality => return equal_dispatch(mut s,args,names)?
+        .Loader => {
+            if name is "dyn.load" | "dyn.unload" { return load_library(mut s,name,args,names)? }
+            return routine_query(s,name,args,names)?
+        }
+        .Formula => return formula_builtin(mut s, env, name, args, names)?
+        .Reflection => return reflection_builtin(mut s,env,name,args,names)?
+        .Language => return language_builtin(mut s, env, name, args, names)?
+        .Random => return random_with_conditions(mut s, name, args, names)?
+        .Numeric => {
+            if name is "sum" | "min" | "max" | "prod" | "all" | "any" | "range" {
+                let seen=false
+                for tag in names {
+                    if tag!="na.rm" { continue }
+                    if seen {
+                        let msg="formal argument \"na.rm\" matched by multiple actual arguments"
+                        return report_error(mut s,string(msg),Value {},Error {message:msg})?
+                    }
+                    seen=true
+                }
+            }
+            if name=="kappa" && !io_flag(args,names,"exact",1,false) {
+                let norm=string_arg(args,names,"norm",2,"1")
+                if !(norm is "1" | "O" | "o" | "I" | "i") {
+                    signal(mut s,"warning","norm=\"$norm\" not available here; using norm=\"1\"")?
+                }
+            }
+            if name==":" && args.len()==2 && !(args[0].classes.contains("factor") && args[1].classes.contains("factor")) {
+                if args[0].len()==0 || args[1].len()==0 { fail Error { message:"argument of length 0" } }
+                let n=if args[0].len()>1 { args[0].len() } else { args[1].len() }
+                if n>1 {
+                    let check=s.heap.files.variables.lookup("_R_CHECK_LENGTH_COLON_") ?? ""
+                    if std.text.lower(check) is "true" | "yes" | "t" | "1" { fail Error { message:"numerical expression has length > 1" } }
+                    signal(mut s,"warning","numerical expression has $n elements: only the first used")?
+                    return math_sequence(":",[args[0].at(0),args[1].at(0)],["",""])?
+                }
+            }
+            if name == "seq_along" && args.len() == 1 && !args[0].classes.is_empty() {
+                if args[0].classes.contains("POSIXlt") {
+                    return math_sequence("seq_len", [integer(cal_lt_length(args[0]).to_i64())], [""])?
+                }
+                if builtin_dispatch(mut s, env, "length", args, names)? is .Some(len_val) {
+                    return math_sequence("seq_len", [len_val], [""])?
+                }
+            }
+            if name is "digamma" | "trigamma" | "psigamma" { return psi_with_conditions(mut s,name,args,names)? }
+            if (name is "==" | "!=" | "<" | "<=" | ">" | ">=") && args.len() == 2 &&
+                (args[0].kind is .List | .Expression || args[1].kind is .List | .Expression) &&
+                !(args[0].classes.contains("data.frame") || args[1].classes.contains("data.frame")) &&
+                !args[0].pairlist && !args[1].pairlist &&
+                !(args[0].kind is .List | .Expression && args[1].kind is .List | .Expression) {
+                let l0 = args[0].len()
+                let l1 = args[1].len()
+                if l0 > 0 && l1 > 0 && (if l0 > l1 { l0 % l1 } else { l1 % l0 }) != 0 {
+                    signal(mut s, "warning", "longer object length is not a multiple of shorter object length")?
+                }
+            }
+            if name is "predict" | "predict.lm" | "predict.glm" && !args.is_empty() && args[0].classes.contains("lm") &&
+                args[0].names.contains("terms") && argument(names,"newdata",1) is .Some(i) {
+                let resolved = args.clone()
+                let design = prediction_matrix(mut s,env,args[0],args[i])?
+                prediction_rank_policy(mut s,args[0],mut design,args,names)?
+                resolved[i] = move design
+                if args[i].classes.contains("data.frame") {
+                    let n_new = frame_rows(args[i])
+                    let n_found = if resolved[i].dim.is_empty() { resolved[i].len() } else { resolved[i].dim[0] }
+                    if n_new != n_found {
+                        signal(mut s, "warning", "'newdata' had $n_new rows but variables found have $n_found rows")?
+                    }
+                }
+                s.visible = true
+                return regression_builtin(name,resolved,names)?
+            }
+            if name is "mean" | "mean.default" && !args.is_empty() && !(args[0].is_numeric() || args[0].kind is .Complex) {
+                signal(mut s, "warning", "argument is not numeric or logical: returning NA")?
+                s.visible = true
+                return missing(.Double)
+            }
+            if name is "qr" | "qr.default" && !args.is_empty() && args[0].kind == .Character {
+                let loc = as_call([symbol("<-"), as_call([symbol("storage.mode"), symbol("x")], [])?, string("double")], [])?
+                let cond = simple_condition("warning", string("NAs introduced by coercion"), loc.clone())
+                signal_resumable(mut s, cond, true, "NAs introduced by coercion", loc, false)?
+            }
+            if name is "ks.test" | "fisher.test" | "chisq.test" | "ansari.test" | "wilcox.test" { return statistical_test(mut s,env,name,args,names)? }
+            if (name is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%") && args.len() == 2 {
+                if name=="%%" && (args[0].kind==.Double || args[1].kind==.Double) &&
+                    args[0].is_numeric() && args[1].is_numeric() && args[0].len()>0 && args[1].len()>0 {
+                    for j in 0..std.num.max(args[0].len(),args[1].len()) {
+                        let q = args[0].numeric_at(j%args[0].len())/args[1].numeric_at(j%args[1].len())
+                        if q.is_finite() && q.abs()*std.f64.EPSILON>1.0 {
+                            signal(mut s,"warning","probable complete loss of accuracy in modulus")?
+                            break
+                        }
+                    }
+                }
+                let arr_vec = (!args[0].dim.is_empty() && args[0].len() == 1 && args[1].dim.is_empty() && args[1].len() > 1) ||
+                    (!args[1].dim.is_empty() && args[1].len() == 1 && args[0].dim.is_empty() && args[0].len() > 1)
+                if arr_vec {
+                    signal(mut s, "warning", "Recycling array of length 1 in vector-array arithmetic is deprecated.\n  Use c() or as.vector() instead.")?
+                }
+            }
+            if (name is "+" | "-" | "*") && args.len() == 2 {
+                let value = checked_operator(name,args,mut overflow)?
+                if overflow { signal(mut s,"warning","NAs produced by integer overflow")? }
+                return value
+            }
+            if name is "min" | "max" | "range" {
+                let remove = math_arg(args,names,"na.rm",std.u64.MAX,0.0)? != 0.0
+                let empty_result = false
+                let value = checked_extremes(name,args,names,remove,mut empty_result)?
+                if empty_result {
+                    for i in 0..value.len() {
+                        let result = if value.kind == .Character { "NA" } else if name == "max" || i == 1 { "-Inf" } else { "Inf" }
+                        signal(mut s,"warning","no non-missing arguments, returning $result")?
+                    }
+                }
+                return value
+            }
+            if name=="cov2cor" && !args.is_empty() && args[0].is_numeric() {
+                let (n,p)=matrix_shape(args[0])?
+                if n==p {
+                    for i in 0..n {
+                        let k=i*(n+1)
+                        let d=args[0].nums[k]
+                        if args[0].is_na(k) || d<=0.0 || !(1.0/d).is_finite() {
+                            signal(mut s,"warning","diag(V) had non-positive or NA entries; the non-finite result may be dubious")?
+                            break
+                        }
+                    }
+                }
+            }
+            let res = numeric(name, args, names)?
+            if name is "gaussian" | "binomial" | "quasibinomial" | "poisson" | "quasipoisson" | "Gamma" &&
+                res is .Some(fam) && fam.classes.contains("family") {
+                let fam_copy = fam.clone()
+                attach_family_closures(mut s, mut fam_copy, true)?
+                return fam_copy
+            }
+            if name == "chol" && res is .Some(m) && m.attrs.get_view("rank") is .Some(rk) && m.dim.len() == 2 && rk.numeric_at(0) < m.dim[0].to_f64() {
+                signal(mut s, "warning", "the matrix is either rank-deficient or not positive definite")?
+            }
+            if name == "matrix" && res is .Some(m) && argument(names, "data", 0) is .Some(di) && args[di].kind != .Missing {
+                let dlen = args[di].len()
+                let rows = m.dim.get_cloned(0) ?? 0
+                let cols = m.dim.get_cloned(1) ?? 0
+                let size = rows * cols
+                if size == 0 && dlen > 1 {
+                    signal(mut s, "warning", "non-empty data for zero-extent matrix")?
+                } else if dlen > 1 && size > 0 && rows > 0 && dlen % rows != 0 && rows % dlen != 0 && size % dlen != 0 {
+                    signal(mut s, "warning", "data length [$dlen] is not a sub-multiple or multiple of the number of rows [$rows]")?
+                }
+            }
+            if name == "cumsum" && !args.is_empty() && args[0].kind is .Integer | .Logical {
+                let acc: i64 = 0
+                for i in 0..args[0].len() {
+                    if args[0].is_na(i) { break }
+                    acc += args[0].numeric_at(i).trunc().to_i64()
+                    if acc < -2147483647 || acc > 2147483647 {
+                        signal(mut s, "warning", "integer overflow in 'cumsum'; use 'cumsum(as.numeric(.))'")?
+                        break
+                    }
+                }
+            }
+            if res is .Some(v) && v.classes.contains("htest") && !v.names.contains("data.name") &&
+                s.current_call is .Some(cid) && cid < s.code.len() && s.code[cid].args.len() >= 2 {
+                let dname = if name == "prop.test" && s.code[cid].args.len() >= 3 {
+                    "${syntax_text(s, s.code[cid].args[1], 0)} out of ${syntax_text(s, s.code[cid].args[2], 0)}"
+                } else {
+                    syntax_text(s, s.code[cid].args[1], 0)
+                }
+                let h = v.clone()
+                h.names.push("data.name")
+                h.items.push(string(dname))
+                res = .Some(h)
+            }
+            if res is .Some(v) && name is "log" | "log10" | "log2" | "log1p" | "sqrt" | "gamma" | "lgamma" | "asin" | "acos" | "acosh" | "atanh" | "factorial" | "lfactorial" | "beta" | "lbeta" | "tanpi" {
+                let any_nan = false
+                for i in 0..v.len() { if v.is_nan(i) { any_nan = true; break } }
+                if any_nan {
+                    let input_nan = false
+                    for arg in args {
+                        for j in 0..arg.len() { if arg.is_nan(j) { input_nan = true; break } }
+                    }
+                    if !input_nan { signal(mut s, "warning", "NaNs produced")? }
+                }
+            }
+            if res is .Some(v) && v.attrs.get_view(".power_warn") is .Some(w) {
+                let msg = w.text(0)
+                let cleaned = v.clone()
+                let _ = cleaned.attrs.remove(".power_warn")
+                res = .Some(cleaned)
+                signal(mut s, "warning", msg)?
+            }
+            res
+        }
+        .Vector => {
+            if (name is "format" | "format.default") && !args.is_empty() && !names.contains("decimal.mark") {
+                let mark = s.options.lookup("OutDec") ?? string(".")
+                if mark.text(0) != "." {
+                    if mark.text(0).char_count()!=1 {
+                        let msg=decimal_mark_warning(mark.text(0))
+                        let formatted=as_call([symbol("format"),symbol("x"),symbol("trim"),symbol("digits"),symbol("nsmall"),symbol("width")],[])?
+                        let internal=as_call([symbol(".Internal"),formatted],[])?
+                        let location=as_call([symbol("prettyNum"),internal],[])?
+                        let cond=simple_condition("warning",string(msg),location.clone())
+                        signal_resumable(mut s,cond,true,msg,location,false)?
+                    }
+                    let fields = args.clone()
+                    let tags = names.clone()
+                    fields.push(move mark)
+                    tags.push("decimal.mark")
+                    return format_vector(name,fields,tags)?
+                }
+            }
+            let call_args = args.clone()
+            if (name is "toupper" | "tolower" | "casefold") && !args.is_empty() {
+                if args[0].kind != .Character {
+                    call_args[0] = builtin(mut s,env,"as.character",[args[0].clone()],[""])?
+                }
+                let input = call_args[0]
+                for i in 0..input.len() {
+                    if byte_mark(input,i) { fail reject_bytes() }
+                    if !latin1_mark(input,i) && has_raw_bytes(input,i) && !valid_utf8_bytes(input.raw_strings[i]) {
+                        return invalid_case_input(mut s,env,input.raw_strings[i])?
+                    }
+                }
+            }
+            let sync_env = !call_args.is_empty() && call_args[0].kind == .Environment && call_args[0].id < s.frames.len()
+            let fid = if sync_env { call_args[0].id } else { 0u64 }
+            if sync_env {
+                call_args[0].attrs = s.frames[fid].env_attrs.clone()
+                call_args[0].classes = s.frames[fid].env_classes.clone()
+                call_args[0].s4 = s.frames[fid].env_s4
+            }
+            if name == "intToUtf8" && io_flag(call_args,names,"multiple",1,false) &&
+                io_flag(call_args,names,"allow_surrogate_pairs",2,false) {
+                signal(mut s,"warning","allow_surrogate_pairs = TRUE is incompatible with multiple = TRUE and will be ignored")?
+            }
+            if (name is "charToRaw" | "utf8ToInt") && !call_args.is_empty() && call_args[0].kind == .Character && call_args[0].len() > 1 {
+                signal(mut s, "warning", "argument should be a character vector of length 1\nall but the first element will be ignored")?
+            }
+            if name == "file.path" {
+                for j in 0..call_args.len() {
+                    let tag = names.get_cloned(j) ?? ""
+                    if tag is "fsep" | "recycle0" | "collapse" { continue }
+                    if call_args[j].kind != .Character && !call_args[j].classes.is_empty() {
+                        if builtin_dispatch(mut s, 0, "as.character", [call_args[j].clone()], [""])? is .Some(ch) {
+                            call_args[j] = ch
+                        }
+                    }
+                }
+            }
+            if name is "grep" | "grepl" | "sub" | "gsub" | "regexpr" | "gregexpr" | "gregexec" | "regexec" | "strsplit" {
+                let is_sub = name == "sub" || name == "gsub"
+                let is_split = name == "strsplit"
+                if (name is "grep" | "grepl") && argument(names,"x",1) is .Some(i) && call_args[i].classes.contains("factor") {
+                    let text=coerce_vector(call_args[i],.Character)
+                    text.names=call_args[i].names.clone()
+                    text.name_na=call_args[i].name_na.clone()
+                    text.empty_names=call_args[i].empty_names
+                    call_args[i]=move text
+                }
+                let positions = name is "regexpr" | "gregexpr" | "regexec" | "gregexec"
+                let fold_pos: u64 = if is_sub { 3 } else { 2 }
+                let perl_pos: u64 = if is_sub { 4 } else { 3 }
+                let fixed_pos: u64 = if is_sub { 5 } else if name == "grepl" { 4 } else if is_split { 2 } else { 5 }
+                let bytes_pos: u64 = if is_sub { 6 } else if name == "grepl" { 5 } else if is_split { 4 } else { 6 }
+                let w_fixed = if argument(names, "fixed", fixed_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
+                let w_fold = if !is_split && argument(names, "ignore.case", fold_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
+                let w_perl = if argument(names, "perl", perl_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
+                let w_bytes = if argument(names, "useBytes", bytes_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
+                if !positions && w_fixed && w_fold {
+                    signal(mut s, "warning", "argument 'ignore.case = TRUE' will be ignored")?
+                }
+                if !positions && w_fixed && w_perl {
+                    signal(mut s, "warning", "argument 'perl = TRUE' will be ignored")?
+                }
+                if (name is "grep" | "grepl") && !w_bytes && call_args.len() >= 2 {
+                    let gv = call_args[1]
+                    for gi in 0..gv.len() {
+                        if !gv.is_na(gi) && !byte_mark(gv, gi) && !latin1_mark(gv, gi) &&
+                            has_raw_bytes(gv, gi) && !valid_utf8_bytes(gv.raw_strings[gi]) {
+                            let preview = invalid_utf8_preview(gv.raw_strings[gi])
+                            signal(mut s, "warning", "unable to translate '$preview' to a wide string")?
+                            signal(mut s, "warning", "input string ${gi + 1} is invalid")?
+                        }
+                    }
+                }
+                let pcre_warnings: Vec<str> = []
+                let pcre_res = if name == "strsplit" {
+                    try split_text_w(call_args, names, mut pcre_warnings)
+                } else if positions {
+                    try match_positions_w(name, call_args, names, mut pcre_warnings)
+                } else {
+                    try find_text_w(name, call_args, names, mut pcre_warnings, mut s.perl_cache)
+                }
+                for pw in pcre_warnings {
+                    signal(mut s, "warning", pw)?
+                }
+                return match pcre_res {
+                    .Ok(val) => move val
+                    .Err(err) => fail err
+                }
+            }
+            if name == "$" && args.len() >= 2 && (args[0].kind is .List | .Language | .Expression) &&
+                option_flag(s, "warnPartialMatchDollar") {
+                let needle = args[1].text(0)
+                if !needle.is_empty() && !args[0].names.contains(needle) {
+                    let pos = name_index(args[0].names, needle, true)
+                    if pos != NA_INDEX {
+                        signal(mut s, "warning", "partial match of '$needle' to '${args[0].names[pos]}'")?
+                    }
+                }
+            }
+            if name == "[" && call_args.len() >= 2 && call_args[0].classes.contains("terms") {
+                let tt = call_args[0]
+                let n_labels = match tt.attrs.get_view("term.labels") {
+                    .Some(tl) => tl.len()
+                    .None => 0
+                }
+                let keep_idx = call_args[1]
+                let kept: Set<u64> = Set.new()
+                if keep_idx.kind == .Logical {
+                    for k in 0..n_labels {
+                        let lk = k % std.num.max(1, keep_idx.len())
+                        if !keep_idx.is_na(lk) && keep_idx.numeric_at(lk) != 0.0 {
+                            let _ = kept.insert(k + 1)
+                        }
+                    }
+                } else if keep_idx.is_numeric() {
+                    let any_neg = false
+                    for k in 0..keep_idx.len() {
+                        if !keep_idx.is_na(k) && keep_idx.numeric_at(k) < 0.0 { any_neg = true; break }
+                    }
+                    if any_neg {
+                        for idx in 1..=n_labels { let _ = kept.insert(idx) }
+                        for k in 0..keep_idx.len() {
+                            if !keep_idx.is_na(k) && keep_idx.numeric_at(k) < 0.0 {
+                                let _ = kept.remove((-keep_idx.numeric_at(k)).trunc().to_u64())
+                            }
+                        }
+                    } else {
+                        for k in 0..keep_idx.len() {
+                            if !keep_idx.is_na(k) && keep_idx.numeric_at(k) >= 1.0 {
+                                let _ = kept.insert(keep_idx.numeric_at(k).trunc().to_u64())
+                            }
+                        }
+                    }
+                }
+                let dropx = Value { kind: .Integer }
+                for idx in 1..=n_labels {
+                    if !kept.contains(idx) { dropx.nums.push(idx.to_f64()) }
+                }
+                let keep_resp = io_flag(call_args, names, "keep.response", std.u64.MAX, true)
+                s.visible = true
+                return formula_builtin(mut s, env, "drop.terms", [tt.clone(), dropx, logical(keep_resp)], ["termobj", "dropx", "keep.response"])?
+            }
+            if name == "[<-" && call_args.len() >= 3 && !call_args[0].classes.contains("data.frame") && !recursive_value(call_args[0]) {
+                let rhs_idx = call_args.len() - 1
+                if call_args[rhs_idx].s4 {
+                    if builtin_dispatch(mut s, env, "as.vector", [call_args[rhs_idx].clone()], [""])? is .Some(coerced) {
+                        call_args[rhs_idx] = coerced
+                    }
+                }
+            }
+            let out = vectors(name, call_args, names) catch {
+                Error { message, call } => {
+                    if message == "subscript out of bounds" && name is "[<-" | "[" | "[[" | "[[<-" &&
+                        !args.is_empty() && args[0].dim.len() >= 2 &&
+                        (!s.handlers.is_empty() || !s.global_handlers.is_empty()) &&
+                        s.depth < 160 && s.steps < s.max_steps {
+                        let off_sub = Value {}
+                        let off_idx = Value {}
+                        let found = false
+                        for axis in 0..args[0].dim.len() {
+                            let j = axis + 1
+                            if j >= args.len() { break }
+                            if (name is "[<-" | "[[<-") && j + 1 >= args.len() { break }
+                            let sub = args[j]
+                            let extent = args[0].dim[axis]
+                            if sub.kind == .Character {
+                                let lbls = axis_labels(args[0], axis)
+                                for k in 0..sub.len() {
+                                    if sub.is_na(k) { continue }
+                                    let key = sub.text(k)
+                                    if name_index(lbls, key, false) == NA_INDEX {
+                                        off_sub = integer((axis + 1).to_i64())
+                                        off_idx = string(key)
+                                        found = true
+                                        break
+                                    }
+                                }
+                                if found { break }
+                            } else if sub.is_numeric() {
+                                let max_v: f64 = 0.0
+                                let over = false
+                                for k in 0..sub.len() {
+                                    if sub.is_na(k) || sub.is_nan(k) { continue }
+                                    let tv = sub.numeric_at(k).trunc()
+                                    if tv > extent.to_f64() && tv > max_v {
+                                        max_v = tv
+                                        over = true
+                                    }
+                                }
+                                if over {
+                                    off_sub = integer((axis + 1).to_i64())
+                                    off_idx = number(max_v)
+                                    found = true
+                                    break
+                                }
+                            }
+                        }
+                        if found {
+                            let site = s.current_call
+                            let location = condition_origin(mut s, env, site)?
+                            let cond = Value { kind: .List, classes: ["subscriptOutOfBoundsError", "error", "condition"],
+                                names: ["message", "call", "object", "subscript", "index"],
+                                items: [string("subscript out of bounds"), location.clone(), args[0].clone(), off_sub, off_idx] }
+                            s.last_error = string("subscript out of bounds")
+                            let _ = dispatch_condition_at(mut s, cond, location, false)?
+                            fail Jump.Reported(Error { message: "subscript out of bounds", call: "" })
+                        }
+                    }
+                    if call.is_empty() && name == "[<-" && !args.is_empty() && args[0].classes.contains("data.frame") &&
+                        s.current_call is .Some(cid) && cid < s.code.len() {
+                        let items: Vec<Value> = [symbol("[<-.data.frame"), symbol("*tmp*")]
+                        let nm_list: Vec<str> = ["", ""]
+                        for ai in 2..s.code[cid].args.len() {
+                            items.push(quoted(mut s, env, s.code[cid].args[ai], "quote", 0)?)
+                            let tag = s.code[cid].names.get_cloned(ai - 1) ?? ""
+                            nm_list.push(if ai + 1 == s.code[cid].args.len() && tag.is_empty() { "value" } else { tag })
+                        }
+                        fail Error { message, call: dput_formatted_opts(as_call(move items, move nm_list)?, 500, false, false, false) }
+                    }
+                    fail Error { message, call }
+                }
+            }
+            if name == "[<-" && call_args.len() <= 3 && !call_args.is_empty() &&
+                !call_args[0].classes.contains("data.frame") && !call_args[0].pairlist &&
+                call_args[0].kind != .Language && !call_args[0].is_reference() {
+                let v = call_args[0]
+                let rhs = call_args[call_args.len() - 1]
+                let boxed = recursive_value(v) && (rhs.kind is .Null || rhs.is_reference() || rhs.kind == .Language)
+                if !boxed && rhs.len() > 0 {
+                    let sel_len = if call_args.len() == 2 {
+                        v.len()
+                    } else {
+                        let lbls = if v.dim.len() == 1 { axis_labels(v, 0) } else { v.names.clone() }
+                        (replacement_indices(v, call_args, mut lbls, false) catch { Error { .. } => [] }).len()
+                    }
+                    if sel_len > 0 && sel_len % rhs.len() != 0 {
+                        signal(mut s, "warning", "number of items to replace is not a multiple of replacement length")?
+                    }
+                }
+            }
+            if (name is "as.numeric" | "as.double" | "as.integer" | "as.complex") && !call_args.is_empty() && out is .Some(res) {
+                let src = call_args[0]
+                if src.kind == .Character {
+                    let warned = false
+                    for i in 0..res.len() {
+                        if !src.is_na(i) && res.is_na(i) { warned = true; break }
+                    }
+                    if warned { signal(mut s, "warning", "NAs introduced by coercion")? }
+                } else if src.kind == .Complex && name!="as.complex" {
+                    let warned = false
+                    for i in 0..src.len() {
+                        if src.is_na(i) { continue }
+                        let rv = src.nums.get_cloned(i) ?? 0.0
+                        let iv = src.imag.get_cloned(i) ?? 0.0
+                        if !rv.is_nan() && !iv.is_nan() && iv != 0.0 { warned = true; break }
+                    }
+                    if warned { signal(mut s, "warning", "imaginary parts discarded in coercion")? }
+                }
+            }
+            if name == "as.raw" && !call_args.is_empty() {
+                let src = call_args[0]
+                let warned = false
+                for i in 0..src.len() {
+                    if src.is_na(i) { warned = true; break }
+                    if src.kind == .Character {
+                        let txt = src.text(i).trim()
+                        let v = if parse_hex_numeric(txt) is .Some(hx) { hx }
+                            else { std.num.parse_f64(txt) catch { std.Malformed { .. } => std.f64.NAN } }
+                        if v.is_nan() || !v.is_finite() || v < 0.0 || v >= 256.0 { warned = true; break }
+                    } else if src.is_numeric() || src.kind == .Complex {
+                        let rv = src.numeric_at(i)
+                        if !rv.is_finite() || rv < 0.0 || rv >= 256.0 { warned = true; break }
+                    }
+                }
+                if warned { signal(mut s, "warning", "out-of-range values treated as 0 in coercion to raw")? }
+            }
+            if sync_env && name.ends_with("<-") && out is .Some(updated) && updated.kind == .Environment && updated.id == fid {
+                s.frames[fid].env_attrs = updated.attrs.clone()
+                s.frames[fid].env_classes = updated.classes.clone()
+                s.frames[fid].env_s4 = updated.s4
+                return updated.clone()
+            }
+            out
+        }
+        .Distribution => {
+            if name is "dhyper" | "dpois" | "dbinom" | "dgeom" | "dnbinom" && !args.is_empty() && args[0].is_numeric() {
+                for i in 0..args[0].len() {
+                    if args[0].is_na(i) || args[0].is_nan(i) { continue }
+                    let xv = args[0].numeric_at(i)
+                    if (xv >= 0.0 || name == "dbinom") && xv.is_finite() && xv != xv.round_ties_even() {
+                        signal(mut s, "warning", "non-integer x = ${std.text.fmt_f64_fixed_ties_even(xv, 6)}")?
+                    }
+                }
+            }
+            if name is "dbinom" | "pbinom" | "qbinom" {
+                if argument(names, "size", 1) is .Some(si) && args[si].is_numeric() {
+                    for i in 0..args[si].len() {
+                        if args[si].is_na(i) || args[si].is_nan(i) { continue }
+                        let nv = args[si].numeric_at(i)
+                        if nv.is_finite() && nv != nv.round_ties_even() {
+                            signal(mut s, "warning", "non-integer n = ${std.text.fmt_f64_fixed_ties_even(nv, 6)}")?
+                        }
+                    }
+                }
+            }
+            if name == "pbeta" { beta_warnings(mut s,args,names)? }
+            let res = distribution(name, args, names)?
+            if res is .Some(v) && !name.starts_with("r") {
+                let any_nan = false
+                for i in 0..v.len() {
+                    if v.is_nan(i) { any_nan = true; break }
+                }
+                if any_nan {
+                    let input_nan = false
+                    for arg in args {
+                        for j in 0..arg.len() { if arg.is_nan(j) { input_nan = true; break } }
+                    }
+                    if !input_nan { signal(mut s, "warning", "NaNs produced")? }
+                }
+            }
+            res
+        }
+        .Output => return output_builtin(mut s,env,name,args,names)?
+        .Environment => return environment_builtin(mut s, env, name, args, names)?
+        .Apply => {
+            if name=="dendrapply" { return dendrogram_apply(mut s,env,args,names)? }
+            if mapping_name(name) { return mapping_values(mut s,env,name,args,names)? }
+            return apply_builtin(mut s,env,name,args,names)?
+        }
+        .Identity => {
+            if args.is_empty() && name=="identity" { return lookup_failure(mut s,env,"x",.NativeMissing)? }
+            if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+            let x = args[0].clone()
+            if name == "I" { x.classes = ["AsIs"] }
+            return x
+        }
+        .Condition => return condition_builtin(mut s,env,name,args,names)?
+    }
+    let .Some(value) = result else { fail Error { message: "unimplemented primitive '$name'" } }
+    value
+}
+
+priv fn env_binding_names(s: Runtime, target: u64, all: bool) -> Vec<str> {
+    let result: Vec<str> = []
+    for key in s.frames[target].locals.keys_view() {
+        if all || !key.starts_with(".") { result.push(key.clone()) }
+    }
+    if target == 2 {
+        for key in base_s3_methods() {
+            if !result.contains(key) { result.push(key.clone()) }
+        }
+        if !result.contains("is.na") { result.push("is.na") }
+    }
+    result.sort()
+    result
+}
+
+priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name=="apropos" {
+        if args.is_empty() || args[0].kind!=.Character { fail Error { message:"invalid search pattern" } }
+        let all = io_flag(args,names,"all.names",5,false)
+        let ignore = io_flag(args,names,"ignore.case",2,true)
+        let candidates = Value { kind:.Character }
+        let seen: Set<str> = Set.new()
+        for id in s.search {
+            for key in env_binding_names(s,id,all) {
+                if seen.insert(key.clone()) { candidates.strings.push(key.clone()) }
+            }
+        }
+        // Builtin-backed default packages expose functions lazily.
+        for package in ["base","stats","graphics","grDevices","utils","methods"] {
+            for source in [package_standard_keys(package),additional_exports(package)] {
+                for key in source {
+                    if (all || !key.starts_with(".")) && is_builtin(key) && seen.insert(key.clone()) {
+                        candidates.strings.push(key.clone())
+                    }
+                }
+            }
+        }
+        candidates.strings.sort()
+        return find_text("grep",[args[0].clone(),candidates,logical(ignore),logical(true)],["","","ignore.case","value"])?
+    }
+    if lookup_builtin_name(name) { return lookup_values(mut s,env,name,args,names)? }
+    let target = env
+    if name is "parent.env<-" | "as.environment" | "pos.to.env" { return as_environment(mut s,name,args)? }
+    let pos: u64 = match name {
+        "assign" => 2
+        "ls" | "objects" => 0
+        _ => std.u64.MAX
+    }
+    let env_idx = argument(names, "envir", pos)
+    if env_idx.is_none() && name is "ls" | "objects" {
+        for k in 0..names.len() {
+            let tag = names[k]
+            if !tag.is_empty() && (tag=="name" || tag=="pos" || "envir".starts_with(tag)) && k < args.len() {
+                env_idx = .Some(k)
+                break
+            }
+        }
+    }
+    if env_idx is .Some(i) {
+        if args[i].kind is .Environment {
+            target = args[i].id
+        } else if name is "ls" | "objects" && args[i].kind is .Character | .Double | .Integer && args[i].len() == 1 {
+            target = as_environment(mut s, "as.environment", [args[i].clone()])?.id
+        } else {
+            fail Error { message: "invalid 'envir' argument" }
+        }
+    }
+    match name {
+        "getS3method" => {
+            if args.len() < 2 { fail Error { message: "missing method name" } }
+            let key = "${args[0].text(0)}.${args[1].text(0)}"
+            let scope=if argument(names,"envir",3) is .Some(i) { lookup_environment(s,args[i])? } else { env }
+            if s3_lookup(mut s,scope,key)? is .Some(fun) { return fun.clone() }
+            if registered_s3_method(mut s,key)? is .Some(fun) { return fun.clone() }
+            if io_flag(args,names,"optional",2,false) { return Value {} }
+            fail Error { message:"S3 method '$key' not found" }
+        }
+        "globalenv" => return Value { kind: .Environment }
+        "emptyenv" => return Value { kind: .Environment, id: 1 }
+        "new.env" => {
+            let parent = env
+            if argument(names, "parent", 1) is .Some(i) {
+                if !(args[i].kind is .Environment) { fail Error { message: "'enclos' must be an environment" } }
+                parent = args[i].id
+            }
+            s.captures += 1
+            let id = s.frames.len()
+            s.frames.push(Frame { parent: .Some(parent) })
+            return Value { kind: .Environment, id }
+        }
+        "environment" => {
+            s.captures += 1
+            if args.is_empty() { return Value { kind: .Environment, id: env } }
+            if args[0].kind is .Closure { return Value { kind: .Environment, id: s.closures[args[0].id].env } }
+            if args[0].attrs.lookup(".Environment") is .Some(scope) { return scope.clone() }
+            return Value {}
+        }
+        "environmentName" => {
+            if args.is_empty() || !(args[0].kind is .Environment) { return string("") }
+            let id = args[0].id
+            if id == 0 { return string("R_GlobalEnv") }
+            if id == 1 { return string("R_EmptyEnv") }
+            if id == 2 { return string("base") }
+            if s.frames[id].env_attrs.lookup("name") is .Some(nv) && nv.kind == .Character && nv.len() >= 1 && nv.text(0).starts_with("package:") {
+                return string(nv.text(0))
+            }
+            if s.frames[id].locals.contains(".__NAMESPACE__.") {
+                let info = lookup_symbol(mut s, id, ".__NAMESPACE__.", false)?
+                if info.kind == .Environment && s.frames[info.id].locals.contains("spec") {
+                    let spec = lookup_symbol(mut s, info.id, "spec", false)?
+                    if spec.kind == .Character && spec.len() >= 1 {
+                        let ni = name_index(spec.names, "name", false)
+                        if ni != NA_INDEX && ni < spec.len() { return string(spec.text(ni)) }
+                        return string(spec.text(0))
+                    }
+                }
+            }
+            if s.frames[id].env_attrs.lookup("name") is .Some(nv) { return nv.clone() }
+            return string(s.frames[id].label.clone())
+        }
+        "parent.env" => {
+            if args.is_empty() || !(args[0].kind is .Environment) { fail Error { message: "argument is not an environment" } }
+            let id = args[0].id
+            let .Some(parent) = s.frames[id].parent else { fail Error { message: "the empty environment has no parent" } }
+            return Value { kind: .Environment, id: parent }
+        }
+        "ls" | "objects" => {
+            let all = if argument(names, "all.names", std.u64.MAX) is .Some(i) { condition_true(args[i])? } else { false }
+            return Value { kind: .Character, strings: env_binding_names(s, target, all) }
+        }
+        "rm" | "remove" => {
+            if s.frames[target].locked { fail Error { message: "cannot remove bindings from a locked environment" } }
+            for i in 0..args.len() {
+                if names[i] is "envir" | "inherits" { continue }
+                for key in args[i].strings {
+                    let _ = s.frames[target].binding_attrs.remove(key)
+                    let _ = s.frames[target].locals.remove(key)
+                    let _ = s.frames[target].locked_bindings.remove(key)
+                }
+            }
+            s.visible = false
+            return Value {}
+        }
+        _ => {}
+    }
+    if name != "assign" { fail Error { message: "unknown environment operation '$name'" } }
+    if args.is_empty() || args[0].kind != .Character || args[0].len() != 1 || args[0].is_na(0) {
+        fail Error { message: "invalid first argument" }
+    }
+    let key = args[0].strings[0]
+    if args.len() < 2 { fail Error { message: "missing value for assignment" } }
+    if io_flag(args,names,"inherits",4,false) { target = locate_binding(s,target,key) ?? 0 }
+    if target == 1 { fail Error { message: "cannot assign values in the empty environment" } }
+    bind_value(mut s,target,key,args[1].clone())?
+    s.visible = false
+    args[1].clone()
+}
+
+priv fn rbind_column(a: Value, b: Value) -> Value fails { Error } {
+    if a.dim.len()==2 && b.dim.len()==2 {
+        let joined = bind_arrays([a.clone(),b.clone()],["",""],true)?
+        if !a.classes.contains("AsIs") { joined.classes = a.classes.clone() }
+        return joined
+    }
+    if a.classes.contains("factor") {
+        let ordered = a.classes.contains("ordered") && b.classes.contains("ordered")
+        let levels = a.levels.clone()
+        let out = Value {
+            kind: .Integer,
+            classes: if ordered { ["ordered", "factor"] } else { ["factor"] },
+            nums: a.nums.clone(),
+            na: a.na.clone(),
+            missing_level: a.missing_level,
+        }
+        if b.classes.contains("factor") {
+            let mapping: Vec<u64> = []
+            for j in 0..b.levels.len() {
+                if b.missing_level == .Some(j) {
+                    if out.missing_level.is_none() {
+                        out.missing_level = .Some(levels.len())
+                        levels.push(b.levels[j].clone())
+                    }
+                    mapping.push(out.missing_level ?? 0)
+                } else {
+                    let idx = name_index(levels,b.levels[j],false)
+                    if idx == NA_INDEX { idx=levels.len(); levels.push(b.levels[j].clone()) }
+                    mapping.push(idx)
+                }
+            }
+            for k in 0..b.len() {
+                if b.is_na(k) { append_na(mut out) }
+                else {
+                    let code = b.nums[k].to_u64()
+                    if code==0 || code>mapping.len() { fail Error { message:"malformed factor" } }
+                    out.nums.push((mapping[code-1]+1).to_f64())
+                }
+            }
+        } else {
+            for k in 0..b.len() {
+                if b.is_na(k) { append_na(mut out) }
+                else {
+                    let lbl = b.text(k)
+                    let idx = name_index(levels, lbl, false)
+                    if idx == NA_INDEX {
+                        levels.push(lbl)
+                        idx = levels.len() - 1
+                    }
+                    out.nums.push((idx + 1).to_f64())
+                }
+            }
+        }
+        out.levels = move levels
+        return out
+    }
+    if a.kind == .Character && b.classes.contains("factor") {
+        let b_char = Value { kind: .Character }
+        for k in 0..b.len() {
+            let code = b.nums[k].to_u64()
+            if b.is_na(k) || code==0 || code>b.levels.len() || b.missing_level == .Some(code-1) { append_na(mut b_char) }
+            else { b_char.strings.push(b.levels[code-1].clone()) }
+        }
+        let res = concatenate([a.clone(), b_char], [])?
+        if a.classes.contains("AsIs") { res.classes = a.classes.clone() }
+        return res
+    }
+    if a.classes.contains("AsIs") {
+        let res = concatenate([a.clone(), b.clone()], [])?
+        res.classes = a.classes.clone()
+        return res
+    }
+    concatenate([a.clone(), b.clone()], [])?
+}

@@ -1,0 +1,1 @@
+Error in dmultinom(c(1, 2), prob = c(0.5)) : x[] and prob[] must be equal length vectors.

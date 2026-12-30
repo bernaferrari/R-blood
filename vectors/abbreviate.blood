@@ -1,0 +1,274 @@
+namespace rblood
+
+// Pure Blood port of GNU R's do_abbrev / stripchars (src/main/character.c)
+// and base::abbreviate (src/library/base/R/character.R).
+
+// The wide-character pass uses an explicit vowel table, independent of
+// the LC_CTYPE-dependent lowercase test in the two later passes.
+priv fn abbreviation_vowel(c: u32) -> bool {
+    if c<128 { return c is 97 | 101 | 105 | 111 | 117 }
+    "àáâãäåèéêëìíîïòóôõöøùúûüýāăąēĕėęěĩīĭįıōŏőũūŭůűų".contains(std.text.from_scalar(c))
+}
+
+priv fn abbreviation_lower(c: u32, utf8: bool) -> bool {
+    if c<128 || !utf8 { return is_ascii_lower_u32(c) }
+    let ch=std.text.from_scalar(c)
+    std.text.upper(ch)!=ch
+}
+
+priv fn is_ascii_space(b: u8) -> bool {
+    b is ' ' | '\t' | '\n' | '\r'
+}
+
+priv fn is_ascii_upper_b(b: u8) -> bool {
+    b >= 'A' && b <= 'Z'
+}
+
+priv fn is_ascii_lower_b(b: u8) -> bool {
+    b >= 'a' && b <= 'z'
+}
+
+priv fn is_ascii_space_u32(c: u32) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 13
+}
+
+priv fn is_ascii_lower_u32(c: u32) -> bool {
+    c >= 97 && c <= 122
+}
+
+priv fn is_ascii_upper_u32(c: u32) -> bool {
+    c >= 65 && c <= 90
+}
+
+priv fn abbrev_count_spaces(s: Vec<u32>) -> u64 {
+    let n: u64 = 0
+    for c in s { if is_ascii_space_u32(c) { n += 1 } }
+    n
+}
+
+priv fn abbrev_remove_at(mut s: Vec<u32>, idx: u64) {
+    let _ = try s.remove(idx)
+}
+
+priv fn strip_string(input: str, minlen: u64, use_classes: bool, utf8: bool) -> str {
+    let s: Vec<u32> = []
+    for c in input.trim().chars() { s.push(c.to_u64().to_u32()) }
+    if s.len() <= minlen {
+        let res = ""
+        for c in s { res.push(std.text.from_scalar(c)) }
+        return res
+    }
+    let nspace = abbrev_count_spaces(s)
+    // Trim trailing spaces (already done by .trim()) and stop early if len - nspace <= minlen
+    if s.len() - nspace > minlen {
+        if use_classes {
+            // 1. Lowercase vowels at end of a word (not start of word)
+            let i = s.len()
+            while i > 1 && s.len() - nspace > minlen {
+                i -= 1
+                let c = s[i]
+                let prev_sp = is_ascii_space_u32(s[i - 1])
+                let is_last = i + 1 == s.len() || is_ascii_space_u32(s[i + 1])
+                if is_last && !prev_sp && abbreviation_vowel(c) {
+                    abbrev_remove_at(mut s, i)
+                }
+            }
+            // 2. Remaining lowercase vowels not at start of a word
+            i = s.len()
+            while i > 1 && s.len() - nspace > minlen {
+                i -= 1
+                let c = s[i]
+                let prev_sp = is_ascii_space_u32(s[i - 1])
+                if !prev_sp && abbreviation_vowel(c) {
+                    abbrev_remove_at(mut s, i)
+                }
+            }
+            // 3. Lowercase chars at end of a word
+            i = s.len()
+            while i > 1 && s.len() - nspace > minlen {
+                i -= 1
+                let c = s[i]
+                let prev_sp = is_ascii_space_u32(s[i - 1])
+                let is_last = i + 1 == s.len() || is_ascii_space_u32(s[i + 1])
+                if is_last && !prev_sp && abbreviation_lower(c,utf8) {
+                    abbrev_remove_at(mut s, i)
+                }
+            }
+            // 4. Remaining lowercase chars not at start of a word
+            i = s.len()
+            while i > 1 && s.len() - nspace > minlen {
+                i -= 1
+                let c = s[i]
+                let prev_sp = is_ascii_space_u32(s[i - 1])
+                if !prev_sp && abbreviation_lower(c,utf8) {
+                    abbrev_remove_at(mut s, i)
+                }
+            }
+            // 5. Remaining non-space non-word-start chars from right to left
+            i = s.len()
+            while i > 1 && s.len() - nspace > minlen {
+                i -= 1
+                let prev_sp = is_ascii_space_u32(s[i - 1])
+                if !prev_sp && !is_ascii_space_u32(s[i]) {
+                    abbrev_remove_at(mut s, i)
+                }
+            }
+        } else {
+            // Without use.classes, remove non-space chars right to left
+            let i = s.len()
+            while i > 1 && s.len() - nspace > minlen {
+                i -= 1
+                if !is_ascii_space_u32(s[i]) {
+                    abbrev_remove_at(mut s, i)
+                }
+            }
+        }
+    }
+    let out = ""
+    for c in s {
+        if !is_ascii_space_u32(c) { out.push(std.text.from_scalar(c)) }
+    }
+    let _ = is_ascii_upper_u32(0)
+    out
+}
+
+priv fn rev_string(s: str) -> str {
+    let cs: Vec<u32> = []
+    for c in s.chars() { cs.push(c.to_u64().to_u32()) }
+    let out = ""
+    let i = cs.len()
+    while i > 0 {
+        i -= 1
+        out.push(std.text.from_scalar(cs[i]))
+    }
+    out
+}
+
+priv fn internal_abbreviate(x: Value, minlen_val: Value, use_classes_val: Value, utf8: bool) -> Value fails { Error } {
+    if x.kind != .Character { fail Error { message: "the first argument must be a character vector" } }
+    let minlen_f = if minlen_val.len() == 0 || minlen_val.is_na(0) {
+        fail Error { message: "invalid 'minlength' argument" }
+    } else { minlen_val.numeric_at(0) }
+    if !minlen_f.is_finite() || minlen_f < 0.0 {
+        fail Error { message: "invalid 'minlength' argument" }
+    }
+    let minlen = minlen_f.trunc().to_u64()
+    if use_classes_val.len() == 0 || use_classes_val.is_na(0) {
+        fail Error { message: "invalid 'use.classes' argument" }
+    }
+    let use_classes = condition_true(use_classes_val)?
+    let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
+    for i in 0..x.len() {
+        if x.is_na(i) { append_na(mut out); continue }
+        out.strings.push(strip_string(x.text(i), minlen, use_classes, utf8))
+    }
+    out
+}
+
+priv fn abbrev_has_dups(vals: Vec<str>) -> bool {
+    let seen: Set<str> = Set.new()
+    for v in vals {
+        if !seen.insert(v.clone()) { return true }
+    }
+    false
+}
+
+priv fn public_abbreviate(args: Vec<Value>, names: Vec<str>, utf8: bool) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "argument \"names.arg\" is missing, with no default" } }
+    let x = coerce_vector(args[0], .Character)
+    let minlen_f = if argument(names, "minlength", 1) is .Some(i) { args[i].numeric_at(0) } else { 4.0 }
+    if !minlen_f.is_finite() { fail Error { message: "invalid 'minlength' argument" } }
+    if minlen_f <= 0.0 {
+        let out = Value { kind: .Character, strings: Vec.filled(x.len(), "") }
+        if io_flag(args, names, "named", 6, true) { out.names = x.strings.clone() }
+        return out
+    }
+    let minlen = minlen_f.trunc().to_u64()
+    let use_classes = io_flag(args, names, "use.classes", 2, true)
+    let dot = io_flag(args, names, "dot", 3, false)
+    let strict = io_flag(args, names, "strict", 4, false)
+    let method = string_arg(args, names, "method", 5, "left.kept")
+    let named = io_flag(args, names, "named", 6, true)
+
+    // Trim leading/trailing spaces and deduplicate before abbreviating (PR#4564)
+    let trimmed: Vec<str> = []
+    let trimmed_na: Vec<bool> = []
+    for i in 0..x.len() {
+        trimmed_na.push(x.is_na(i))
+        trimmed.push(if x.is_na(i) { "" } else { x.text(i).trim() })
+    }
+    let uniq: Vec<str> = []
+    let map_idx: Vec<u64> = []
+    let seen_in: Map<str, u64> = Map.new()
+    for i in 0..trimmed.len() {
+        if trimmed_na[i] { map_idx.push(std.u64.MAX); continue }
+        let key = trimmed[i]
+        if seen_in.lookup(key) is .Some(existing) {
+            map_idx.push(existing)
+        } else {
+            let pos = uniq.len()
+            seen_in.insert(key.clone(), pos)
+            uniq.push(key.clone())
+            map_idx.push(pos)
+        }
+    }
+    // Abbreviate unique entries
+    let abbr: Vec<str> = []
+    if strict {
+        for u in uniq { abbr.push(strip_string(u, minlen, use_classes, utf8)) }
+    } else {
+        let rev_u: Vec<str> = if method == "both.sides" { uniq.map { u => rev_string(u) } } else { [] }
+        let cur: Vec<str> = Vec.filled(uniq.len(), "")
+        let dup2: Vec<bool> = Vec.filled(uniq.len(), true)
+        let ml = minlen
+        let max_len: u64 = 0
+        for u in uniq { if u.len() > max_len { max_len = u.len() } }
+        loop {
+            for j in 0..uniq.len() {
+                if dup2[j] { cur[j] = strip_string(uniq[j], ml, use_classes, utf8) }
+            }
+            let seen: Map<str, bool> = Map.new()
+            let any_dup = false
+            for j in 0..uniq.len() {
+                let is_d = seen.lookup(cur[j]).is_some()
+                dup2[j] = is_d
+                if is_d { any_dup = true } else { seen.insert(cur[j].clone(), true) }
+            }
+            if !any_dup { break }
+            if method == "both.sides" {
+                for j in 0..uniq.len() {
+                    if dup2[j] { cur[j] = rev_string(strip_string(rev_u[j], ml, use_classes, utf8)) }
+                }
+                let seen2: Map<str, bool> = Map.new()
+                let any_dup2 = false
+                for j in 0..uniq.len() {
+                    let is_d = seen2.lookup(cur[j]).is_some()
+                    dup2[j] = is_d
+                    if is_d { any_dup2 = true } else { seen2.insert(cur[j].clone(), true) }
+                }
+                if !any_dup2 { break }
+            }
+            if ml >= max_len { break }
+            ml += 1
+            let dup_vals: Map<str, bool> = Map.new()
+            for j in 0..uniq.len() { if dup2[j] { dup_vals.insert(cur[j].clone(), true) } }
+            for j in 0..uniq.len() { if dup_vals.lookup(cur[j]).is_some() { dup2[j] = true } }
+        }
+        abbr = cur
+    }
+    if dot {
+        for j in 0..abbr.len() {
+            if !abbr[j].is_empty() && abbr[j] != uniq[j] { abbr[j].push(".") }
+        }
+    }
+    let out = Value { kind: .Character }
+    for i in 0..x.len() {
+        if trimmed_na[i] { append_na(mut out) }
+        else { out.strings.push(abbr[map_idx[i]].clone()) }
+    }
+    if named && x.dim.is_empty() {
+        out.names = trimmed
+        out.name_na = trimmed_na
+    }
+    out
+}

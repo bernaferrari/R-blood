@@ -1,0 +1,166 @@
+namespace rblood
+
+// Date counts civil days. A requested zone labels midnight and must not
+// shift the day across a zone boundary.
+priv fn cal_date_components(x: Value, zone: Value) -> Value fails { Error } {
+    if !x.is_numeric() || zone.kind != .Character || zone.len() != 1 || zone.is_na(0) {
+        fail Error { message: "invalid date or time zone" }
+    }
+    let tz = zone.text(0)
+    if tz.is_empty() { tz = "UTC" }
+    let out = cal_lt(tz)
+    for i in 0..x.len() {
+        cal_append_lt(mut out,"UTC",CalStamp { seconds: x.numeric_at(i).floor()*86400.0 },x.is_na(i))
+        out.items[9].strings[i] = tz.clone()
+        out.items[10].nums[i] = 0.0
+        if i < out.items[10].na.len() { out.items[10].na[i] = false }
+    }
+    out.items[5].names = x.names.clone()
+    out.items[5].name_na = x.name_na.clone()
+    out.attrs.insert("balanced",logical(true))
+    out
+}
+
+priv fn cal_filled(x: Value) -> Value fails { Error } {
+    if x.kind != .List || x.items.len() < 9 || x.items.len() > 11 {
+        fail Error { message: "invalid POSIXlt structure" }
+    }
+    let n = cal_lt_length(x)
+    let out = x.clone()
+    for k in 0..x.items.len() {
+        let col = x.items[k]
+        if (k == 9 && col.kind != .Character) || (k != 9 && !col.is_numeric()) || (n > 0 && col.len() == 0) {
+            fail Error { message: "invalid POSIXlt component ${k+1}" }
+        }
+        if col.len() == n { continue }
+        let filled = Value { kind: col.kind }
+        for j in 0..n {
+            append_element(mut filled,col,j % col.len())
+            if !col.names.is_empty() {
+                filled.names.push(col.names.get_cloned(j % col.len()) ?? "")
+                if !col.name_na.is_empty() { filled.name_na.push(col.name_na.get_cloned(j % col.len()) ?? false) }
+            }
+        }
+        out.items[k] = move filled
+    }
+    out
+}
+
+priv fn cal_component_dates(x: Value) -> Value fails { Error } {
+    let filled = cal_filled(x)?
+    let out = cal_from_lt(filled,"UTC")
+    out.classes = ["Date"]
+    out.attrs.remove("tzone")
+    for value in mut out.nums { value = (value/86400.0).floor() }
+    out
+}
+
+priv fn cal_balance(x: Value, fill: bool, classed: bool) -> Value fails { Error } {
+    if x.attrs.get_view("balanced") is .Some(bv) &&
+        bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0 &&
+        x.kind == .List && x.items.len() >= 9 {
+        let uniform = true
+        let base_len = x.items[0].len()
+        for k in 1..x.items.len() {
+            if x.items[k].len() != base_len { uniform = false; break }
+        }
+        if uniform {
+            let out = x.clone()
+            if !classed { out.classes.clear() }
+            return out
+        }
+    }
+    let orig_len = x.items.len()
+    let out = cal_filled(x)?
+    let marker = logical(true)
+    if fill { marker.mark_na(0) }
+    else {
+        let n = cal_lt_length(out)
+        if out.items[0].kind != .Double {
+            let co = coerce_vector(out.items[0], .Double)
+            co.names = out.items[0].names.clone()
+            co.name_na = out.items[0].name_na.clone()
+            out.items[0] = move co
+        }
+        for k in 1..9 {
+            if out.items[k].kind != .Integer {
+                let co = coerce_vector(out.items[k], .Integer)
+                co.names = out.items[k].names.clone()
+                co.name_na = out.items[k].name_na.clone()
+                out.items[k] = move co
+            }
+        }
+        if orig_len >= 11 && out.items[10].kind != .Integer {
+            let co = coerce_vector(out.items[10], .Integer)
+            co.names = out.items[10].names.clone()
+            co.name_na = out.items[10].name_na.clone()
+            out.items[10] = move co
+        }
+        for i in 0..n {
+            let sec = out.items[0].numeric_at(i)
+            let valid = !out.items[0].is_na(i) && sec.is_finite()
+            if valid {
+                for k in 1..6 {
+                    if out.items[k].is_na(i) || !out.items[k].numeric_at(i).is_finite() {
+                        valid = false
+                        break
+                    }
+                }
+            }
+            if !valid {
+                if out.items[0].is_na(i) || sec.is_finite() { out.items[0].mark_na(i) }
+                for k in 1..8 { out.items[k].mark_na(i) }
+                out.items[8].nums[i] = -1.0
+                if i < out.items[8].na.len() { out.items[8].na[i] = false }
+                if out.items.len() >= 10 {
+                    out.items[9].strings[i] = ""
+                    if i < out.items[9].na.len() { out.items[9].na[i] = false }
+                }
+                if out.items.len() >= 11 { out.items[10].mark_na(i) }
+                continue
+            }
+            let fsecs = sec.floor()
+            let frac = sec - fsecs
+            let sec_i = fsecs.to_i64()
+            let min_i = out.items[1].numeric_at(i).trunc().to_i64()
+            let hour_i = out.items[2].numeric_at(i).trunc().to_i64()
+            let mday_i = out.items[3].numeric_at(i).trunc().to_i64()
+            let mon_i = out.items[4].numeric_at(i).trunc().to_i64()
+            let year_i = out.items[5].numeric_at(i).trunc().to_i64()
+            if sec_i < 0 || sec_i > 60 || (sec_i == 60 && frac > 0.0) {
+                min_i += cal_div(sec_i, 60)
+                sec_i = cal_mod(sec_i, 60)
+            }
+            if min_i < 0 || min_i >= 60 {
+                hour_i += cal_div(min_i, 60)
+                min_i = cal_mod(min_i, 60)
+            }
+            if hour_i < 0 || hour_i >= 24 {
+                mday_i += cal_div(hour_i, 24)
+                hour_i = cal_mod(hour_i, 24)
+            }
+            let adj_year = year_i + 1900 + cal_div(mon_i, 12)
+            let adj_mon = cal_mod(mon_i, 12) + 1
+            let days = days_from_ymd(adj_year, adj_mon, mday_i)
+            let civil = civil_day(days)
+            out.items[0].nums[i] = sec_i.to_f64() + frac
+            out.items[1].nums[i] = min_i.to_f64()
+            out.items[2].nums[i] = hour_i.to_f64()
+            out.items[3].nums[i] = civil.day.to_f64()
+            out.items[4].nums[i] = (civil.month - 1).to_f64()
+            out.items[5].nums[i] = (civil.year - 1900).to_f64()
+            out.items[6].nums[i] = weekday_number(days).to_f64()
+            out.items[7].nums[i] = (days - days_from_ymd(civil.year, 1, 1)).to_f64()
+            for k in 0..8 {
+                if i < out.items[k].na.len() { out.items[k].na[i] = false }
+            }
+            if out.items[8].is_na(i) {
+                out.items[8].nums[i] = -1.0
+                if i < out.items[8].na.len() { out.items[8].na[i] = false }
+            }
+        }
+    }
+    if !classed { out.classes.clear() }
+    out.attrs.insert("balanced",move marker)
+    out
+}

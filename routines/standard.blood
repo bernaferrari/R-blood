@@ -1,0 +1,251 @@
+namespace rblood
+
+// .C returns all its arguments. Only replace the prefixes actually written
+// by stats, preserving unused outputs, workspace tails, names and dimensions.
+priv fn routine_write(mut dest: Value, data: Vec<f64>) fails { Error } {
+    if !(dest.kind is .Double | .Integer) || dest.nums.len() < data.len() {
+        fail Error { message: "invalid output buffer" }
+    }
+    for i in 0..data.len() {
+        dest.nums[i] = data[i]
+        if i < dest.na.len() { dest.na[i] = false }
+    }
+}
+
+priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let key = spec.symbol
+    if spec.package == "parallel" { return rng_stream(args[0],key=="nextSubStream")? }
+    if spec.package == "splines" {
+        let a = dense_arguments(args)?
+        if key == "spline_basis" { return bspline_evaluate(a[0],internal_natural(a[1])?,a[2],a[3],Value {},key,false)? }
+        return bspline_evaluate(a[0],internal_natural(a[2])?,a[3],a[4],a[1],key,false)?
+    }
+    if spec.package == "utils" && key == "crc64" { return string_crc64(args[0])? }
+    if spec.package == "utils" && key == "objectSize" { return number(object_size_bytes(s,args[0])?.to_f64()) }
+    if spec.package == "utils" { return utils_routine(mut s,env,spec,args,names)? }
+    if spec.package == "tools" && key == "package_dependencies_scan" { return package_scan_dependencies(args[0])? }
+    if spec.package == "tools" { return tools_routine(mut s,spec,args,names)? }
+    if spec.package == "methods" {
+        match key {
+            "R_externalptr_prototype_object" => return resource_shell(mut s,.ExternalPtr)?
+            "Rf_allocS4Object" => return Value { kind: .List,s4: true,formal: true }
+            "R_identC" => return logical(same_value(args[0],args[1]))
+            "R_get_primname" => {
+                if args[0].kind != .Builtin { fail Error { message: "expected primitive" } }
+                return string(args[0].text(0))
+            }
+            "R_set_method_dispatch" => {
+                let previous = s.methods.enabled
+                if args[0].kind != .Null { s.methods.enabled = condition_true(args[0])? }
+                return logical(previous)
+            }
+            "R_el_named" => return subset("[[",args,names)?
+            "R_set_el_named" => return replace_subset("[[<-",args)?
+            "R_get_slot" | "R_set_slot" | "R_hasSlot" => {
+                let op = if key == "R_get_slot" { "slot" } else if key == "R_set_slot" { "slot<-" } else { ".hasSlot" }
+                return class_builtin(mut s,env,op,args,names)?
+            }
+            _ => return methods_extra_routine(mut s,env,spec,args,names)?
+        }
+    }
+    if spec.package == "graphics" { return graphics_routine(mut s,key,args,names)? }
+    if spec.package == "grDevices" {
+        if key is "CIDFontInUse" | "R_CreateAtVector" | "R_GAxisPars" | "Type1FontInUse" |
+            "bmVersion" | "cairoFT" | "cairoProps" | "cairoVersion" | "makeQuartzDefault" |
+            "palette2" | "pangoVersion" | "Quartz" | "X11" | "PDF" | "PicTeX" | "PostScript" | "contourLines" |
+            "defineGroup" | "devAskNewPage" | "devCairo" | "devUp" | "devcap" | "devcapture" |
+            "devholdflush" | "getGraphicsEvent" | "getGraphicsEventEnv" | "savePlot" |
+            "setClipPath" | "setGraphicsEventEnv" | "setMask" | "setPattern" | "useGroup" {
+            return grdevices_extra_routine(mut s,spec,args,names)?
+        }
+        if key == "devcopy" { return device_copy(mut s,internal_natural(args[0])?)? }
+        if key == "devdisplaylist" { return logical(s.device.active && s.device.current.recording) }
+        if key == "devcontrol" {
+            let enabled = condition_true(args[0])?
+            let mode = if enabled { "enable" } else { "inhibit" }
+            let _ = graphics_builtin(mut s.device,mut s.heap.files,"dev.control",[string(mode)],["displaylist"])?
+            return logical(enabled)
+        }
+        if key == "rgb" {
+            return color_builtin(mut s.device,key,args,["red","green","blue","alpha","maxColorValue","names"])?
+        }
+        let op = match key {
+            "getSnapshot" => "recordPlot"
+            "playSnapshot" => "replayPlot"
+            "devcur" => "dev.cur"
+            "devprev" => "dev.prev"
+            "devnext" => "dev.next"
+            "devsize" => "dev.size"
+            "devset" => "dev.set"
+            "devoff" => "dev.off"
+            "RGB2hsv" => "rgb2hsv"
+            _ => key.clone()
+        }
+        if op == "palette" && args[0].len() == 0 { return color_builtin(mut s.device,op,[],[])? }
+        return graphics_builtin(mut s.device,mut s.heap.files,op,args,names)?
+    }
+    if internal_law(key) is .Some(target) {
+        let result=internal_math(mut s,key,target,args)?
+        // A NaN propagated from an input is distinct from a domain error.
+        for i in 0..result.len() {
+            if !result.is_nan(i) { continue }
+            let propagated=false
+            for a in args {
+                if a.len()>0 && a.is_nan(i%a.len()) { propagated=true; break }
+            }
+            if !propagated { signal(mut s,"warning","NaNs produced")?; break }
+        }
+        return result
+    }
+    if spec.package == "stats" && (key is "kmeans_Lloyd" | "kmeans_MacQueen" | "kmns") {
+        return routine_clusters(key,args,names)?
+    }
+    if key is "signrank_free" | "wilcox_free" { return Value {} }
+    if key is "r2dtable" | "rmultinom" { return random_builtin(mut s,key,args,names)? }
+    if key is "cor" | "cov" { return routine_covariance(key,args)? }
+    if key == "compcases" { return complete_rows("complete.cases",args)? }
+    if key == "Cdqrls" { return regression_builtin(".lm.fit",args,["x","y","tol","check"])? }
+    if key == "SWilk" {
+        let fit = shapiro_test(args[0])?
+        return Value { kind: .Double,nums: [model_field(fit,"statistic")?.numeric_at(0),model_field(fit,"p.value")?.numeric_at(0)] }
+    }
+    if key is "fft" | "mvfft" { return fourier_builtin(key,args,names)? }
+    if key == "ARMAtoMA" { return theoretical_acf(key,args,names)? }
+    if key == "cfilter" {
+        let y = series_filter(args,["x","filter","sides","circular"])?
+        y.classes.clear()
+        y.attrs = Map.new()
+        return y
+    }
+    if key == "rfilter" {
+        let x = args[0]
+        let b = args[1]
+        let out = args[2].clone()
+        if !x.is_numeric() || !finite_design(b) || !out.is_numeric() || out.len() != x.len()+b.len() {
+            fail Error { message: "invalid recursive filter arguments" }
+        }
+        out.kind = .Double
+        for i in 0..x.len() {
+            let j = i+b.len()
+            let z = x.nums[i]
+            let na = x.is_na(i)
+            for k in 0..b.len() {
+                na = na || out.is_na(j-k-1)
+                z += out.nums[j-k-1]*b.nums[k]
+            }
+            out.nums[j] = z
+            if na { out.mark_na(j) }
+        }
+        return out
+    }
+    if key == "TSconv" {
+        let x = args[0]
+        let y = args[1]
+        if !x.is_numeric() || !y.is_numeric() || x.len() == 0 || y.len() == 0 || x.len()+y.len()-1 > MAX_LENGTH {
+            fail Error { message: "invalid convolution arguments" }
+        }
+        let out = empty_vector(.Double,x.len()+y.len()-1)
+        for i in 0..x.len() {
+            for j in 0..y.len() {
+                if x.is_na(i) || y.is_na(j) { out.mark_na(i+j) }
+                else { out.nums[i+j] += x.nums[i]*y.nums[j] }
+            }
+        }
+        return out
+    }
+    if key == "nextn" { return routine_next_smooth(args[0],args[1])? }
+    if key == "DoubleCentre" { return double_center(args[0])? }
+    if key == "pKendall" {
+        let n = internal_natural(args[1])?
+        if n == 0 || n > 500 || !args[0].is_numeric() { fail Error { message: "invalid Kendall distribution arguments" } }
+        let out = Value { kind: .Double }
+        for i in 0..args[0].len() {
+            if args[0].is_na(i) { append_na(mut out) }
+            else { out.nums.push(tau_cdf(n,args[0].nums[i])?) }
+        }
+        return out
+    }
+    if key is "binomial_dev_resids" | "logit_link" | "logit_linkinv" | "logit_mu_eta" {
+        return routine_link(key,args)?
+    }
+    if spec.package == "stats" {
+        if key is "ARIMA_CSS" | "ARIMA_Gradtrans" | "ARIMA_Invtrans" | "ARIMA_Like" | "ARIMA_transPars" |
+            "ARIMA_undoPars" | "Burg" | "Dotrans" | "Gradtrans" | "Invtrans" | "KalmanFore" |
+            "KalmanLike" | "KalmanSmooth" | "Starma_method" | "acf" | "ar2ma" | "arma0_kfore" |
+            "arma0fa" | "free_starma" | "getQ0" | "getQ0bis" | "get_resid" | "get_s2" |
+            "intgrt_vec" | "pacf1" | "pp_sum" | "set_trans" | "setup_starma" | "eureka" |
+            "multi_burg" | "multi_yw" | "HoltWinters" {
+            return stats_ts_routine(mut s,spec,args,names)?
+        }
+        if key is "SplineCoef" | "SplineEval" | "Approx" | "ApproxTest" | "monoFC_m" |
+            "BinDist" | "bw_den" | "bw_den_binned" | "bw_ucv" | "bw_bcv" | "bw_phi4" |
+            "bw_phi6" | "ksmooth" | "lowess" | "runmed" | "isoreg" | "Rsm" |
+            "loess_raw" | "loess_dfit" | "loess_dfitse" | "loess_ifit" | "loess_ise" |
+            "lowesw" | "lowesp" | "bvalus" | "rbart" | "setsmu" | "supsmu" |
+            "stl" | "setppr" | "smart" | "pppred" {
+            return stats_smooth_routine(mut s,spec,args,names)?
+        }
+        if key is "optim" | "optimhess" | "nlm" | "do_fmin" | "zeroin2" | "call_dqagi" |
+            "call_dqags" | "deriv" | "doD" | "modelmatrix" | "modelframe" | "termsform" |
+            "updateform" | "port_ivset" | "port_nlminb" | "port_nlsb" | "nls_iter" |
+            "numeric_deriv" | "cutree" | "Cdist" | "tukeyline" | "influence" |
+            "LogLin" | "rcont2" | "hclust" | "hcass2" {
+            return stats_models_routine(mut s,env,spec,args,names)?
+        }
+        if key is "Fexact" | "Fisher_sim" | "chisq_sim" | "d2x2xk" | "dpermdist1" |
+            "dpermdist2" | "pAnsari" | "qAnsari" | "pRho" | "pkolmogorov_two_exact" |
+            "pkolmogorov_two_limit" | "psmirnov_exact" | "Smirnov_sim" | "rWishart" {
+            return stats_tests_routine(mut s,spec,args,names)?
+        }
+    }
+    fail Error { message: "unknown routine '$key'" }
+}
+
+priv fn routine_link(key: str, args: Vec<Value>) -> Value fails { Error } {
+    let x = args[0]
+    for a in args {
+        if !a.is_numeric() || (a.len() != 1 && a.len() != x.len()) { fail Error { message: "incompatible link arguments" } }
+    }
+    let out = numeric_like(x,.Double)
+    for i in 0..x.len() {
+        let z = x.nums[i]
+        if x.is_na(i) { append_na(mut out); continue }
+        if key == "binomial_dev_resids" {
+            let j = i%args[1].len()
+            let k = i%args[2].len()
+            if args[1].is_na(j) || args[2].is_na(k) { append_na(mut out); continue }
+            out.nums.push(args[2].nums[k]*unit_deviance("binomial",z,args[1].nums[j]))
+        } else if key == "logit_link" {
+            if z < 0.0 || z > 1.0 { fail Error { message: "argument outside [0,1]" } }
+            out.nums.push((z/(1.0-z)).ln())
+        } else {
+            let mu = glm_inverse("logit",z)
+            out.nums.push(if key == "logit_linkinv" { mu } else { glm_slope("logit",z,mu) })
+        }
+    }
+    out
+}
+
+priv fn double_center(x: Value) -> Value fails { Error } {
+    let (n,p) = matrix_shape(x)?
+    if n != p || !x.is_numeric() { fail Error { message: "square matrix required" } }
+    let out = x.clone()
+    out.kind = .Double
+    for row in [true,false] {
+        for i in 0..n {
+            let sum = Accumulator {}
+            let na = false
+            for j in 0..n {
+                let k = if row { i+n*j } else { j+n*i }
+                na = na || out.is_na(k)
+                accumulate_number(mut sum,out.nums[k])
+            }
+            let mean = accumulated_number(sum)/n.to_f64()
+            for j in 0..n {
+                let k = if row { i+n*j } else { j+n*i }
+                if na { out.mark_na(k) } else { out.nums[k] -= mean }
+            }
+        }
+    }
+    out
+}
