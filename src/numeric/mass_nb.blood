@@ -1,0 +1,124 @@
+namespace rblood
+
+// Profile the NB2 size at a fixed mean. Bracket the score root before
+// taking Newton steps so an indefinite Hessian cannot yield a negative size.
+priv fn mass_size(y:Value,mu:Value,w:Value,start:f64) -> (f64,f64) fails { Error } {
+    let lo=1e-10
+    let hi=1e7
+    let theta=start.max(lo).min(hi)
+    for _ in 0..80 {
+        let score=0.0f64
+        let info=0.0f64
+        let digamma=psi_value(theta,0.0)
+        let trigamma=psi_value(theta,1.0)
+        for i in 0..y.len() {
+            let v=y.nums[i]
+            let m=mu.nums[i]
+            let t=theta+m
+            score+=w.nums[i]*(psi_value(theta+v,0.0)-digamma-(m/theta).log1p()+(m-v)/t)
+            info+=w.nums[i]*(trigamma-psi_value(theta+v,1.0)-1.0/theta+1.0/t+(m-v)/(t*t))
+        }
+        if score>0.0 { lo=theta } else { hi=theta }
+        if theta>=1e7 || theta<=1e-10 { fail Error {message:"negative binomial size has no finite interior estimate"} }
+        if info>0.0 && score.abs()<1e-8*info*theta { return (theta,1.0/info.sqrt()) }
+        let candidate=theta+score/info
+        theta=if info>0.0 && candidate>lo && candidate<hi { candidate } else { (lo*hi).sqrt() }
+    }
+    fail Error {message:"negative binomial size failed to converge"}
+}
+
+priv fn mass_nb_deviance(y:f64,mu:f64,theta:f64) -> f64 {
+    2.0*(glm_log_ratio(y,mu)-(theta+y)*((y-mu)/(theta+mu)).log1p())
+}
+
+priv fn mass_nb(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+    let slots=match_evaluated(["formula","data","weights","subset","na.action","start","etastart","mustart","control","method","model","x","y","contrasts","init.theta","link"],args,names)?
+    let .Some(j)=slots[0] else { fail Error {message:"missing model formula"} }
+    if slots[15] is .Some(k) && args[k].text(0)!="log" { fail Error {message:"glm.nb currently supports only the log link"} }
+    if slots[9] is .Some(k) && args[k].text(0)!="glm.fit" { fail Error {message:"unsupported glm.nb fitting method"} }
+    let initial=if slots[14] is .Some(k) { args[k].numeric_at(0) } else { 1.0 }
+    if !initial.is_finite() || initial<=0.0 { fail Error {message:"invalid initial theta"} }
+    let inputs: Vec<Value> = [args[j].clone(),glm_family("poisson","log")?]
+    let tags: Vec<str> = ["formula","family"]
+    let keys=["formula","data","weights","subset","na.action","start","etastart","mustart","control","method","model","x","y","contrasts"]
+    for i in 1..keys.len() {
+        if slots[i] is .Some(k) { inputs.push(args[k].clone()); tags.push(keys[i].clone()) }
+    }
+    let seed=formula_builtin(mut s,env,"glm",inputs,tags)?
+    let x=model_field(seed,"x")?
+    let y=model_field(seed,"y")?
+    let offset=model_field(seed,"offset") ?? Value {}
+    let prior=model_field(seed,"prior.weights")?
+    let mu=model_field(seed,"fitted.values")?
+    let n=y.len()
+    for v in y.nums {
+        if v<0.0 || v.trunc()!=v { fail Error {message:"negative binomial response must contain non-negative counts"} }
+    }
+    let fit=Value {}
+    let theta=initial
+    let se=0.0f64
+    let iterations:u64=0
+    let working=mu.clone()
+    let weights=prior.clone()
+    let converged=false
+    let eta=Value {}
+    for step in 0..50 {
+        let (size,error)=mass_size(y,mu,prior,theta)?
+        let change=(size-theta).abs()/size
+        theta=size
+        se=error
+        for i in 0..n {
+            let m=mu.nums[i]
+            working.nums[i]=m.ln()+(y.nums[i]-m)/m
+            weights.nums[i]=prior.nums[i]*m/(1.0+m/theta)
+        }
+        fit=weighted_lm_fit(x,working,weights,offset)?
+        eta=model_field(fit,"fitted.values")?
+        for i in 0..n {
+            let m=eta.nums[i].exp()
+            if !m.is_finite() || m<=0.0 { fail Error {message:"invalid negative binomial mean"} }
+            change=change.max((m-mu.nums[i]).abs()/(1.0+m))
+            mu.nums[i]=m
+        }
+        iterations=step+1
+        if change<1e-8 { converged=true; break }
+    }
+    if !converged { signal(mut s,"warning","glm.nb did not converge")? }
+    let ll=0.0f64
+    let dev=0.0f64
+    for i in 0..n {
+        let v=y.nums[i]
+        let m=mu.nums[i]
+        let w=prior.nums[i]
+        ll+=w*(log_gamma(theta+v)-log_gamma(theta)-log_gamma(v+1.0)-theta*(m/theta).log1p()+v*(m/(m+theta)).ln())
+        dev+=w*mass_nb_deviance(v,m,theta)
+        working.nums[i]=(v-m)/m
+    }
+    let family=glm_family("poisson","log")?
+    attach_family_closures(mut s,mut family,true)?
+    set_named_slot(mut family,"family",string("Negative Binomial ($theta)"))
+    set_named_slot(mut family,"variance",eval_text(mut s,2,"function(mu) mu+mu^2/$theta")?)
+    set_named_slot(mut family,"dev.resids",eval_text(mut s,2,"function(y,mu,wt) 2*wt*(ifelse(y==0,0,y*log(y/mu))-(y+$theta)*log((y+$theta)/(mu+$theta)))")?)
+    set_named_slot(mut family,"aic",eval_text(mut s,2,"function(y,n,mu,wt,dev) -2*sum(wt*dnbinom(y,size=$theta,mu=mu,log=TRUE))")?)
+    set_named_slot(mut fit,"residuals",move working)
+    set_named_slot(mut fit,"fitted.values",move mu)
+    model_add(mut fit,"linear.predictors",move eta)
+    model_add(mut fit,"family",move family)
+    model_add(mut fit,"prior.weights",prior)
+    model_add(mut fit,"y",y)
+    model_add(mut fit,"x",x)
+    model_add(mut fit,"theta",number(theta))
+    model_add(mut fit,"SE.theta",number(se))
+    model_add(mut fit,"twologlik",number(2.0*ll))
+    model_add(mut fit,"deviance",number(dev))
+    let rank=model_field(fit,"rank")?.numeric_at(0)
+    model_add(mut fit,"aic",number(2.0*(rank+1.0-ll)))
+    model_add(mut fit,"iter",integer(iterations.to_i64()))
+    model_add(mut fit,"converged",logical(converged))
+    for key in ["terms","xlevels","model","contrasts","na.action"] {
+        if (try model_field(seed,key)) is .Ok(value) { model_add(mut fit,key,move value) }
+    }
+    model_add(mut fit,"call",as_call([symbol("glm.nb"),args[j].clone()],["","formula"])?)
+    fit.classes=["negbin","glm","lm"]
+    fit
+}

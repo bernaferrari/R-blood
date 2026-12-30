@@ -1,0 +1,23 @@
+namespace rblood
+
+// Tied events at time 2, a censor at time 3, and both an event and a
+// censor at time 5. Expected results from GNU R's survival package.
+priv const SURVIVAL_SAMPLE:str = "library(survival); d <- data.frame(t=c(1,2,2,3,4,5,5,6,7),events=c(1,1,1,0,1,1,0,1,1),x=c(1,0,0,0,1,0,1,0,1),g=c(1,2,1,1,2,1,2,1,2))"
+
+test "Kaplan Meier estimates include censors, Greenwood uncertainty and stratified risk sets" {
+    let s=Session.new()
+    let _=s.run(SURVIVAL_SAMPLE)?
+    let _=s.run("f <- survfit(Surv(t,events)~1,d); stopifnot(inherits(f,'survfit'),all(f$$time==1:7),all(f$$n.risk==c(9,8,6,5,4,2,1)),all(f$$n.censor==c(0,0,1,0,1,0,0)),all(abs(f$$surv-c(8/9,2/3,2/3,8/15,2/5,1/5,0))<1e-10))")?
+    let _=s.run("stopifnot(abs(f$$lower[2]-0.420028358578948)<1e-7, abs(f$$std.err[4]-0.32489314482697)<1e-8, is.na(f$$upper[7]),is.infinite(f$$std.err[7]))")?
+    let _=s.run("tab <- summary(f,times=c(0,2,4)); stopifnot(all(tab$$n.risk==c(9,8,5)),all(tab$$n.event==c(0,3,1)),all(abs(tab$$surv-c(1,2/3,8/15))<1e-10))")?
+    let _=s.run("gfit <- survfit(Surv(t,events)~g,d); stopifnot(all(gfit$$strata==c(5,4)),all(abs(gfit$$surv-c(.8,.6,.6,.3,0,.75,.5,.5,0))<1e-10))")?
+}
+
+test "Cox partial likelihood handles Efron and Breslow ties and separate strata" {
+    let s=Session.new()
+    let _=s.run(SURVIVAL_SAMPLE)?
+    let _=s.run("m <- coxph(Surv(t,events)~x,d,x=TRUE); stopifnot(inherits(m,'coxph'),m$$n==9,m$$nevent==7,abs(coef(m)[1]+.60351962999067)<1e-7,abs(vcov(m)[1,1]-.76413599127475)<1e-7,abs(m$$loglik[2]+9.66039049456276)<1e-7,abs(m$$score-.49047709929608)<1e-7)")?
+    let _=s.run("pred <- predict(m,newdata=data.frame(x=c(1,0)),type='risk'); stopifnot(abs(m$$residuals[3]-.62164029188624)<1e-7,abs(pred[1]-exp(-.60351962999067))<1e-7,pred[2]==1)")?
+    let _=s.run("b <- coxph(Surv(t,events)~x,d,ties='breslow'); stopifnot(abs(coef(b)[1]+.56971302654849)<1e-7, abs(b$$loglik[2]+9.82285930190413)<1e-7)")?
+    let _=s.run("z <- coxph(Surv(t,events)~x+strata(g),d); stopifnot(abs(coef(z)[1]-.14384103622589)<1e-7,abs(z$$loglik[2]+6.17018980648322)<1e-7)")?
+}

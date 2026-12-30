@@ -1,0 +1,116 @@
+namespace rblood
+
+priv fn step_score(fit:Value,n:u64,k:f64,scale:f64) -> f64 fails { Error } {
+    let resid=model_field(fit,"residuals")?
+    if resid.len()!=n { fail Error {message:"number of rows in use has changed: remove missing values?"} }
+    let rank=model_field(fit,"rank")?.numeric_at(0)
+    let rss=rss_of(resid)
+    if scale>0.0 { return rss/scale-n.to_f64()+k*rank }
+    n.to_f64()*(rss/n.to_f64()).ln()+k*rank
+}
+
+// Keep hierarchical interactions intact. A smaller term must remain in a
+// model as long as an interaction containing all its variables is present.
+priv fn step_subset(small:Vec<u64>,large:Vec<u64>) -> bool {
+    for v in small { if !large.contains(v) { return false } }
+    true
+}
+
+priv fn step_rhs(terms:Terms,groups:Vec<Vec<u64>>) -> Value fails { Error } {
+    let rhs=if terms.intercept { Value {} } else { number(0.0) }
+    for group in groups {
+        let term=terms.predictors[group[0]].clone()
+        for j in 1..group.len() {
+            term=as_call([symbol(":"),move term,terms.predictors[group[j]].clone()],[])?
+        }
+        if rhs.kind==.Null { rhs=move term }
+        else { rhs=as_call([symbol("+"),move rhs,move term],[])? }
+    }
+    if rhs.kind==.Null { return number(1.0) }
+    rhs
+}
+
+priv fn step_linear(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error,Jump } {
+    let slots=match_evaluated(["object","scope","scale","direction","trace","keep","steps","k"],args,names)?
+    let .Some(idx)=slots[0] else { fail Error {message:"missing model"} }
+    let fit=args[idx].clone()
+    if !fit.classes.contains("lm") || fit.classes.contains("glm") || fit.classes.contains("mlm") || fit.names.contains("weights") {
+        fail Error {message:"step requires an unweighted linear model"}
+    }
+    let formula=model_field(fit,"terms")?
+    let call=model_field(fit,"call")?
+    if formula.items.len()!=3 || call.items.len()<2 { fail Error {message:"invalid model call"} }
+    let model=model_field(fit,"model")?
+    let terms=parse_terms(formula,model.names)?
+    if !terms.offsets.is_empty() { fail Error {message:"step does not support offsets"} }
+    let n=model_field(fit,"residuals")?.len()
+    let k=if slots[7] is .Some(i) { args[i].numeric_at(0) } else { 2.0 }
+    let scale=if slots[2] is .Some(i) { args[i].numeric_at(0) } else { 0.0 }
+    let limit=if slots[6] is .Some(i) { checked_length(args[i].numeric_at(0))? } else { 1000u64 }
+    let direction=if slots[3] is .Some(i) { args[i].text(0) } else if slots[1].is_some() { "both" } else { "backward" }
+    if !(direction is "forward" | "backward" | "both") { fail Error {message:"invalid step direction"} }
+    let lower:Vec<Vec<u64>> = []
+    let upper=terms.groups.clone()
+    if slots[1] is .Some(i) {
+        let scope=args[i]
+        let lo=if scope.kind==.List { model_field(scope,"lower") ?? Value {} } else { Value {} }
+        let hi=if scope.kind==.List { model_field(scope,"upper") ?? Value {} } else { scope.clone() }
+        if lo.kind==.Language && lo.items.len()>=2 { lower=expand_formula(mut terms,lo.items[lo.items.len()-1],true)? }
+        if hi.kind==.Language && hi.items.len()>=2 { upper=expand_formula(mut terms,hi.items[hi.items.len()-1],true)? }
+    }
+    let current=terms.groups.clone()
+    let best=step_score(fit,n,k,scale)?
+    let field=call.names.index_of("formula") ?? 1
+    let steps:Vec<str> = [""]
+    let scores:Vec<f64> = [best]
+    for _ in 0..limit {
+        let next=current.clone()
+        let change=""
+        for add in [false,true] {
+            if (add && direction=="backward") || (!add && direction=="forward") { continue }
+            let pool=if add { upper.clone() } else { current.clone() }
+            for group in pool {
+                if add==current.contains(group) || (!add && lower.contains(group)) { continue }
+                let allowed=true
+                if !add {
+                    for other in current {
+                        if other.len()>group.len() && step_subset(group,other) { allowed=false }
+                    }
+                } else {
+                    for other in upper {
+                        if other.len()<group.len() && step_subset(other,group) && !current.contains(other) { allowed=false }
+                    }
+                }
+                if !allowed { continue }
+                let trial=current.clone()
+                include_term(mut trial,group,add)?
+                let candidate=call.clone()
+                candidate.items[field]=as_call([symbol("~"),formula.items[1].clone(),step_rhs(terms,trial)?],[])?
+                let refit=eval_language(mut s,env,candidate)?
+                let score=step_score(refit,n,k,scale)?
+                if score<best-0.0000001 {
+                    best=score
+                    next=move trial
+                    fit=move refit
+                    change=if add { "+ " } else { "- " }
+                    change.push(term_name(terms,group))
+                }
+            }
+        }
+        if change.is_empty() { break }
+        steps.push(move change)
+        scores.push(best)
+        current=move next
+    }
+    let trace=Value {kind:.List,classes:["anova","data.frame"],names:["Step","AIC"],
+        items:[Value {kind:.Character,strings:move steps},Value {kind:.Double,nums:move scores}]}
+    trace.attrs.insert("row.names",Value {kind:.Integer,nums:Vec.from_fn(trace.items[0].len()) { j => (j+1).to_f64() }})
+    fit.names.push("anova")
+    fit.items.push(move trace)
+    fit
+}
+
+test "stepwise AIC drops noise and supports forward scope through MASS" {
+    let s=Session.new()
+    let _=s.run("d <- data.frame(y=c(2,5,5,9,10,12), x=1:6, z=c(1,0,1,1,0,1));library(MASS); a <- step(lm(y~x+z,data=d),trace=0); b <- stepAIC(lm(y~1,data=d),scope=~x+z,direction='forward',trace=0);stopifnot(identical(names(coef(a)),names(coef(b))),length(coef(a))==2)")?
+}

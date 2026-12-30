@@ -1,0 +1,239 @@
+namespace rblood
+
+// risk sets index the original frame. Missing values are omitted jointly so
+// a factor expansion, response and stratum always refer to the same row.
+priv struct SurvivalRows {
+    rows: Vec<u64>
+    label: str
+}
+
+priv fn survival_fit(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+    if name==".survival.summary" { return survival_summary(args,names)? }
+    if name==".survival.predict" { return survival_predict(mut s,env,args,names)? }
+    let cox=name==".survival.coxph"
+    let formals:Vec<str> = if cox { ["formula","data","ties","method","x","y"] }
+        else { ["formula","data","conf.int","conf.type","se.fit"] }
+    let slots=match_evaluated(formals,args,names)?
+    let .Some(j)=slots[0] else { fail Error {message:"missing model formula"} }
+    let formula=args[j]
+    if formula.kind!=.Language || formula.items.len()!=3 { fail Error {message:"invalid model formula"} }
+    let data=if slots[1] is .Some(d) { args[d].clone() } else { Value {} }
+    let parent=if formula.attrs.lookup(".Environment") is .Some(e) && e.kind==.Environment { e.id } else { env }
+    let mark=checkpoint(s)
+    defer release_call(mut s,mark)
+    let scope=data_mask(mut s,parent,data)?
+    let terms=parse_terms(formula,data.names)?
+    if !terms.offsets.is_empty() { fail Error {message:"offsets in survival models are unsupported"} }
+    let strata:Vec<u64> = []
+    for i in 0..terms.predictors.len() {
+        let term=terms.predictors[i]
+        if term.kind==.Language && term.items.len()==2 && term.items[0].text(0)=="strata" {
+            strata.push(i)
+            terms.predictors[i]=term.items[1].clone()
+        } else if !cox { strata.push(i) }
+    }
+    let groups:Vec<Vec<u64>> = []
+    for group in terms.groups {
+        if group.len()==1 && strata.contains(group[0]) { continue }
+        for id in group {
+            if strata.contains(id) { fail Error {message:"strata interactions are unsupported"} }
+        }
+        groups.push(group.clone())
+    }
+    terms.groups=move groups
+    terms.intercept=true
+    let frame=resolve_frame(mut s,scope,formula,terms,data,true,Value {})?
+    let response=frame.items[0]
+    if !response.classes.contains("Surv") || response.dim.len()!=2 || response.dim[1]!=2 ||
+       attribute(response,"type").text(0)!="right" {
+        fail Error {message:"expected a right-censored Surv response"}
+    }
+    let n=response.dim[0]
+    let time:Vec<f64> = []
+    let event:Vec<f64> = []
+    let keep:Vec<u64> = []
+    let index:Map<str,u64> = Map.new()
+    let sets:Vec<SurvivalRows> = []
+    for i in 0..n {
+        let missing=false
+        for col in frame.items { if incomplete_row(col,i,n) { missing=true; break } }
+        if missing { continue }
+        let t=response.numeric_at(i)
+        let d=response.numeric_at(n+i)
+        if !t.is_finite() || (d!=0.0 && d!=1.0) { fail Error {message:"invalid survival time or status"} }
+        let key=""
+        let labels:Vec<str> = []
+        for id in strata {
+            let field=frame.items[id+1]
+            if !field.dim.is_empty() { fail Error {message:"expected a vector stratum"} }
+            let text=factor_label(field,i)
+            key.push("${text.len()}:$text")
+            labels.push("${terms.labels[id]}=$text")
+        }
+        if !index.contains(key) {
+            index.insert(key.clone(),sets.len())
+            sets.push(SurvivalRows {rows:[],label:std.text.join(labels,", ")})
+        }
+        let which=index.lookup(key) ?? 0
+        sets[which].rows.push(keep.len())
+        keep.push(i)
+        time.push(t)
+        event.push(d)
+    }
+    if keep.is_empty() { fail Error {message:"No (non-missing) observations"} }
+    for k in 0..sets.len() {
+        sets[k].rows.sort_by { a,b =>
+            if time[a]<time[b] { .Less } else if time[a]>time[b] { .Greater } else { .Equal }
+        }
+    }
+    if !cox {
+        return survival_curves(move sets,time,event,frame,strata,keep,args,slots)?
+    }
+    let method=if slots[2] is .Some(i) { args[i].text(0) } else if slots[3] is .Some(i) { args[i].text(0) } else { "efron" }
+    if method!="efron" && method!="breslow" { fail Error {message:"expected 'efron' or 'breslow' ties"} }
+    let design=model_design(terms,frame)?
+    let labels=axis_labels(design,1)
+    let p=design.dim[1]-1
+    if p==0 { fail Error {message:"a Cox regression needs predictors"} }
+    let x=Value {kind:.Double,dim:[keep.len(),p]}
+    for col in 1..=p {
+        for i in keep { x.nums.push(design.numeric_at(col*n+i)) }
+    }
+    if !finite_design(x) { fail Error {message:"non-finite Cox model matrix"} }
+    let columns=labels.slice(1,labels.len())
+    let rows=axis_labels(design,0)
+    let rn=keep.map { i => rows[i].clone() }
+    let result=cox_regression(mut s,sets,time,event,x,columns,rn,method)?
+    if slots[4] is .Some(i) && condition_true(args[i])? {
+        label_matrix(mut x,rn.clone(),columns.clone())
+        model_add(mut result,"x",move x)
+    }
+    let include_y=if slots[5] is .Some(i) { condition_true(args[i])? } else { true }
+    if include_y {
+        let y=selected_rows(response,keep,rn)?
+        y.classes=["Surv"]
+        y.attrs.insert("type",string("right"))
+        model_add(mut result,"y",move y)
+    }
+    model_add(mut result,"xlevels",frame_levels(terms,frame)?)
+    model_add(mut result,"formula",formula.clone())
+    model_add(mut result,"terms",term_object(formula,terms)?)
+    result
+}
+
+priv fn kaplan_meier(sets:Vec<SurvivalRows>,time:Vec<f64>,event:Vec<f64>,level:f64,conf:str,se:bool) -> Value fails { Error } {
+    if !(level>0.0 && level<1.0) { fail Error {message:"invalid confidence level"} }
+    if conf!="log" && conf!="none" && conf!="plain" && conf!="log-log" { fail Error {message:"unsupported confidence interval"} }
+    let quantile=normal_quantile(0.5+level/2.0)
+    let sizes=Value {kind:.Integer}
+    let strata=Value {kind:.Integer}
+    let times=Value {kind:.Double}
+    let risk=Value {kind:.Double}
+    let deaths=Value {kind:.Double}
+    let censor=Value {kind:.Double}
+    let surv=Value {kind:.Double}
+    let std_error=Value {kind:.Double}
+    let cumhaz=Value {kind:.Double}
+    let std_haz=Value {kind:.Double}
+    let lower=Value {kind:.Double}
+    let upper=Value {kind:.Double}
+    let t0=0.0f64
+    for group in sets {
+        let first=times.len()
+        let prob=1.0f64
+        let hazard=0.0f64
+        let greenwood=0.0f64
+        let nelson=0.0f64
+        let k=0u64
+        sizes.nums.push(group.rows.len().to_f64())
+        while k<group.rows.len() {
+            let t=time[group.rows[k]]
+            t0=t0.min(t)
+            let n=(group.rows.len()-k).to_f64()
+            let d=0.0f64
+            let c=0.0f64
+            // Remove tied censors only after computing the event probability.
+            while k<group.rows.len() && time[group.rows[k]]==t {
+                if event[group.rows[k]]==1.0 { d+=1.0 } else { c+=1.0 }
+                k+=1
+            }
+            prob*=1.0-d/n
+            hazard+=d/n
+            nelson+=d/(n*n)
+            greenwood+=if n==d { std.f64.INFINITY } else { d/(n*(n-d)) }
+            times.nums.push(t)
+            risk.nums.push(n)
+            deaths.nums.push(d)
+            censor.nums.push(c)
+            surv.nums.push(prob)
+            cumhaz.nums.push(hazard)
+            std_error.nums.push(greenwood.sqrt())
+            std_haz.nums.push(nelson.sqrt())
+            let delta=quantile*greenwood.sqrt()
+            if prob==0.0 || (prob==1.0 && conf=="log-log") {
+                append_na(mut lower)
+                append_na(mut upper)
+            } else if conf=="plain" {
+                lower.nums.push((prob*(1.0-delta)).max(0.0))
+                upper.nums.push((prob*(1.0+delta)).min(1.0))
+            } else if conf=="log-log" {
+                let logp=prob.ln()
+                lower.nums.push((logp*(-delta/logp).exp()).exp())
+                upper.nums.push((logp*(delta/logp).exp()).exp())
+            } else {
+                lower.nums.push(prob*(-delta).exp())
+                upper.nums.push((prob*delta.exp()).min(1.0))
+            }
+        }
+        strata.names.push(group.label.clone())
+        strata.nums.push((times.len()-first).to_f64())
+    }
+    let result=Value {kind:.List,classes:["survfit"]}
+    model_add(mut result,"n",move sizes)
+    model_add(mut result,"time",move times)
+    model_add(mut result,"n.risk",move risk)
+    model_add(mut result,"n.event",move deaths)
+    model_add(mut result,"n.censor",move censor)
+    model_add(mut result,"surv",move surv)
+    if se { model_add(mut result,"std.err",move std_error) }
+    model_add(mut result,"cumhaz",move cumhaz)
+    if se { model_add(mut result,"std.chaz",move std_haz) }
+    if sets.len()>1 { model_add(mut result,"strata",move strata) }
+    model_add(mut result,"type",string("right"))
+    if se {
+        model_add(mut result,"logse",logical(true))
+        model_add(mut result,"conf.int",number(level))
+        model_add(mut result,"conf.type",string(conf))
+        if conf!="none" {
+            model_add(mut result,"lower",move lower)
+            model_add(mut result,"upper",move upper)
+        }
+    }
+    model_add(mut result,"t0",number(t0))
+    result
+}
+
+
+priv fn survival_curves(move sets:Vec<SurvivalRows>,time:Vec<f64>,event:Vec<f64>,frame:Value,strata:Vec<u64>,keep:Vec<u64>,args:Vec<Value>,slots:Vec<Option<u64>>) -> Value fails { Error } {
+    let level=0.95f64
+    let conf=if slots[3] is .Some(i) { args[i].text(0) } else { "log" }
+    if slots[2] is .Some(k) {
+        let v=args[k].clone()
+        if v.len()!=1 || !v.is_numeric() || v.is_na(0) { fail Error {message:"invalid confidence level"} }
+        if v.kind!=.Logical { level=v.numeric_at(0) }
+        else if !condition_true(v)? { conf="none" }
+    }
+    let se=if slots[4] is .Some(i) { condition_true(args[i])? } else { true }
+    sets.sort_by { a,b =>
+        let i=keep[a.rows[0]]
+        let j=keep[b.rows[0]]
+        let order:Ordering = .Equal
+        for id in strata {
+            let field=frame.items[id+1]
+            order=if field.is_numeric() { field.numeric_at(i).cmp(field.numeric_at(j)) } else { vector_order(field,i,j) }
+            if order!=.Equal { break }
+        }
+        order
+    }
+    kaplan_meier(sets,time,event,level,conf,se)?
+}

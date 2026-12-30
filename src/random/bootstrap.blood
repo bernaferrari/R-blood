@@ -1,0 +1,80 @@
+namespace rblood
+
+// Ordinary nonparametric resampling. Draw in column-major order before
+// invoking any user code, so callbacks cannot perturb later sample indices.
+priv fn bootstrap(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error,Jump } {
+    if args.len()<5 { fail Error {message:"missing bootstrap arguments"} }
+    let data=args[0]
+    let stat=function_value(mut s,env,args[1])?
+    let reps=sparse_coordinate(args[2],0)?
+    let n=row_count(data)
+    let stype=args[4].text(0)
+    if args[3].text(0)!="ordinary" || !(stype is "i" | "f" | "w") { fail Error {message:"unsupported bootstrap simulation or statistic type"} }
+    if n==0 || reps==0 { fail Error {message:"bootstrap requires data and positive R"} }
+    let count=matrix_count([reps,n])?
+    import_random(mut s)?
+    if s.random.words.is_empty() { seed_random(mut s.random,1) }
+    export_random(mut s)
+    let seed=plain_binding(s,0,".Random.seed") ?? Value {}
+    let indices=Value {kind:.Integer,dim:[reps,n],nums:Vec.with_capacity(count)}
+    for _ in 0..count { indices.nums.push((draw_index(mut s.random,n)+1).to_f64()) }
+    export_random(mut s)
+    let original=Value {}
+    let estimates=Value {}
+    for r in 0..=reps {
+        let obs=empty_vector(if stype=="w" { .Double } else { .Integer },n)
+        for j in 0..n {
+            let k=if r==0 { j } else { indices.nums[r-1+j*reps].to_u64()-1 }
+            if stype=="i" { obs.nums[j]=(k+1).to_f64() }
+            else { obs.nums[k]+=1.0 }
+        }
+        if stype=="w" { for w in mut obs.nums { w/=n.to_f64() } }
+        let values:Vec<Value> = [data.clone(),move obs]
+        let tags:Vec<str> = ["",""]
+        for j in 5..args.len() {
+            values.push(args[j].clone())
+            tags.push(names.get_cloned(j) ?? "")
+        }
+        let result=invoke_values(mut s,env,stat,values,tags)?
+        if !result.is_numeric() || result.len()==0 { fail Error {message:"statistic must return a numeric vector"} }
+        if r==0 {
+            original=result.clone()
+            estimates=empty_vector(.Double,matrix_count([reps,result.len()])?)
+            estimates.dim=[reps,result.len()]
+            continue
+        }
+        if result.len()!=original.len() { fail Error {message:"statistic changed length across replicates"} }
+        for j in 0..result.len() {
+            let at=r-1+j*reps
+            estimates.nums[at]=result.numeric_at(j)
+            if result.is_na(j) { estimates.mark_na(at) }
+        }
+    }
+    let result=Value {kind:.List,classes:["boot"],
+        names:["t0","t","R","data","seed","statistic","sim","stype","strata","weights"],
+        items:[move original,move estimates,args[2].clone(),data.clone(),move seed,stat.clone(),args[3].clone(),args[4].clone(),
+            Value {kind:.Integer,nums:Vec.filled(n,1.0)},Value {kind:.Double,nums:Vec.filled(n,1.0/n.to_f64())}]}
+    result.attrs.insert("boot.indices",move indices)
+    result
+}
+
+priv fn bootstrap_array(args:Vec<Value>,names:Vec<str>) -> Value fails { Error } {
+    let slots=match_evaluated(["boot.out","indices"],args,names)?
+    let .Some(i)=slots[0] else { fail Error {message:"missing bootstrap result"} }
+    let .Some(indices)=args[i].attrs.lookup("boot.indices") else { fail Error {message:"missing bootstrap indices"} }
+    let (reps,n)=matrix_shape(indices)?
+    if slots[1] is .Some(j) && condition_true(args[j])? { return indices }
+    let freq=empty_vector(.Integer,matrix_count([reps,n])?)
+    freq.dim=[reps,n]
+    for k in 0..indices.len() {
+        let j=sparse_coordinate(indices,k)?
+        if j==0 || j>n { fail Error {message:"invalid bootstrap index"} }
+        freq.nums[k%reps+reps*(j-1)]+=1.0
+    }
+    freq
+}
+
+test "ordinary bootstrap draws match GNU R and retain the index array" {
+    let s=Session.new()
+    let _=s.run("library(boot); set.seed(23); b <- boot(1:5,function(d,i) c(mean(d[i]),sd(d[i])),4);stopifnot(all(b$$t[,1]==c(3.8,2.8,3.2,2)),all(rowSums(boot.array(b))==5),all(boot.array(b,TRUE)[1,]==c(5,3,5,5,1)))")?
+}

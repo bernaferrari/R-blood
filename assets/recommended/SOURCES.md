@@ -6,7 +6,7 @@ and workspace loader. It does not load the host packages.
 
 * [MASS 7.3-66](https://github.com/cran/MASS/tree/09cbdbe741b14d88191a14972e7044ed31285746/data)
   by Brian Ripley, Bill Venables and collaborators supplies `anorexia.rda`,
-  `Cars93.rda`, `hills.rda`, `muscle.rda`, `oats.rda` and `ships.rda` under GPL-2 or GPL-3. See the upstream documentation
+  `Cars93.rda`, `hills.rda`, `muscle.rda`, `oats.rda`, `quine.rda` and `ships.rda` under GPL-2 or GPL-3. See the upstream documentation
   for [anorexia](https://github.com/cran/MASS/blob/09cbdbe741b14d88191a14972e7044ed31285746/man/anorexia.Rd)
   and [muscle](https://github.com/cran/MASS/blob/09cbdbe741b14d88191a14972e7044ed31285746/man/muscle.Rd).
 * [nlme 3.1-173](https://github.com/cran/nlme/tree/6d0287f8c81795711dcad247d4d32f61fa03eeca/data)

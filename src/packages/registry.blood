@@ -106,7 +106,7 @@ priv fn package_standard_keys(name: str) -> Vec<str> {
 // Serialized data shared by the CLI mount and the lazy data namespace.
 priv fn recommended_data(pkg: str) -> Vec<str> {
     match pkg {
-        "MASS" => ["anorexia","Cars93","hills","muscle","oats","ships"]
+        "MASS" => ["anorexia","Cars93","hills","muscle","oats","quine","ships"]
         "nlme" => ["Orthodont"]
         "survival" => ["cancer"]
         _ => []
@@ -121,6 +121,14 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
         package_seal(mut s,scope)
         ns.lazy_data=.Some(scope)
         if ns.name=="MASS" {
+            store_local(mut s,ns.scope,"stepAIC",Value {kind:.Builtin,strings:["step"]})?
+            ns.symbols.push("stepAIC")
+            for key in ["lda","glm.nb","predict.lda"] {
+                let entry=Value {kind:.Builtin,strings:[".mass.$key"]}
+                if key=="predict.lda" { ns.methods.insert(key.clone(),entry.clone()) }
+                else { ns.symbols.push(key.clone()) }
+                store_local(mut s,ns.scope,key,move entry)?
+            }
             store_local(mut s,ns.scope,"cov.rob",Value {kind:.Builtin,strings:[".mass.cov.rob"]})?
             ns.symbols.push("cov.rob")
             for method in ["mve","mcd"] {
@@ -129,8 +137,11 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ns.symbols.push("cov.$method")
             }
         } else if ns.name=="survival" {
-            store_local(mut s,ns.scope,"clogit",Value {kind:.Builtin,strings:[".survival.clogit"]})?
-            ns.symbols.push("clogit")
+            survival_methods(mut s,mut ns)?
+            for key in ["clogit","coxph","survfit"] {
+                store_local(mut s,ns.scope,key,Value {kind:.Builtin,strings:[".survival.$key"]})?
+                ns.symbols.push(key.clone())
+            }
             for (key,source) in [
                 ("Surv","function(time,time2,event,type,origin=0) { counting <- !missing(time2) && !missing(event); if(missing(type)) type <- if(counting) 'counting' else 'right'; if(!type %in% c('right','left','counting')) stop('unsupported censoring type'); if(missing(event)) event <- if(missing(time2)) rep(1,length(time)) else time2; if(length(event)!=length(time)) stop('Time and status have different lengths'); if(any(event==2,na.rm=TRUE)) event <- event-1; event[!event %in% c(0,1)] <- NA; if(type=='counting') { if(length(time)!=length(time2)) stop('Start and stop times have different lengths'); time[time>=time2] <- NA; z <- cbind(start=time-origin,stop=time2-origin,status=event+0) } else z <- cbind(time=time-origin,status=event+0); structure(z,class='Surv',type=type) }"),
                 ("strata","function(...,na.group=FALSE,shortlabel=TRUE,sep=', ') interaction(...,drop=TRUE,sep=sep)"),
@@ -141,11 +152,17 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ("logLik.clogit","function(object,...) structure(object$$loglik[2L],nobs=object$$nevent,df=length(coef(object)),class='logLik')")
             ] {
                 let entry=eval_text(mut s,ns.scope,source)?
+                if key.ends_with(".clogit") {
+                    let alias=key.replace(".clogit",".coxph")
+                    ns.methods.insert(alias.clone(),entry.clone())
+                    store_local(mut s,ns.scope,alias,entry.clone())?
+                }
                 if key=="[.Surv" || key.ends_with(".clogit") { ns.methods.insert(key.clone(),entry.clone()) }
                 else { ns.symbols.push(key.clone()) }
                 store_local(mut s,ns.scope,key,move entry)?
             }
         } else {
+            nlme_register(mut s,mut ns)?
             // Grouped data store response, covariate and grouping
             // expressions in the formula, not in fixed column positions.
             for (key,source) in [
@@ -158,6 +175,11 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ns.symbols.push(key.clone())
             }
         }
+    } else if ns.name=="boot" {
+        let wrapper=eval_text(mut s,ns.scope,"function(data,statistic,R,sim='ordinary',stype='i',...) .Primitive('.boot.run')(data,statistic,R,sim,stype,...)")?
+        store_local(mut s,ns.scope,"boot",move wrapper)?
+        store_local(mut s,ns.scope,"boot.array",Value {kind:.Builtin,strings:[".boot.array"]})?
+        ns.symbols=["boot","boot.array"]
     } else if ns.name=="cluster" {
         // The hclust coefficient is exported as well as registered. A
         // detached namespace retains its S3 methods but loses visibility

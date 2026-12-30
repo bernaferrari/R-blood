@@ -45,7 +45,10 @@ priv fn model_likelihood(name: str, args: Vec<Value>, names: Vec<str>) -> Value 
     let n = count.to_f64()
     let df = q.rank.to_f64()
     let ll = 0.0
-    if family == "gaussian" {
+    if fit.classes.contains("negbin") {
+        ll = 0.5*model_field(fit,"twologlik")?.numeric_at(0)
+        df += 1.0
+    } else if family == "gaussian" {
         if fit.classes.contains("glm") {
             rss = model_field(fit,"deviance")?.numeric_at(0)
             adjustment = 0.0

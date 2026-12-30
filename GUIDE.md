@@ -514,10 +514,20 @@ fixture reads and comparison overhead.
 
 The CLI mounts the [bundled data](assets/recommended/SOURCES.md) from
 `assets/recommended` when run in this directory or from the repository
-root. Selected routines and datasets from MASS, Matrix, cluster, nlme and survival
-are available. These packages have partial coverage. For example, the
-conditional logistic fit handles stratified binary outcomes, and the
-ordinal model and power calculations cover two unblocked groups.
+root. Recommended packages have partial coverage.
+
+| Package | Supported workflows and limits |
+| --- | --- |
+| Matrix | Numeric coercion and direct diagonal or triangular compressed-column solves. General systems can require dense storage. |
+| MASS | Moment and maximum-likelihood LDA, plug-in prediction, log-link negative binomial fits and linear model selection. |
+| survival | Right-censored Kaplan–Meier and Cox models, stratification, Efron and Breslow ties. No delayed entry or case weights. |
+| nlme | Independent GLS and Gaussian random-intercept models with one grouping factor, using ML or REML. |
+| boot | Ordinary bootstrap with index, frequency or weight statistics and `boot.array`. |
+| cluster | Hierarchical clustering with `agnes`. |
+
+The linear model selector refits candidate terms and uses the fitted rank for
+its AIC penalty. It targets unweighted, single-response models without offsets.
+The MASS data archive includes `quine` for count regression.
 
 `agnes` supports average, single, complete, weighted and Ward linkage.
 Use `as.hclust` to convert a fitted tree or `coef` to calculate its
@@ -573,8 +583,7 @@ historical database. Some functions accept only common argument combinations.
 File operations are in memory. Multiple graphics devices can retain separate
 plot state. File output supports SVG, PDF, PostScript,
 PNG and BMP. The raster devices draw paths, filled polygons and rotated
-labels with a built-in bitmap font. Printable ASCII, the degree sign and
-the Unicode minus sign are supported. Other glyphs use a fallback box.
+labels with a built-in bitmap font. The raster font includes printable ASCII, common Greek letters and mathematical operators. Other glyphs use a fallback box.
 `pdf(NULL)` discards output. Recorded plots replay evaluated drawing commands at the target
 device size. Font metrics, transparency and shape rendering can differ
 between devices. `windows()`, `X11()` and `quartz()` create headless devices.

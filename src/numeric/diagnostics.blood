@@ -119,7 +119,7 @@ priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
     }
     let generalized = fit.classes.contains("glm") || name == "summary.glm"
     let family = if generalized { model_field(model_field(fit,"family")?,"family")?.text(0) } else { "" }
-    let known = family == "binomial" || family == "poisson"
+    let known = family == "binomial" || family == "poisson" || fit.classes.contains("negbin")
     let weights = model_vector(model_field(fit,"weights") ?? Value {},residuals.len(),1.0)?
     let r = q.rank
     let df = (q.n-r).to_f64()

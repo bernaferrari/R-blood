@@ -1,0 +1,215 @@
+namespace rblood
+
+// Add observations in descending time order. The denominator, its gradient
+// and Hessian then update once per subject. Rescale all three together when
+// a new maximum linear predictor enters the risk set.
+priv fn cox_likelihood(sets:Vec<SurvivalRows>,time:Vec<f64>,event:Vec<f64>,x:Value,beta:Value,efron:bool) -> ConditionalFit fails { Error } {
+    let n=x.dim[0]
+    let p=x.dim[1]
+    let gradient=empty_vector(.Double,p)
+    let info=empty_vector(.Double,matrix_count([p,p])?)
+    info.dim=[p,p]
+    let likelihood=0.0f64
+    let eta=Vec.filled<f64>(n,0.0)
+    for j in 0..p {
+        for i in 0..n { eta[i]+=x.nums[i+j*n]*beta.nums[j] }
+    }
+    for group in sets {
+        let sum=0.0f64
+        let peak=-std.f64.INFINITY
+        let first=Vec.filled<f64>(p,0.0)
+        let second=Vec.filled<f64>(p*p,0.0)
+        let tied_first=Vec.filled<f64>(p,0.0)
+        let tied_second=Vec.filled<f64>(p*p,0.0)
+        let mean=Vec.filled<f64>(p,0.0)
+        let hi=group.rows.len()
+        while hi>0 {
+            let t=time[group.rows[hi-1]]
+            let lo=hi
+            let old=peak
+            while lo>0 && time[group.rows[lo-1]]==t {
+                lo-=1
+                peak=peak.max(eta[group.rows[lo]])
+            }
+            let scale=(old-peak).exp()
+            sum*=scale
+            for j in 0..p { first[j]*=scale; tied_first[j]=0.0 }
+            for j in 0..(p*p) { second[j]*=scale; tied_second[j]=0.0 }
+            let deaths=0u64
+            let tied=0.0f64
+            for a in lo..hi {
+                let i=group.rows[a]
+                let delta=eta[i]-peak
+                let w=delta.exp()
+                let death=event[i]==1.0
+                sum+=w
+                if death {
+                    deaths+=1
+                    likelihood+=delta
+                    tied+=w
+                }
+                for j in 0..p {
+                    let v=x.nums[i+j*n]
+                    first[j]+=w*v
+                    if death {
+                        gradient.nums[j]+=v
+                        tied_first[j]+=w*v
+                    }
+                    for k in 0..p {
+                        let product=w*v*x.nums[i+k*n]
+                        second[k+j*p]+=product
+                        if death { tied_second[k+j*p]+=product }
+                    }
+                }
+            }
+            // Efron removes equal fractions of the tied events at each
+            // substep. Breslow uses the full denominator for every death.
+            for a in 0..deaths {
+                let f=if efron { a.to_f64()/deaths.to_f64() } else { 0.0 }
+                let denom=sum-f*tied
+                likelihood-=denom.ln()
+                for j in 0..p {
+                    mean[j]=(first[j]-f*tied_first[j])/denom
+                    gradient.nums[j]-=mean[j]
+                }
+                for j in 0..p { for k in 0..p {
+                    let q=k+j*p
+                    info.nums[q]+=(second[q]-f*tied_second[q])/denom-mean[j]*mean[k]
+                } }
+            }
+            hi=lo
+        }
+    }
+    ConditionalFit {loglik:likelihood,score:gradient,information:info}
+}
+
+priv fn cox_regression(mut s:Runtime,sets:Vec<SurvivalRows>,time:Vec<f64>,event:Vec<f64>,x:Value,columns:Vec<str>,rn:Vec<str>,method:str) -> Value fails { Error, Jump } {
+    let n=x.dim[0]
+    let p=x.dim[1]
+    let events=0u64
+    for d in event { if d==1.0 { events+=1 } }
+    if events==0 { fail Error {message:"No events in the data"} }
+    let means=empty_vector(.Double,p)
+    means.names=columns.clone()
+    let centered=x.clone()
+    for j in 0..p {
+        let sum=0.0f64
+        let indicator=true
+        for i in 0..n {
+            let v=x.nums[i+j*n]
+            sum+=v
+            if v!=0.0 && v!=1.0 && v!= -1.0 { indicator=false }
+        }
+        if !indicator {
+            means.nums[j]=sum/n.to_f64()
+            for i in 0..n { centered.nums[i+j*n]-=means.nums[j] }
+        }
+    }
+    let beta=empty_vector(.Double,p)
+    beta.names=columns.clone()
+    let state=cox_likelihood(sets,time,event,centered,beta,method=="efron")?
+    let initial=state.loglik
+    let iterations=0u64
+    let score_test=0.0f64
+    let converged=false
+    while iterations<20 {
+        let step=pivoted_solve(state.information,state.score.clone(),p,false)?
+        if iterations==0 {
+            for i in 0..p { score_test+=step.nums[i]*state.score.nums[i] }
+        }
+        let scale=1.0f64
+        let trial=beta.clone()
+        loop {
+            for i in 0..p { trial.nums[i]=beta.nums[i]+step.nums[i]*scale }
+            let candidate=cox_likelihood(sets,time,event,centered,trial,method=="efron")?
+            if candidate.loglik.is_finite() && candidate.loglik>=state.loglik-1e-12 {
+                converged=(candidate.loglik-state.loglik).abs()<1e-9*state.loglik.abs().max(1.0)
+                beta=move trial
+                state=move candidate
+                break
+            }
+            scale*=0.5
+            if scale<1e-9 { fail Error {message:"Cox likelihood step failed"} }
+        }
+        iterations+=1
+        if converged { break }
+    }
+    if !converged { signal(mut s,"warning","Cox model did not converge")? }
+    let eye=empty_vector(.Double,p*p)
+    eye.dim=[p,p]
+    let wald=0.0f64
+    let lp=empty_vector(.Double,n)
+    for j in 0..p {
+        eye.nums[j*(p+1)]=1.0
+        for i in 0..p { wald+=beta.nums[i]*state.information.nums[i+j*p]*beta.nums[j] }
+        for i in 0..n { lp.nums[i]+=beta.nums[j]*centered.nums[i+j*n] }
+    }
+    let variance=pivoted_solve(state.information,move eye,p,false)?
+    label_matrix(mut variance,columns.clone(),columns.clone())
+    let result=Value {kind:.List,classes:["coxph"]}
+    model_add(mut result,"coefficients",move beta)
+    model_add(mut result,"var",move variance)
+    model_add(mut result,"loglik",Value {kind:.Double,nums:[initial,state.loglik]})
+    model_add(mut result,"score",number(score_test))
+    model_add(mut result,"iter",integer(iterations.to_i64()))
+    let residuals=cox_martingale(sets,time,event,lp,method=="efron")
+    residuals.names=rn.clone()
+    model_add(mut result,"linear.predictors",move lp)
+    model_add(mut result,"residuals",move residuals)
+    model_add(mut result,"means",move means)
+    model_add(mut result,"method",string(method))
+    model_add(mut result,"n",integer(n.to_i64()))
+    model_add(mut result,"nevent",number(events.to_f64()))
+    model_add(mut result,"wald.test",number(wald))
+    result
+}
+
+// Cumulative hazard is maintained in units of the current risk set's
+// largest relative risk, avoiding unbounded exponentials in both passes.
+priv fn cox_martingale(sets:Vec<SurvivalRows>,time:Vec<f64>,event:Vec<f64>,lp:Value,efron:bool) -> Value {
+    let out=Value {kind:.Double,nums:event.clone()}
+    for group in sets {
+        let m=group.rows.len()
+        let peaks=Vec.filled<f64>(m,0.0)
+        let inc=Vec.filled<f64>(m,0.0)
+        let adjust=Vec.filled<f64>(m,0.0)
+        let hi=m
+        let peak=-std.f64.INFINITY
+        let risk=0.0f64
+        while hi>0 {
+            let lo=hi
+            let old=peak
+            let t=time[group.rows[hi-1]]
+            while lo>0 && time[group.rows[lo-1]]==t {
+                lo-=1
+                peak=peak.max(lp.nums[group.rows[lo]])
+            }
+            risk*=(old-peak).exp()
+            let tied=0.0f64
+            let deaths=0u64
+            for j in lo..hi {
+                let i=group.rows[j]
+                let w=(lp.nums[i]-peak).exp()
+                risk+=w
+                if event[i]==1.0 { tied+=w; deaths+=1 }
+                peaks[j]=peak
+            }
+            let correction=0.0f64
+            for j in 0..deaths {
+                let f=if efron { j.to_f64()/deaths.to_f64() } else { 0.0 }
+                inc[lo]+=1.0/(risk-f*tied)
+                correction+=f/(risk-f*tied)
+            }
+            for j in lo..hi { if event[group.rows[j]]==1.0 { adjust[j]=correction } }
+            hi=lo
+        }
+        let hazard=0.0f64
+        for j in 0..m {
+            if j>0 { hazard*=(peaks[j]-peaks[j-1]).exp() }
+            hazard+=inc[j]
+            let i=group.rows[j]
+            out.nums[i]-=(lp.nums[i]-peaks[j]).exp()*(hazard-adjust[j])
+        }
+    }
+    out
+}

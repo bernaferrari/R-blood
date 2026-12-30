@@ -1,0 +1,310 @@
+namespace rblood
+
+// A one-way random intercept gives each group covariance
+// sigma^2 (I + ratio 11'). Whiten only the mean direction in each
+// group. This avoids forming, storing or inverting an n by n matrix.
+priv struct NlmeGroups {
+    key: str = ""
+    labels: Vec<str> = []
+    rows: Vec<Vec<u64>> = []
+    field: Value = Value {}
+}
+
+priv fn nlme_groups(mut s: Runtime,scope:u64,random:Value,n:u64) -> NlmeGroups fails { Error, Jump } {
+    if random.kind!=.Language || random.items.len()!=2 || random.items[0].text(0)!="~" {
+        fail Error {message:"expected random = ~ 1 | group"}
+    }
+    let rhs=random.items[1]
+    if rhs.kind!=.Language || rhs.items.len()!=3 || rhs.items[0].text(0)!="|" ||
+       !rhs.items[1].is_numeric() || rhs.items[1].len()!=1 || rhs.items[1].numeric_at(0)!=1.0 || rhs.items[2].kind!=.Symbol {
+        fail Error {message:"only one random intercept per group is supported"}
+    }
+    let field=predictor(mut s,scope,rhs.items[2])?
+    if field.len()!=n || !(field.is_numeric() || field.kind==.Character) {
+        fail Error {message:"invalid grouping factor"}
+    }
+    let factor=if field.classes.contains("factor") { field.clone() } else { make_factor([field.clone()],[""],false)? }
+    let sets:Vec<Vec<u64>> = Vec.from_fn(factor.levels.len()) { _ => [] }
+    for i in 0..n {
+        if factor.is_na(i) { fail Error {message:"missing values in grouping factor"} }
+        let code=factor.numeric_at(i)
+        if code<1.0 || code>sets.len().to_f64() || code.trunc()!=code { fail Error {message:"invalid grouping factor level"} }
+        sets[code.to_u64()-1].push(i)
+    }
+    let groups=NlmeGroups {key:rhs.items[2].text(0)}
+    for i in 0..sets.len() {
+        if sets[i].is_empty() { continue }
+        groups.rows.push(sets[i].clone())
+        groups.labels.push(factor.levels[i].clone())
+    }
+    if groups.rows.len()<2 || groups.rows.len()==n {
+        fail Error {message:"random intercept requires multiple groups and replication"}
+    }
+    groups.field=move factor
+    groups
+}
+
+priv struct NlmeFit {
+    beta: Value
+    qr: Decomposition
+    sigma2: f64
+    ratio: f64
+    likelihood: f64
+}
+
+priv fn nlme_profile(x:Value,y:Value,groups:NlmeGroups,ratio:f64,reml:bool) -> NlmeFit fails { Error } {
+    let n=x.dim[0]
+    let p=x.dim[1]
+    let design=x.clone()
+    let response=y.clone()
+    let determinant=0.0f64
+    for rows in groups.rows {
+        let count=rows.len().to_f64()
+        let eigen=1.0+count*ratio
+        determinant+=eigen.ln()
+        let scale=(1.0/eigen.sqrt()-1.0)/count
+        for j in 0..p {
+            let sum=0.0f64
+            for i in rows { sum+=x.nums[i+j*n] }
+            for i in rows { design.nums[i+j*n]+=sum*scale }
+        }
+        let sum=0.0f64
+        for i in rows { sum+=y.nums[i] }
+        for i in rows { response.nums[i]+=sum*scale }
+    }
+    let q=decompose(design,1e-10)?
+    if q.rank<p { fail Error {message:"singular fit encountered"} }
+    let fit=project_response(q,response,false)?
+    if reml {
+        for j in 0..p { determinant+=2.0*q.packed.nums[j+j*n].abs().ln() }
+    }
+    let df=if reml { (n-p).to_f64() } else { n.to_f64() }
+    let sigma2=rss_of(fit.items[1])/df
+    if !sigma2.is_finite() || sigma2<=0.0 { fail Error {message:"invalid residual variance"} }
+    let likelihood= -0.5*(df*(1.0+(2.0*std.f64.PI).ln()+sigma2.ln())+determinant)
+    NlmeFit {beta:fit.items[0].clone(),qr:move q,sigma2,ratio,likelihood}
+}
+
+// Optimize the profile on log(1+ratio), explicitly testing zero. The
+// boundary is a valid fit when within-group variation dominates.
+priv fn nlme_optimum(x:Value,y:Value,groups:NlmeGroups,reml:bool) -> NlmeFit fails { Error } {
+    let zero=nlme_profile(x,y,groups,0.0,reml)?
+    if groups.rows.is_empty() { return zero }
+    let a=0.0f64
+    let b=22.0f64
+    let phi=0.6180339887498949f64
+    let left=b-phi*(b-a)
+    let right=a+phi*(b-a)
+    let lo=nlme_profile(x,y,groups,left.exp()-1.0,reml)?
+    let hi=nlme_profile(x,y,groups,right.exp()-1.0,reml)?
+    while b-a>1e-8 {
+        if lo.likelihood>hi.likelihood {
+            b=right
+            right=left
+            hi=move lo
+            left=b-phi*(b-a)
+            lo=nlme_profile(x,y,groups,left.exp()-1.0,reml)?
+        } else {
+            a=left
+            left=right
+            lo=move hi
+            right=a+phi*(b-a)
+            hi=nlme_profile(x,y,groups,right.exp()-1.0,reml)?
+        }
+    }
+    let best=if lo.likelihood>hi.likelihood { lo } else { hi }
+    if best.likelihood<=zero.likelihood+1e-10 { return zero }
+    if a>21.999 { fail Error {message:"unbounded random-intercept variance ratio"} }
+    best
+}
+
+priv fn nlme_table(x:Value,groups:NlmeGroups,beta:Value,cov:Value,adjust:f64) -> Value fails { Error } {
+    let n=x.dim[0]
+    let p=x.dim[1]
+    let g=groups.rows.len()
+    let within=Vec.filled<bool>(p,false)
+    let count:u64=0
+    for j in 0..p {
+        for rows in groups.rows {
+            let first=x.nums[rows[0]+j*n]
+            for i in rows { if x.nums[i+j*n]!=first { within[j]=true; break } }
+            if within[j] { break }
+        }
+        if within[j] { count+=1 }
+    }
+    let width:u64=if g>0 { 5 } else { 4 }
+    let table=empty_vector(.Double,matrix_count([p,width])?)
+    table.dim=[p,width]
+    let columns:Vec<str> = ["Value","Std.Error"]
+    if g>0 { columns.push("DF") }
+    columns.append_cloned(["t-value","p-value"])
+    label_matrix(mut table,beta.names.clone(),move columns)
+    for j in 0..p {
+        let df=if g==0 { (n-p).to_f64() } else if within[j] || beta.names[j]=="(Intercept)" {
+            (n-g).to_f64()-count.to_f64()
+        } else { g.to_f64()-(p-count).to_f64() }
+        let se=(cov.nums[j+j*p]*adjust).sqrt()
+        let t=beta.nums[j]/se
+        table.nums[j]=beta.nums[j]
+        table.nums[j+p]=se
+        if g>0 { table.nums[j+2*p]=df }
+        table.nums[j+(width-2)*p]=t
+        if df>0.0 { table.nums[j+(width-1)*p]=beta_probability(df/(df+t*t),df*0.5,0.5,true).exp() }
+        else { table.mark_na(j+(width-1)*p) }
+    }
+    table
+}
+
+priv fn nlme_fit(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+    let mixed=name==".nlme.lme"
+    let formals:Vec<str> = if mixed {
+        ["fixed","data","random","correlation","weights","subset","method","na.action","control","contrasts","keep.data"]
+    } else { ["model","data","correlation","weights","subset","method","na.action","control","verbose"] }
+    let slots=match_evaluated(formals,args,names)?
+    let .Some(j)=slots[0] else { fail Error {message:"missing model formula"} }
+    let formula=args[j]
+    if formula.kind!=.Language || formula.items.len()!=3 { fail Error {message:"invalid model formula"} }
+    let data=if slots[1] is .Some(d) { args[d].clone() } else { Value {} }
+    let method="REML"
+    let keep=true
+    for i in 2..slots.len() {
+        let .Some(idx)=slots[i] else { continue }
+        if formals[i]=="method" { method=args[idx].text(0) }
+        else if formals[i]=="keep.data" { keep=args[idx].numeric_at(0)!=0.0 }
+        else if formals[i]!="random" && args[idx].kind!=.Null {
+            fail Error {message:"unsupported ${formals[i]} argument in nlme fit"}
+        }
+    }
+    if method!="REML" && method!="ML" { fail Error {message:"method must be REML or ML"} }
+    let reml=method=="REML"
+    let parent=if formula.attrs.lookup(".Environment") is .Some(e) && e.kind==.Environment { e.id } else { env }
+    let mark=checkpoint(s)
+    defer release_call(mut s,mark)
+    let scope=data_mask(mut s,parent,data)?
+    let terms=parse_terms(formula,data.names)?
+    if !terms.offsets.is_empty() { fail Error {message:"offsets in model formula are not allowed"} }
+    let frame=resolve_frame(mut s,scope,formula,terms,data,true,Value {})?
+    let x=model_design(terms,frame)?
+    let n=x.dim[0]
+    let p=x.dim[1]
+    let y=frame.items[0].materialized()?
+    if p==0 || n<=p || y.len()!=n || !finite_design(y) || !finite_design(x) {
+        fail Error {message:"invalid response, missing observations or insufficient degrees of freedom"}
+    }
+    let groups=if mixed {
+        let .Some(r)=slots[2] else { fail Error {message:"supply random = ~ 1 | group"} }
+        nlme_groups(mut s,scope,args[r],n)?
+    } else { NlmeGroups {} }
+    let fit=nlme_optimum(x,y,groups,reml)?
+    let inv=inverse_triangle(fit.qr)?
+    let cov=matrix_product("tcrossprod",inv,inv)?
+    let adjust=if reml { 1.0 } else { n.to_f64()/(n-p).to_f64() }
+    let scale=if mixed { fit.sigma2 } else { fit.sigma2*adjust }
+    for v in mut cov.nums { v*=scale }
+    label_matrix(mut cov,fit.beta.names.clone(),fit.beta.names.clone())
+    let table=nlme_table(x,groups,fit.beta,cov,if mixed { adjust } else { 1.0 })?
+    let result=Value {kind:.List,classes:[if mixed { "lme" } else { "gls" }]}
+    let df=if mixed { p+2 } else { p+1 }
+    let observed=if reml { n-p } else { n }
+    let ll=number(fit.likelihood)
+    ll.attrs.insert("nall",integer(n.to_i64()))
+    ll.attrs.insert("nobs",integer(observed.to_i64()))
+    ll.attrs.insert("df",integer(df.to_i64()))
+    ll.classes=["logLik"]
+    model_add(mut result,"likelihood",move ll)
+    model_add(mut result,"logLik",number(fit.likelihood))
+    model_add(mut result,"sigma",number(fit.sigma2.sqrt()))
+    model_add(mut result,"method",string(method))
+    model_add(mut result,"formula",formula.clone())
+    model_add(mut result,"terms",term_object(formula,terms)?)
+    model_add(mut result,"tTable",move table)
+    model_add(mut result,if mixed { "varFix" } else { "varBeta" },move cov)
+    model_add(mut result,"dims",Value {kind:.List,names:["N","p","REML"],items:[integer(n.to_i64()),integer(p.to_i64()),logical(reml)]})
+    let fitted=empty_vector(.Double,if mixed { matrix_count([n,2])? } else { n })
+    let residuals=fitted.clone()
+    for i in 0..n {
+        for col in 0..p { fitted.nums[i]+=fit.beta.nums[col]*x.nums[i+col*n] }
+        residuals.nums[i]=y.nums[i]-fitted.nums[i]
+    }
+    let labels=coerce_vector(attribute(frame,"row.names"),.Character).strings
+    if mixed {
+        let g=groups.rows.len()
+        let effects=empty_vector(.Double,g)
+        for id in 0..g {
+            let rows=groups.rows[id]
+            let sum=0.0f64
+            for i in rows { sum+=residuals.nums[i] }
+            let effect=sum*fit.ratio/(1.0+rows.len().to_f64()*fit.ratio)
+            effects.nums[id]=effect
+            for i in rows {
+                fitted.nums[i+n]=fitted.nums[i]+effect
+                residuals.nums[i+n]=residuals.nums[i]-effect
+            }
+        }
+        fitted.dim=[n,2]
+        residuals.dim=[n,2]
+        label_matrix(mut fitted,labels.clone(),["fixed",groups.key.clone()])
+        label_matrix(mut residuals,labels.clone(),["fixed",groups.key.clone()])
+        effects.dim=[g,1]
+        label_matrix(mut effects,groups.labels.clone(),["(Intercept)"])
+        let random=Value {kind:.List,names:[groups.key.clone()],items:[move effects]}
+        model_add(mut result,"coefficients",Value {kind:.List,names:["fixed","random"],items:[fit.beta.clone(),move random]})
+        let group_frame=Value {kind:.List,classes:["data.frame"],names:[groups.key.clone()],items:[groups.field.clone()]}
+        group_frame.attrs.insert("row.names",Value {kind:.Character,strings:labels.clone()})
+        model_add(mut result,"groups",move group_frame)
+        let variance=fit.sigma2*fit.ratio
+        let vc=Value {kind:.Double,dim:[2,2],nums:[variance,fit.sigma2,variance.sqrt(),fit.sigma2.sqrt()]}
+        label_matrix(mut vc,["(Intercept)","Residual"],["Variance","StdDev"])
+        model_add(mut result,"variance",move vc)
+        if keep { model_add(mut result,"data",data.clone()) }
+    } else {
+        fitted.names=labels.clone()
+        residuals.names=labels.clone()
+        model_add(mut result,"coefficients",fit.beta.clone())
+    }
+    model_add(mut result,"fitted",move fitted)
+    model_add(mut result,"residuals",move residuals)
+    result
+}
+
+
+priv fn nlme_register(mut s: Runtime,mut ns: PackageNamespace) fails { Error, Jump } {
+    for key in ["gls","lme"] {
+        store_local(mut s,ns.scope,key,Value {kind:.Builtin,strings:[".nlme.$key"]})?
+        ns.symbols.push(key.clone())
+    }
+    for (key,source) in [
+        ("fixef","function(object, ...) object$$coefficients$$fixed"),
+        ("ranef","function(object, ...) as.data.frame(object$$coefficients$$random[[1L]])"),
+        ("VarCorr","function(x, ...) x$$variance"),
+        ("coef.gls","function(object, ...) object$$coefficients"),
+        ("coef.lme","function(object,level=1,...) { b <- fixef(object); if(level==0) return(b); if(level!=1) stop('invalid grouping level'); r <- object$$coefficients$$random[[1L]]; z <- matrix(rep(b,each=nrow(r)),nrow=nrow(r),dimnames=list(rownames(r),names(b))); if('(Intercept)' %in% names(b)) z[,1L] <- z[,1L]+r[,1L] else z <- cbind(r,z); as.data.frame(z) }"),
+        ("vcov.gls","function(object,...) object$$varBeta"),
+        ("vcov.lme","function(object,...) object$$varFix"),
+        ("fitted.gls","function(object,...) object$$fitted"),
+        ("residuals.gls","function(object,...) object$$residuals"),
+        ("fitted.lme","function(object,level=1,...) { z <- object$$fitted[,level+1L]; if(length(level)==1) names(z) <- as.character(object$$groups[[1L]]); z }"),
+        ("residuals.lme","function(object,level=1,...) { z <- object$$residuals[,level+1L]; if(length(level)==1) names(z) <- as.character(object$$groups[[1L]]); z }")
+    ] {
+        let entry=eval_text(mut s,ns.scope,source)?
+        if key.ends_with(".gls") || key.ends_with(".lme") { ns.methods.insert(key.clone(),entry.clone()) }
+        else { ns.symbols.push(key.clone()) }
+        store_local(mut s,ns.scope,key,move entry)?
+    }
+    for cls in ["gls","lme"] {
+        for (generic,source) in [
+            ("summary","function(object,...) { class(object) <- c('summary.$cls','$cls'); object }"),
+            ("logLik","function(object,...) object$$likelihood"),
+            ("sigma","function(object,...) object$$sigma"),
+            ("nobs","function(object,...) object$$dims$$N"),
+            ("formula","function(x,...) x$$formula"),
+            ("AIC","function(object,...,k=2) AIC(object$$likelihood,k=k)"),
+            ("BIC","function(object,...) BIC(object$$likelihood)")
+        ] {
+            let key="$generic.$cls"
+            let entry=eval_text(mut s,ns.scope,source)?
+            ns.methods.insert(key.clone(),entry.clone())
+            store_local(mut s,ns.scope,key,move entry)?
+        }
+    }
+}

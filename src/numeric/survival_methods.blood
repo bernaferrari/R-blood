@@ -1,0 +1,134 @@
+namespace rblood
+
+priv fn survival_methods(mut s:Runtime,mut ns:PackageNamespace) fails { Error, Jump } {
+    for (key,source) in [
+        ("summary.survfit","function(object,...) .survival.summary(object,...)"),
+        ("predict.coxph","function(object,...) .survival.predict(object,...)")
+    ] {
+        let entry=eval_text(mut s,ns.scope,source)?
+        ns.methods.insert(key.clone(),entry.clone())
+        store_local(mut s,ns.scope,key,move entry)?
+    }
+}
+
+priv fn survival_predict(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+    let slots=match_evaluated(["object","newdata","type","reference"],args,names)?
+    let .Some(k)=slots[0] else { fail Error {message:"missing Cox fit"} }
+    let fit=args[k]
+    let kind=if slots[2] is .Some(i) { args[i].text(0) } else { "lp" }
+    let reference=if slots[3] is .Some(i) { args[i].text(0) } else { "sample" }
+    if kind!="lp" && kind!="risk" { fail Error {message:"expected prediction type 'lp' or 'risk'"} }
+    if reference!="sample" && reference!="zero" { fail Error {message:"expected reference 'sample' or 'zero'"} }
+    let beta=model_field(fit,"coefficients")?
+    let means=model_field(fit,"means")?
+    if beta.len()!=means.len() { fail Error {message:"invalid fitted means"} }
+    let offset=0.0f64
+    for j in 0..beta.len() { offset+=beta.numeric_at(j)*means.numeric_at(j) }
+    let out=Value {kind:.Double}
+    if slots[1] is .Some(i) {
+        let matrix=prediction_matrix(mut s,env,fit,args[i])?
+        let cols=axis_labels(matrix,1)
+        let rows=matrix.dim[0]
+        out.names=axis_labels(matrix,0)
+        let ids:Vec<u64> = []
+        for key in beta.names {
+            let .Ok(id)=try cols.index_of(key) else { fail Error {message:"missing prediction column '$key'"} }
+            ids.push(id)
+        }
+        for row in 0..rows {
+            let lp=if reference=="zero" { 0.0 } else { -offset }
+            let missing=false
+            for j in 0..ids.len() {
+                let pos=row+ids[j]*rows
+                if matrix.is_na(pos) { missing=true; break }
+                lp+=beta.numeric_at(j)*matrix.numeric_at(pos)
+            }
+            math_push(mut out,lp,missing)
+        }
+    } else {
+        out=model_field(fit,"linear.predictors")?
+        if reference=="zero" { for v in mut out.nums { v+=offset } }
+    }
+    if kind=="risk" { for v in mut out.nums { v=v.exp() } }
+    out
+}
+
+priv fn survival_summary(args:Vec<Value>,names:Vec<str>) -> Value fails { Error } {
+    let slots=match_evaluated(["object","times","censored","extend"],args,names)?
+    let .Some(k)=slots[0] else { fail Error {message:"missing survival fit"} }
+    let fit=args[k]
+    let times=if slots[1] is .Some(i) { args[i].clone() } else { Value {} }
+    let censored=if slots[2] is .Some(i) { condition_true(args[i])? } else { false }
+    let extend=if slots[3] is .Some(i) { condition_true(args[i])? } else { false }
+    let time=model_field(fit,"time")?
+    let events=model_field(fit,"n.event")?
+    let censors=model_field(fit,"n.censor")?
+    let risk=model_field(fit,"n.risk")?
+    let strata=model_field(fit,"strata") ?? Value {kind:.Integer,nums:[time.len().to_f64()]}
+    let groups=Value {kind:.Integer,classes:["factor"],levels:strata.names.clone()}
+    let query:Vec<f64> = []
+    if times.kind!=.Null {
+        if !times.is_numeric() || times.len()==0 { fail Error {message:"invalid times"} }
+        let _=matrix_count([times.len(),strata.len()])?
+        for i in 0..times.len() {
+            if times.is_na(i) || times.is_nan(i) { fail Error {message:"invalid times"} }
+            query.push(times.numeric_at(i))
+        }
+        sample_sort(mut query)
+    }
+    let out=Value {kind:.List,classes:["summary.survfit"]}
+    let at=Value {kind:.Double}
+    let nr=Value {kind:.Double}
+    let ne=Value {kind:.Double}
+    let nc=Value {kind:.Double}
+    let select:Vec<u64> = []
+    let start=0u64
+    for group in 0..strata.len() {
+        let end=start+strata.numeric_at(group).to_u64()
+        if end<=start || end>time.len() { fail Error {message:"invalid survival strata"} }
+        let points:Vec<f64> = []
+        if times.kind==.Null {
+            for j in start..end { if censored || events.numeric_at(j)>0.0 { points.push(time.numeric_at(j)) } }
+        } else { points=query.clone() }
+        let pos=start
+        for t in points {
+            if !extend && t>time.numeric_at(end-1) { break }
+            let died=0.0f64
+            let lost=0.0f64
+            while pos<end && time.numeric_at(pos)<=t {
+                died+=events.numeric_at(pos)
+                lost+=censors.numeric_at(pos)
+                pos+=1
+            }
+            let j=if pos>start && time.numeric_at(pos-1)==t { pos-1 } else { pos }
+            nr.nums.push(if j<end { risk.numeric_at(j) } else { 0.0 })
+            ne.nums.push(died)
+            nc.nums.push(lost)
+            at.nums.push(t)
+            select.push(if pos==start { NA_INDEX } else { pos-1 })
+            groups.nums.push((group+1).to_f64())
+        }
+        start=end
+    }
+    model_add(mut out,"n",model_field(fit,"n")?)
+    model_add(mut out,"time",move at)
+    model_add(mut out,"n.risk",move nr)
+    model_add(mut out,"n.event",move ne)
+    model_add(mut out,"n.censor",move nc)
+    let survival=model_field(fit,"surv")?
+    for key in ["surv","std.err","cumhaz","std.chaz","lower","upper"] {
+        let .Ok(column)=try model_field(fit,key) else { continue }
+        let values=Value {kind:.Double}
+        for j in select {
+            if j==NA_INDEX { values.nums.push(if key is "surv" | "lower" | "upper" { 1.0 } else { 0.0 }) }
+            else if key=="std.err" { values.nums.push(survival.numeric_at(j)*column.numeric_at(j)) }
+            else { append_element(mut values,column,j) }
+        }
+        model_add(mut out,key,move values)
+    }
+    if strata.len()>1 { model_add(mut out,"strata",move groups) }
+    for key in ["type","logse","conf.int","conf.type","t0"] {
+        if (try model_field(fit,key)) is .Ok(v) { model_add(mut out,key,move v) }
+    }
+    out
+}

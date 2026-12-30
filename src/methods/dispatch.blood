@@ -157,7 +157,9 @@ priv fn formal_builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<V
         s.methods.bypass=""
         return .None
     }
-    if name is "isSymmetric" | "cbind" | "rbind" | "cbind2" | "rbind2" | "as.vector" | "median" | "median.default" | "scale" | "t" | "mean" | "colMeans" | "rowMeans" | "colSums" | "rowSums" | "pmin" | "pmax" | "+" | "-" | "*" | "/" | "^" | "%*%" | "crossprod" | "tcrossprod" | "==" | "!=" | "<" | ">" | "<=" | ">=" {
+    if name is "solve" | "chol" | "det" | "backsolve" | "forwardsolve" | "eigen" | "svd" | "qr" |
+        "as.numeric" | "as.integer" | "as.double" | "as.logical" | "as.complex" | "as.raw" |
+        "isSymmetric" | "cbind" | "rbind" | "cbind2" | "rbind2" | "as.vector" | "median" | "median.default" | "scale" | "t" | "mean" | "colMeans" | "rowMeans" | "colSums" | "rowSums" | "pmin" | "pmax" | "+" | "-" | "*" | "/" | "^" | "%*%" | "crossprod" | "tcrossprod" | "==" | "!=" | "<" | ">" | "<=" | ">=" {
         if matrix_arithmetic(mut s,env,name,args,names)? is .Some(out) { return .Some(out) }
     }
     if !args.is_empty() && args[0].s4 {

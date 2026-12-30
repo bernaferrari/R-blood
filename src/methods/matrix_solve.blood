@@ -1,0 +1,92 @@
+namespace rblood
+
+// Walk compressed columns once per RHS. A general CSC object may already
+// be triangular even when its class does not advertise the structure.
+priv fn matrix_substitute(mut s:Runtime, a:Value, b:Value) -> Option<Value> fails { Error } {
+    let dim=a.attrs.lookup("Dim") ?? Value {}
+    let n=sparse_coordinate(dim,0)?
+    if n==0 || sparse_coordinate(dim,1)?!=n { return .None }
+    let diagonal=(a.classes.get_cloned(0) ?? "").ends_with("diMatrix")
+    let p=a.attrs.lookup("p") ?? Value {}
+    if !diagonal && p.kind==.Null { return .None }
+    let row=a.attrs.lookup("i") ?? Value {}
+    let x=a.attrs.lookup("x") ?? Value {}
+    let unit=(a.attrs.lookup("diag") ?? string("N")).text(0)=="U"
+    let pivots=Vec.filled<f64>(n,if unit { 1.0 } else { 0.0 })
+    let upper=true
+    let lower=true
+    if diagonal {
+        if !unit && x.len()!=n { fail Error {message:"invalid diagonal length"} }
+        if !unit {
+            for j in 0..n {
+                if x.is_na(j) { return .None }
+                pivots[j]=x.numeric_at(j)
+            }
+        }
+    } else {
+        if p.len()!=n+1 || sparse_coordinate(p,0)?!=0 || sparse_coordinate(p,n)?!=row.len() ||
+            (x.kind!=.Null && x.len()!=row.len()) { fail Error {message:"invalid compressed matrix"} }
+        for j in 0..n {
+            let start=sparse_coordinate(p,j)?
+            let end=sparse_coordinate(p,j+1)?
+            if end<start || end>row.len() { fail Error {message:"invalid matrix column pointer"} }
+            for k in start..end {
+                let i=sparse_coordinate(row,k)?
+                if i>=n { fail Error {message:"matrix index out of bounds"} }
+                if x.kind!=.Null && x.is_na(k) { return .None }
+                let v=if x.kind==.Null { 1.0 } else { x.numeric_at(k) }
+                if i==j { if !unit { pivots[j]=v } }
+                else if v!=0.0 {
+                    if i<j { lower=false } else { upper=false }
+                }
+            }
+        }
+        if (!lower && !upper) || ((!lower || !upper) && a.classes[0].ends_with("sCMatrix")) { return .None }
+    }
+    for pivot in pivots {
+        if pivot==0.0 { fail Error {message:"system is exactly singular"} }
+        if !pivot.is_finite() { return .None }
+    }
+    if b.kind==.Missing {
+        if !lower || !upper { return .None }
+        for v in mut pivots { v=1.0/v }
+        let labels=a.attrs.lookup("Dimnames") ?? Value {}
+        if labels.items.len()==2 { labels.items.reverse() }
+        return .Some(diagonal_storage(mut s,n,labels,Value {kind:.Double,nums:move pivots})?)
+    }
+    if !b.is_numeric() || b.s4 || b.dim.len()>2 { return .None }
+    let cols=if b.dim.len()==2 { b.dim[1] } else { 1u64 }
+    if cols==0 || b.len()!=matrix_count([n,cols])? { fail Error {message:"incompatible dimensions"} }
+    for k in 0..b.len() { if b.is_na(k) || !b.numeric_at(k).is_finite() { return .None } }
+    let out=coerce_vector(b,.Double)
+    for col in 0..cols {
+        for step in 0..n {
+            let j=if lower { step } else { n-1-step }
+            let offset=col*n
+            out.nums[offset+j]/=pivots[j]
+            if diagonal { continue }
+            let v=out.nums[offset+j]
+            let from=sparse_coordinate(p,j)?
+            let until=sparse_coordinate(p,j+1)?
+            for k in from..until {
+                let i=sparse_coordinate(row,k)?
+                if i==j { continue }
+                let coeff=if x.kind==.Null { 1.0 } else { x.numeric_at(k) }
+                out.nums[offset+i]-=v*coeff
+            }
+        }
+    }
+    if b.dim.len()==2 {
+        out.dim=b.dim.clone()
+        return .Some(pack_matrix_data(mut s,out,.Some(false),false,true)?)
+    }
+    .Some(move out)
+}
+
+test "Matrix coercion preserves column order and sparse solves use the right triangle" {
+    let s=Session.new()
+    let _=s.run("library(Matrix); a <- sparseMatrix(i=1:3,j=1:3,x=1:3); stopifnot(identical(as.numeric(a %*% 1:3),c(1,4,9)), all(solve(a,1:3)==1))")?
+    let _=s.run("b <- sparseMatrix(i=c(1,2,2),j=c(1,1,2),x=c(2,3,4)); stopifnot(all(solve(b,c(2,11))==1:2),all(solve(t(b),c(8,8))==1:2))")?
+    let _=s.run("stopifnot(all(solve(Diagonal(10000),rep(2,10000))==2),all(as.integer(a)==as.integer(as.matrix(a))))")?
+    assert (try s.run("solve(Diagonal(x=c(0,1)),1:2)")).is_err()
+}

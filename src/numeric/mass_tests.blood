@@ -1,0 +1,15 @@
+namespace rblood
+
+test "MASS lda returns calibrated group posteriors for formula and matrix input" {
+    let s=Session.new()
+    let _=s.run("library(MASS); x <- c(1,2,4,5,7,9); g <- factor(rep(c('a','b'),each=3)); m <- lda(g~x); p <- predict(m,data.frame(x=c(1,5,7))); stopifnot(all(as.character(p$$class)==c('a','b','b')),abs(p$$posterior[2,1]-0.37960431)<1e-7,max(abs(rowSums(p$$posterior)-1))<1e-12)")?
+    let _=s.run("f <- lda(matrix(x,ncol=1),g); p <- predict(f); stopifnot(all(p$$class==g),abs(f$$means[1,1]-7/3)<1e-8,abs(f$$means[2,1]-7)<1e-8)")?
+    assert (try s.run("lda(g~x,prior=c(1,1))")).is_err()
+}
+
+test "MASS negative binomial regression agrees with reference likelihood and residuals" {
+    let s=Session.new()
+    let _=s.run("library(MASS); x <- rep(1:4,each=4); y <- c(0,1,2,4,0,5,8,1,1,14,5,2,3,15,11,1); m <- glm.nb(y~x); stopifnot(inherits(m,'negbin'),m$$converged,max(abs(coef(m)-c(0.21541229,0.47007230)))<1e-6,abs(m$$theta-1.49133186)<1e-6,abs(m$$SE.theta-0.75361729)<1e-5,abs(m$$deviance-17.39899149)<1e-5)")?
+    let _=s.run("stopifnot(abs(AIC(m)-85.91301841)<1e-5,abs(residuals(m)[1]+1.58871762)<1e-5,abs(residuals(m,'pearson')[1]+0.92277172)<1e-5)")?
+    assert (try s.run("glm.nb(y~x,init.theta=-1)")).is_err()
+}

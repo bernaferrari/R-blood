@@ -1,0 +1,19 @@
+namespace rblood
+
+// Unbalanced groups ensure generalized least squares is not interchangeable
+// with fitting an ordinary linear model and averaging its residuals.
+test "nlme random intercept estimates and shrinkage on unbalanced groups" {
+    let s=Session.new()
+    let _=s.run("library(nlme); d <- data.frame(y=c(1,3,5,6,4,5,8,7,9,11,12),x=c(0,2,0,1,0,1,3,0,1,2,3),g=c(1,1,2,2,3,3,3,4,4,4,4))")?
+    let _=s.run("m <- lme(y ~ x, d, random=~1|g); stopifnot(inherits(m,'lme'),max(abs(fixef(m)-c(4.187795,1.427188)))<1e-5,abs(m$$sigma-0.4513408)<1e-5,abs(as.numeric(logLik(m))+15.07647)<1e-5)")?
+    let _=s.run("stopifnot(abs(ranef(m)[1,1]+3.571498)<1e-5,abs(vcov(m)[2,2]-0.01672383)<1e-6,max(abs(fitted(m)+residuals(m)-d$$y))<1e-10)")?
+    let _=s.run("z <- lme(y ~ x, d, random=~1|g,method='ML'); stopifnot(max(abs(fixef(z)-c(4.188082,1.427552)))<1e-5,abs(z$$sigma-0.4178947)<1e-5,abs(as.numeric(logLik(z))+15.1276)<1e-5)")?
+    let _=s.run("stopifnot(inherits(try(lme(y~x,d,random=~x|g),silent=TRUE),'try-error'))")?
+}
+
+test "nlme independent gls profiles both ML and REML scales" {
+    let s=Session.new()
+    let _=s.run("library(nlme); d <- data.frame(y=c(1,3,5,6,4,5,8,7,9,11,12),x=c(0,2,0,1,0,1,3,0,1,2,3),g=c(1,1,2,2,3,3,3,4,4,4,4))")?
+    let _=s.run("g <- gls(y~x,d); stopifnot(inherits(g,'gls'),max(abs(coef(g)-c(4.366667,1.766667)))<1e-5,abs(g$$sigma-2.792185)<1e-5,abs(as.numeric(logLik(g))+24.51718)<1e-5)")?
+    let _=s.run("m <- gls(y~x,d,method='ML'); stopifnot(abs(m$$sigma-2.525626)<1e-5,max(abs(fitted(m)+residuals(m)-d$$y))<1e-10)")?
+}

@@ -1,0 +1,186 @@
+namespace rblood
+
+priv fn mass_model(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.is_empty() { fail Error {message:"missing model argument"} }
+    if name==".mass.glm.nb" { return mass_nb(mut s,env,args,names)? }
+    if name==".mass.predict.lda" { return mass_classify(mut s,env,args,names)? }
+    let formula=args[0].kind==.Language || names.contains("formula")
+    let slots=match_evaluated([if formula { "formula" } else { "x" },if formula { "data" } else { "grouping" },"prior","tol","method","CV"],args,names)?
+    let .Some(j)=slots[0] else { fail Error {message:"missing predictor matrix"} }
+    let response=if slots[1] is .Some(k) { args[k].clone() } else { Value {} }
+    let prior=if slots[2] is .Some(k) { args[k].clone() } else { Value {} }
+    let tolerance=if slots[3] is .Some(k) { args[k].numeric_at(0) } else { 1e-4 }
+    let method=if slots[4] is .Some(k) { args[k].text(0) } else { "moment" }
+    if !(method is "moment" | "mle") || (slots[5] is .Some(k) && condition_true(args[k])?) {
+        fail Error {message:"lda supports moment and mle fits without cross-validation"}
+    }
+    let x=Value {}
+    let fit=Value {kind:.List,classes:["lda"]}
+    if formula {
+        let f=args[j]
+        if f.items.len()!=3 { fail Error {message:"invalid model formula"} }
+        let parent=if f.attrs.lookup(".Environment") is .Some(e) && e.kind==.Environment { e.id } else { env }
+        let mark=checkpoint(s)
+        defer release_call(mut s,mark)
+        let scope=data_mask(mut s,parent,response)?
+        let terms=parse_terms(f,response.names)?
+        let frame=resolve_frame(mut s,scope,f,terms,response,true,Value {})?
+        let metadata=term_object(f,terms)?
+        metadata.attrs.insert("dataClasses",Value {kind:.Character,names:frame.names.clone(),strings:Vec.from_fn<str>(frame.items.len()) { i => class_names(frame.items[i]).get_cloned(0) ?? "" }})
+        model_add(mut fit,"terms",move metadata)
+        model_add(mut fit,"xlevels",frame_levels(terms,frame)?)
+        x=mass_predictors(model_design(terms,frame)?)?
+        response=frame.items[0].clone()
+    } else { x=as_data_matrix(args[j])? }
+    let group=if response.classes.contains("factor") { response.clone() } else { make_factor([response.clone()],[""],false)? }
+    mass_discriminants(mut s,move fit,x,group,prior,tolerance,method=="mle")?
+}
+
+priv fn mass_predictors(move x: Value) -> Value fails { Error } {
+    let columns=axis_labels(x,1)
+    if columns.get_cloned(0)!=.Some("(Intercept)") { return x }
+    let n=x.dim[0]
+    let out=Value {kind:.Double,dim:[n,x.dim[1]-1],nums:x.nums.slice(n,x.len())}
+    if !finite_design(x) { fail Error {message:"missing or non-finite predictors"} }
+    label_matrix(mut out,axis_labels(x,0),columns.slice(1,columns.len()))
+    out
+}
+
+priv fn mass_prior(prior: Value, counts: Value, n: u64) -> Value fails { Error } {
+    let g=counts.len()
+    let out=Value {kind:.Double,names:counts.names.clone()}
+    if prior.kind!=.Null && (prior.len()!=g || !prior.is_numeric()) { fail Error {message:"'prior' is of incorrect length"} }
+    let total=0.0f64
+    for i in 0..g {
+        let pr=if prior.kind==.Null { counts.numeric_at(i)/n.to_f64() } else { prior.numeric_at(i) }
+        if !pr.is_finite() || pr<0.0 || (prior.kind!=.Null && prior.is_na(i)) { fail Error {message:"invalid 'prior'"} }
+        out.nums.push(pr)
+        total+=pr
+    }
+    if (total-1.0).abs()>5e-6 { fail Error {message:"invalid 'prior'"} }
+    out
+}
+
+// Whiten within-group residuals, then find the principal axes of
+// prior-weighted centroids. Neither stage forms a normal matrix.
+priv fn mass_discriminants(mut s: Runtime,move fit:Value,x:Value,group:Value,provided:Value,tol:f64,mle:bool) -> Value fails { Error, Jump } {
+    let (n,p)=matrix_shape(x)?
+    let g=group.levels.len()
+    if !finite_design(x) || n!=group.len() || g<2 || n<=g || p==0 || !tol.is_finite() || tol<=0.0 {
+        fail Error {message:"invalid lda design or grouping"}
+    }
+    let counts=Value {kind:.Integer,names:group.levels.clone(),nums:Vec.filled(g,0.0)}
+    let means=Value {kind:.Double,dim:[g,p],nums:Vec.filled(matrix_count([g,p])?,0.0)}
+    let ids:Vec<u64> = []
+    for i in 0..n {
+        let code=group.numeric_at(i)
+        if group.is_na(i) || !(code>=1.0 && code<=g.to_f64()) { fail Error {message:"invalid group code"} }
+        let k=code.to_u64()-1
+        ids.push(k)
+        counts.nums[k]+=1.0
+        for j in 0..p { means.nums[k+j*g]+=x.nums[i+n*j] }
+    }
+    let prior=mass_prior(provided,counts,n)?
+    let within=Value {kind:.Double,dim:[n,p],nums:Vec.filled(n*p,0.0)}
+    let between=means.clone()
+    let factors:Vec<f64> = []
+    for j in 0..p {
+        let center=0.0f64
+        for k in 0..g {
+            if counts.nums[k]==0.0 { fail Error {message:"empty groups in lda"} }
+            means.nums[k+j*g]/=counts.nums[k]
+            center+=means.nums[k+j*g]*prior.nums[k]
+        }
+        for k in 0..g {
+            let weight=n.to_f64()*prior.nums[k]/(if mle { g } else { g-1 }).to_f64()
+            between.nums[k+j*g]=(means.nums[k+j*g]-center)*weight.sqrt()
+        }
+        for i in 0..n { within.nums[i+j*n]=x.nums[i+j*n]-means.nums[ids[i]+j*g] }
+        let sd=qr_norm(within.nums,j*n,(j+1)*n)/(n-1).to_f64().sqrt()
+        if sd<tol { fail Error {message:"variable appears to be constant within groups"} }
+        let scale=1.0/(sd*(if mle { n } else { n-g }).to_f64().sqrt())
+        factors.push(1.0/sd)
+        for i in 0..n { within.nums[i+j*n]*=scale }
+    }
+    let first=singular_system(within)?
+    let rank:u64=0
+    for d in first.d { if d>tol { rank+=1 } }
+    if rank==0 { fail Error {message:"rank zero in lda"} }
+    if rank<p { signal(mut s,"warning","variables are collinear")? }
+    let axes=leading_columns(first.v,rank)?
+    for j in 0..rank { for i in 0..p { axes.nums[i+j*p]*=factors[i]/first.d[j] } }
+    let second=singular_system(matrix_product("%*%",between,axes)?)?
+    let dims:u64=0
+    for d in second.d { if d>tol*second.d[0] { dims+=1 } }
+    if dims==0 { fail Error {message:"group means are numerically identical"} }
+    let scaling=matrix_product("%*%",axes,leading_columns(second.v,dims)?)?
+    label_matrix(mut scaling,axis_labels(x,1),Vec.from_fn<str>(dims) { i => "LD${i+1}" })
+    label_matrix(mut means,group.levels.clone(),axis_labels(x,1))
+    model_add(mut fit,"prior",move prior)
+    model_add(mut fit,"counts",move counts)
+    model_add(mut fit,"means",move means)
+    model_add(mut fit,"scaling",move scaling)
+    model_add(mut fit,"lev",Value {kind:.Character,strings:group.levels.clone()})
+    model_add(mut fit,"svd",Value {kind:.Double,nums:second.d.slice(0,dims)})
+    model_add(mut fit,"N",integer(n.to_i64()))
+    fit.attrs.insert(".training",x.clone())
+    fit
+}
+
+priv fn mass_classify(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+    let slots=match_evaluated(["object","newdata","prior","dimen","method"],args,names)?
+    let .Some(j)=slots[0] else { fail Error {message:"missing lda object"} }
+    let fit=args[j]
+    if slots[4] is .Some(k) && args[k].text(0)!="plug-in" { fail Error {message:"only plug-in classification is supported"} }
+    let x=if slots[1] is .Some(k) {
+        if fit.names.contains("terms") { mass_predictors(prediction_matrix(mut s,env,fit,args[k])?)? }
+        else { as_data_matrix(args[k])? }
+    } else { attribute(fit,".training") }
+    let (n,p)=matrix_shape(x)?
+    let means=model_field(fit,"means")?
+    let (g,columns)=matrix_shape(means)?
+    let axes=model_field(fit,"scaling")?
+    let (rows,rank)=matrix_shape(axes)?
+    let counts=model_field(fit,"counts")?
+    if g<2 || columns!=p || rows!=p || counts.len()!=g || counts.names.len()!=g ||
+        !finite_design(means) || !finite_design(axes) { fail Error {message:"invalid lda object"} }
+    let dims=if slots[3] is .Some(k) { checked_length(args[k].numeric_at(0))? } else { rank }
+    let supplied=if slots[2] is .Some(k) { args[k].clone() } else { model_field(fit,"prior")? }
+    if supplied.kind==.Null { fail Error {message:"invalid lda prior"} }
+    let prior=mass_prior(supplied,counts,n)?
+    if !finite_design(x) || dims==0 || dims>rank { fail Error {message:"invalid lda prediction matrix"} }
+    let selected=leading_columns(axes,dims)?
+    let scores=matrix_product("%*%",x,selected)?
+    let centers=matrix_product("%*%",means,selected)?
+    for j in 0..dims {
+        let avg=0.0f64
+        for k in 0..g { avg+=prior.nums[k]*centers.nums[k+j*g] }
+        for k in 0..g { centers.nums[k+j*g]-=avg }
+        for i in 0..n { scores.nums[i+j*n]-=avg }
+    }
+    let posterior=Value {kind:.Double,dim:[n,g],nums:Vec.filled(matrix_count([n,g])?,0.0)}
+    let classes=Value {kind:.Integer,classes:["factor"],levels:prior.names.clone(),names:axis_labels(x,0)}
+    for i in 0..n {
+        let best:u64=0
+        for k in 0..g {
+            let score=prior.nums[k].ln()
+            for j in 0..dims {
+                let z=centers.nums[k+j*g]
+                score+=z*(scores.nums[i+j*n]-0.5*z)
+            }
+            posterior.nums[i+k*n]=score
+            if score>posterior.nums[i+best*n] { best=k }
+        }
+        classes.nums.push((best+1).to_f64())
+        let high=posterior.nums[i+best*n]
+        let sum=0.0f64
+        for k in 0..g {
+            posterior.nums[i+k*n]=(posterior.nums[i+k*n]-high).exp()
+            sum+=posterior.nums[i+k*n]
+        }
+        for k in 0..g { posterior.nums[i+k*n]/=sum }
+    }
+    label_matrix(mut posterior,axis_labels(x,0),prior.names.clone())
+    label_matrix(mut scores,axis_labels(x,0),Vec.from_fn<str>(dims) { i => "LD${i+1}" })
+    Value {kind:.List,names:["class","posterior","x"],items:[classes,posterior,scores]}
+}

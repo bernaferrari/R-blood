@@ -64,6 +64,17 @@ priv fn range_summary(name: str, args: Vec<Value>, names: Vec<str>, seq: Compact
         }
     }
     match name {
+        "crossprod" | "%*%" if args.len()<=2 => {
+            if name=="%*%" && args.len()!=2 { return .None }
+            let other=if args.len()==1 || (name=="crossprod" && args[1].kind==.Null) { x.clone() } else { args[1].clone() }
+            let .Some(y)=other.sequence else { return .None }
+            if other.s4 || !other.classes.is_empty() || !other.dim.is_empty() || !other.names.is_empty() || !other.is_numeric() { return .None }
+            if y.count!=seq.count { fail Error {message:"non-conformable arguments"} }
+            // Sum products of two arithmetic progressions about their midpoints.
+            let mid=(y.first+other.numeric_at(y.count-1))*0.5
+            let dot=n*(center*mid+seq.step*y.step*((n-1.0)*(n+1.0)/12.0))
+            .Some(Value {kind:.Double,nums:[dot],dim:[1,1]})
+        }
         "sum" => {
             let result = center*n
             if x.kind == .Integer && fits_integer(result) { return .Some(integer(result.to_i64())) }
@@ -111,4 +122,9 @@ priv fn range_summary(name: str, args: Vec<Value>, names: Vec<str>, seq: Compact
         "cummax" if seq.step > 0.0 => .Some(x.clone())
         _ => .None
     }
+}
+
+test "compact inner products avoid the dense vector limit in either direction" {
+    let s=Session.new()
+    let _=s.run("x <- 1:100000000; y <- rev(x); n <- 1e8; stopifnot(abs(crossprod(x)[1]/(n*(n+1)*(2*n+1)/6)-1)<1e-12,abs((x %*% y)[1]/(n*(n+1)*(n+2)/6)-1)<1e-12)")?
 }

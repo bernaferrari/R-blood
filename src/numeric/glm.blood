@@ -359,7 +359,7 @@ priv fn glm_dispersion(fit: Value, args: Vec<Value>, names: Vec<str>) -> f64 fai
         return math_arg(args,names,"dispersion",std.u64.MAX,1.0)?
     }
     let family = model_field(model_field(fit,"family")?,"family")?.text(0)
-    if family is "poisson" | "binomial" { return 1.0 }
+    if family is "poisson" | "binomial" || fit.classes.contains("negbin") { return 1.0 }
     let (rss,_,_) = model_rss(fit)?
     rss/model_field(fit,"df.residual")?.numeric_at(0)
 }
@@ -449,6 +449,7 @@ priv fn glm_residuals(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
     if !y.is_numeric() || !mu.is_numeric() || !weights.is_numeric() || mu.len() != y.len() || weights.len() != y.len() {
         fail Error { message: "invalid glm object" }
     }
+    let theta = if fit.classes.contains("negbin") { model_field(fit,"theta")?.numeric_at(0) } else { 0.0 }
     let out = Value { kind: .Double, names: y.names.clone(), nums: Vec.with_capacity(y.len()) }
     for i in 0..y.len() {
         let v = y.nums[i]
@@ -456,8 +457,14 @@ priv fn glm_residuals(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
         let w = weights.nums[i]
         let z = match style {
             "response" => v-m
-            "deviance" => (w * unit_deviance(name,v,m)).max(0.0).sqrt().copysign(v-m)
-            "pearson" => (v-m) * (w/glm_variance(name,m)).sqrt()
+            "deviance" => {
+                let dev = if theta>0.0 { mass_nb_deviance(v,m,theta) } else { unit_deviance(name,v,m) }
+                (w*dev).max(0.0).sqrt().copysign(v-m)
+            }
+            "pearson" => {
+                let variance = if theta>0.0 { m*(1.0+m/theta) } else { glm_variance(name,m) }
+                (v-m)*(w/variance).sqrt()
+            }
             _ => fail Error { message: "unsupported residual type" }
         }
         out.nums.push(z)

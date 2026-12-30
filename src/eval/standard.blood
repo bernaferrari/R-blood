@@ -1,6 +1,7 @@
 namespace rblood
 
 priv fn standard_name(name: str) -> bool {
+    name is ".boot.run" | ".boot.array" | ".survival.survfit" | ".survival.summary" | ".survival.predict" | ".survival.coxph" | ".mass.lda" | ".mass.predict.lda" | ".mass.glm.nb" | ".nlme.gls" | ".nlme.lme" ||
     name==".survival.clogit" || name==".mass.cov.rob" || name.starts_with(".tcltk.") || portable_name(name) || standard_extra_name(name) || name is "gettext" | "ngettext" | "gettextf" | "sQuote" | "dQuote" | "interactive" | "is.single" | "enc2native" | "enc2utf8" | "stdin" | "stdout" | "stderr" | "getNamespaceValue" | "isNamespaceEnv" |
         "isRegisteredNamespace" | "strtoi" | "validEnc" | "validUTF8" | "str2lang" |
         "str2expression" | "t.default" | "bitwiseAnd" | "bitwiseNot" | "bitwiseOr" |
@@ -26,6 +27,11 @@ priv fn strtoi_element(input: str, radix: u64) -> Option<f64> {
 }
 
 priv fn standard_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name==".boot.run" { return bootstrap(mut s,env,args,names)? }
+    if name==".boot.array" { return bootstrap_array(args,names)? }
+    if name is ".survival.survfit" | ".survival.summary" | ".survival.predict" | ".survival.coxph" { return survival_fit(mut s,env,name,args,names)? }
+    if name is ".mass.lda" | ".mass.predict.lda" | ".mass.glm.nb" { return mass_model(mut s,env,name,args,names)? }
+    if name is ".nlme.gls" | ".nlme.lme" { return nlme_fit(mut s,env,name,args,names)? }
     if name==".survival.clogit" { return conditional_logit(mut s,env,args,names)? }
     if name==".mass.cov.rob" { return robust_covariance(mut s,args,names)? }
     if name.starts_with(".tcltk.") { return tcl_command(mut s,env,name[7..name.len()],args,names)? }

@@ -294,6 +294,12 @@ priv fn unpack_matrix(obj:Value) -> Value fails { Error } {
 
 priv fn matrix_method(mut s:Runtime,name:str,args:Vec<Value>,names:Vec<str>) -> Option<Value> fails { Error } {
     let obj=args[0]
+    if name=="length" {
+        let dims=obj.attrs.lookup("Dim") ?? Value {}
+        let size=sparse_coordinate(dims,0)?.to_f64()*sparse_coordinate(dims,1)?.to_f64()
+        if size>2147483647.0 { return .Some(number(size)) }
+        return .Some(Value {kind:.Integer,nums:[size]})
+    }
     if name=="dim" { return obj.attrs.lookup("Dim") }
     if name=="dimnames" { return obj.attrs.lookup("Dimnames") }
     if !(name is "as.matrix" | "[" | "[[" | "[<-" | "[[<-") { return .None }
@@ -340,6 +346,10 @@ priv fn matrix_arithmetic(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:V
         if args[i].s4 && args[i].attrs.contains("Dim") && class_accepts(s,args[i],"Matrix") { first=.Some(i); break }
     }
     let .Some(index)=first else { return .None }
+    if name=="solve" && args.len()<=2 && argument(names,"a",0)==.Some(index) {
+        let b=if argument(names,"b",1) is .Some(j) { args[j].clone() } else { Value {kind:.Missing} }
+        if matrix_substitute(mut s,args[index],b)? is .Some(solution) { return .Some(move solution) }
+    }
     if args.len()==1 && name is "pmin" | "pmax" { return .Some(args[0].clone()) }
     let values=args.clone()
     for item in mut values {
@@ -351,7 +361,7 @@ priv fn matrix_arithmetic(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:V
         return .Some(pack_matrix_data(mut s,bound,.Some(sparse),false,true)?)
     }
     let result=builtin(mut s,env,name,values,names)?
-    if name=="scale" { return .Some(result) }
+    if name is "scale" | "eigen" | "svd" | "qr" { return .Some(result) }
     if index>0 && name is "pmin" | "pmax" { return .Some(result) }
     if result.dim.len()!=2 { return .Some(result) }
     .Some(pack_matrix_data(mut s,result,.None,true,false)?)
