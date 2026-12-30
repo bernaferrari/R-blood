@@ -1,0 +1,52 @@
+namespace rblood
+
+// A NaN propagates through every addition. Opposite infinities can also
+// trigger the slow path, where we distinguish ordinary NaNs from NA_real_.
+priv fn may_have_nan(xs:[f64]) -> bool {
+    let a=std.simd.f64x4.splat(0.0)
+    let b=a
+    let i=0u64
+    while i+8<=xs.len() {
+        a=a+std.simd.f64x4.load_slice(xs,i)
+        b=b+std.simd.f64x4.load_slice(xs,i+4)
+        i+=8
+    }
+    for lane in std.simd.f64x4.to_array(a+b) { if lane.is_nan() { return true } }
+    for k in i..xs.len() { if xs[k].is_nan() { return true } }
+    false
+}
+
+// Borrow plain REALSXP operands for the lifetime of one primitive only.
+// A NaN result may carry an NA payload. Let the evaluator rebuild the mask
+// in that case, and whenever attributes, dispatch or recycling matter.
+priv fn borrowed_pair(op:str,x:[f64],y:[f64],mut out:Value) -> bool {
+    let n=std.num.max(x.len(),y.len())
+    if n<256 || !(x.len()==y.len() || x.len()==1 || y.len()==1) { return false }
+    let values=Vec.filled<f64>(n,0.0)
+    dense_arithmetic(op,x,y,mut values[..])
+    if may_have_nan(values) { return false }
+    out=Value { kind:.Double, nums:move values }
+    true
+}
+
+priv fn borrowed_arithmetic(s:Runtime,env:u64,op:str,call:rblood.syntax.Node,mut out:Value) -> bool {
+    if call.args.len()!=3 || !call.names[0].is_empty() || !call.names[1].is_empty() ||
+        s.depth>=120 || s.stack.len()>=38 || s.memory.interval!=0 { return false }
+    let left=call.args[1]
+    let right=call.args[2]
+    let scalar_left=s.code[left].kind==.Number
+    let node=if scalar_left { right } else { left }
+    let other=if scalar_left { left } else { right }
+    let .Some(h)=stored_symbol(s,env,node) else { return false }
+    if h.is_nil() || !heap_valid(s.heap,h) || s.heap.metadata.contains(h.slot) { return false }
+    let .Real(x)=s.heap.slots[h.slot-1].payload else { return false }
+    if s.code[other].kind==.Number && !s.code[other].l_suffix {
+        let .Ok(c)=try std.num.parse_f64(s.code[other].text) else { return false }
+        if scalar_left { return borrowed_pair(op,[c],x,mut out) }
+        return borrowed_pair(op,x,[c],mut out)
+    }
+    let .Some(k)=stored_symbol(s,env,other) else { return false }
+    if k.is_nil() || !heap_valid(s.heap,k) || s.heap.metadata.contains(k.slot) { return false }
+    let .Real(y)=s.heap.slots[k.slot-1].payload else { return false }
+    borrowed_pair(op,x,y,mut out)
+}

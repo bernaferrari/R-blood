@@ -206,6 +206,12 @@ tab-separated alias and page pairs from `help/AnIndex`.
   matrices can reuse centered columns in `cov()` and `cor()`, including
   per-column ranks for Spearman correlation. Inputs needing pairwise
   deletion keep the per-pair calculation.
+  Large untrimmed means combine eight compensated partial sums. The order
+  of additions changes, so final rounding can differ. Non-finite sums
+  retry the scalar calculation, including its overflow handling.
+  Plain double arithmetic can read stored vectors directly and reuse the
+  left temporary. The evaluator keeps ordinary dispatch for attributes,
+  active bindings, promises that need forcing and custom ALTREP values.
   The spline bases from `splines::ns()` and `splines::bs()` store the
   training knots and boundary conditions for new observations. Natural
   splines continue linearly beyond the boundaries. `princomp()` accepts

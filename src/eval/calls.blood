@@ -292,6 +292,15 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
     if name is "callNextMethod" | "callGeneric" { return formal_continuation(mut s,env,call,name)? }
     if is_special(name) { return special(mut s,env,call,name)? }
     check_primitive_tags(name,call.names)?
+    if name is "+" | "-" | "*" | "/" && s.methods.bypass!=name {
+        let out=Value {}
+        if borrowed_arithmetic(s,env,name,call,mut out) {
+            evaluation_step(mut s)?
+            evaluation_step(mut s)?
+            s.visible=true
+            return out
+        }
+    }
     if stored_primitive(s,env,name,call)? is .Some(value) {
         s.visible = true
         return value.clone()
@@ -541,6 +550,17 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
                 }
             }
         }
+    }
+    if name is "+" | "-" | "*" | "/" && s.methods.bypass!=name &&
+        args.len()==2 && names[0].is_empty() && names[1].is_empty() &&
+        args[0].kind==.Double && args[1].kind==.Double && args[0].nums.len()>=256 &&
+        (args[1].nums.len()==1 || args[0].nums.len()==args[1].nums.len()) &&
+        simple_shape(args[0]) && simple_shape(args[1]) &&
+        plain_numeric_buffer(args[0]) && plain_numeric_buffer(args[1]) {
+        let values=std.mem.take(mut args[0].nums)
+        update_arithmetic(name,mut values[..],args[1].nums)
+        s.visible=true
+        return Value {kind:.Double, nums:move values}
     }
     builtin(mut s, env, name, args, names)?
 }

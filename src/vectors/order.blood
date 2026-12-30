@@ -26,10 +26,16 @@ priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     let strict = numeric_arg(args, names, "strictly", 2, 0.0) != 0.0
     let na_rm = numeric_arg(args, names, "na.rm", std.u64.MAX, 0.0) != 0.0
     let na_last = numeric_arg(args, names, "na.last", std.u64.MAX, if name == "sort" { std.f64.NAN } else { 1.0 })
-    let idx: Vec<u64> = []
+    let idx=Vec.with_capacity<u64>(x.len())
     let absent: Vec<u64> = []
-    for i in 0..x.len() {
-        if x.is_na(i) || x.is_nan(i) { absent.push(i) } else { idx.push(i) }
+    if plain_numeric_buffer(x) {
+        for i in 0..x.nums.len() {
+            if x.nums[i].is_nan() { absent.push(i) } else { idx.push(i) }
+        }
+    } else {
+        for i in 0..x.len() {
+            if x.is_na(i) || x.is_nan(i) { absent.push(i) } else { idx.push(i) }
+        }
     }
     if name == "is.unsorted" {
         if x.len() <= 1 { return logical(false) }
@@ -58,7 +64,9 @@ priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
         for i in mut idx { i = ordinal[i] }
     }
     if name == "sort.list" { return Value { kind: .Integer, nums: idx.map { i => (i + 1).to_f64() } } }
-    let sorted = gather(x, idx, true)
+    let sorted = if plain_numeric_buffer(x) && x.classes.is_empty() && x.names.is_empty() {
+        Value { kind:x.kind, nums:idx.map { i => x.nums[i] } }
+    } else { gather(x,idx,true) }
     if x.kind==.Raw && !x.classes.is_empty() { sorted.classes=x.classes.clone() }
     if x.dim.len()==1 && x.attrs.get_view("dimnames") is .Some(dn) && dn.kind==.List && !dn.items.is_empty() &&
        dn.items[0].kind==.Character && dn.items[0].len()==x.len() {

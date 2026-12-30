@@ -7,7 +7,7 @@ priv fn numeric_radix(mut indices:Vec<u64>,x:Value,descending:bool,last:bool) {
     let keys=Vec.with_capacity<u64>(x.len())
     for i in 0..x.len() {
         let v=x.nums[i]
-        if x.is_na(i) || v.is_nan() {
+        if (!x.na.is_empty() && x.is_na(i)) || v.is_nan() {
             keys.push(if last { std.u64.MAX } else { 0u64 })
             continue
         }
@@ -15,24 +15,30 @@ priv fn numeric_radix(mut indices:Vec<u64>,x:Value,descending:bool,last:bool) {
         let key=if bits>=sign { bits ^ std.u64.MAX } else { bits ^ sign }
         keys.push(if descending { key ^ std.u64.MAX } else { key })
     }
+    // A permutation never changes a digit histogram. Read the keys once
+    // in input order, counting only retained indices when na.last is NA.
+    let hist=Vec.filled<u64>(2048,0)
+    for i in indices {
+        let key=keys[i]
+        for pass in 0..8 { hist[pass*256+((key>>(pass*8))&255)]+=1 }
+    }
     let scratch=Vec.filled<u64>(indices.len(),0)
     for pass in 0..8 {
         let shift=pass*8
-        let counts=Vec.filled<u64>(256,0)
-        for i in indices { counts[(keys[i]>>shift)&255]+=1 }
+        let start=pass*256
         let pos=0u64
         let used=0u64
         for b in 0..256 {
-            let count=counts[b]
+            let count=hist[start+b]
             if count>0 { used+=1 }
-            counts[b]=pos
+            hist[start+b]=pos
             pos+=count
         }
         if used<2 { continue }
         for i in indices {
             let b=(keys[i]>>shift)&255
-            scratch[counts[b]]=i
-            counts[b]+=1
+            scratch[hist[start+b]]=i
+            hist[start+b]+=1
         }
         std.mem.swap(mut indices,mut scratch)
     }

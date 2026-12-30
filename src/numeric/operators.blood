@@ -482,3 +482,19 @@ priv fn dense_arithmetic(op:str,x:[f64],y:[f64],mut out:[f64]) {
     }
     for k in i..out.len() { out[k]=real_operation(op,x[k%x.len()],y[k%y.len()]) }
 }
+
+// The evaluator owns evaluated arguments. Reuse a temporary's buffer when
+// both operands are plain doubles and the left one spans the result.
+priv fn update_arithmetic(op:str,mut x:[f64],y:[f64]) {
+    let scalar=std.simd.f64x4.splat(y[0])
+    let code=op.byte(0)
+    let i=0u64
+    while i+4<=x.len() {
+        let u=std.simd.f64x4.load_slice(x,i)
+        let v=if y.len()==1 { scalar } else { std.simd.f64x4.load_slice(y,i) }
+        let z=match code { '+' => u+v, '-' => u-v, '*' => u*v, _ => u/v }
+        std.simd.f64x4.store_slice(z,mut x,i)
+        i+=4
+    }
+    for k in i..x.len() { x[k]=real_operation(op,x[k],y[k%y.len()]) }
+}

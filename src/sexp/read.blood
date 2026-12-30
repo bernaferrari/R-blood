@@ -112,8 +112,10 @@ priv fn heap_read(heap: SexpHeap, x: Sexp, depth: u64) -> Value fails { Error } 
         .Real(values) => {
             out.kind = .Double
             out.nums = values.clone()
-            for i in 0..values.len() {
-                if is_na_real(values[i]) { out.mark_na(i); out.nums[i] = 0.0 }
+            if values.len()<256 || may_have_nan(values) {
+                for i in 0..values.len() {
+                    if is_na_real(values[i]) { out.mark_na(i); out.nums[i] = 0.0 }
+                }
             }
         }
         .Complex(values) => {

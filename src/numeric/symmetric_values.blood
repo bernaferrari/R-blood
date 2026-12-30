@@ -40,10 +40,23 @@ priv fn symmetric_values(mut a:Vec<f64>,n:u64,scale:f64) -> Option<Value> {
             let col=j*n
             let x=v[j]
             let sum=a[col+j]*x
-            for i in (j+1)..n {
+            let i=j+1
+            let dots=std.simd.f64x4.splat(0.0)
+            let scale_x=std.simd.f64x4.splat(x)
+            while i+4<=n {
+                let z=std.simd.f64x4.load_slice(a,col+i)
+                dots=dots+z*std.simd.f64x4.load_slice(v,i)
+                let next=std.simd.f64x4.load_slice(w,i)+z*scale_x
+                std.simd.f64x4.store_slice(next,mut w[..],i)
+                i+=4
+            }
+            let lanes=std.simd.f64x4.to_array(dots)
+            sum+=(lanes[0]+lanes[1])+(lanes[2]+lanes[3])
+            while i<n {
                 let z=a[col+i]
                 sum+=z*v[i]
                 w[i]+=z*x
+                i+=1
             }
             w[j]+=sum
         }
@@ -54,7 +67,16 @@ priv fn symmetric_values(mut a:Vec<f64>,n:u64,scale:f64) -> Option<Value> {
             let col=j*n
             let x=v[j]
             let y=w[j]
-            for i in j..n { a[col+i]-=x*w[i]+y*v[i] }
+            let sx=std.simd.f64x4.splat(x)
+            let sy=std.simd.f64x4.splat(y)
+            let i=j
+            while i+4<=n {
+                let delta=sx*std.simd.f64x4.load_slice(w,i)+sy*std.simd.f64x4.load_slice(v,i)
+                let next=std.simd.f64x4.load_slice(a,col+i)-delta
+                std.simd.f64x4.store_slice(next,mut a[..],col+i)
+                i+=4
+            }
+            for r in i..n { a[col+r]-=x*w[r]+y*v[r] }
         }
     }
     d[n-2]=a[(n-2)*(n+1)]
@@ -92,7 +114,9 @@ priv fn tridiagonal_ql(mut d:Vec<f64>,mut e:Vec<f64>) -> bool {
                 i-=1
                 let f=sn*e[i]
                 let b=cs*e[i]
-                let r=f.hypot(g)
+                // The matrix is normalized. Use scaled hypot for tiny rotations.
+                let magnitude=f.abs().max(g.abs())
+                let r=if magnitude>1e-150 && magnitude<1e150 { (f*f+g*g).sqrt() } else { f.hypot(g) }
                 e[i+1]=r
                 if r==0.0 { return false }
                 sn=f/r

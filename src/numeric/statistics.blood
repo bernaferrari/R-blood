@@ -228,6 +228,7 @@ priv fn ordered_summary(name: str, x: Value, args: Vec<Value>, names: Vec<str>, 
     let n: u64 = 0
     let sorted: Vec<f64> = []
     if average && trim<=0.0 && plain_numeric_buffer(x) {
+        if x.nums.len()>=256 && dense_mean(x.nums) is .Some(result) { return number(result) }
         for value in x.nums {
             if remove && value.is_nan() { continue }
             accumulate_number(mut total,value)
@@ -348,3 +349,26 @@ priv fn sample_quantile(sorted: Vec<f64>, p: f64, qtype: i64) -> f64 {
 }
 
 priv fn type_seven(sorted: Vec<f64>, p: f64) -> f64 { sample_quantile(sorted, p, 7) }
+
+// Keep rounding residuals separate through the horizontal reduction. Retry
+// serially for NaN, infinities and overflow so na.rm and scaling still apply.
+priv fn dense_mean(xs:[f64]) -> Option<f64> {
+    let a=std.simd.f64x4.splat(0.0)
+    let b=a
+    let ca=a
+    let cb=a
+    let i=0u64
+    while i+8<=xs.len() {
+        product_step(mut a,mut ca,std.simd.f64x4.load_slice(xs,i))
+        product_step(mut b,mut cb,std.simd.f64x4.load_slice(xs,i+4))
+        i+=8
+    }
+    let acc=Accumulator {}
+    for lane in std.simd.f64x4.to_array(a) { accumulate_number(mut acc,lane) }
+    for lane in std.simd.f64x4.to_array(b) { accumulate_number(mut acc,lane) }
+    for k in i..xs.len() { accumulate_number(mut acc,xs[k]) }
+    for lane in std.simd.f64x4.to_array(ca) { accumulate_number(mut acc,lane) }
+    for lane in std.simd.f64x4.to_array(cb) { accumulate_number(mut acc,lane) }
+    let sum=accumulated_number(acc)
+    if sum.is_finite() { .Some(sum/xs.len().to_f64()) } else { .None }
+}

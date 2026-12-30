@@ -42,7 +42,7 @@ priv fn key_order(keys: Vec<Value>, reverse: Value, missing_last: Value, groups:
         }
         keys.slice(0, bk)
     } else { keys.clone() }
-    let ix: Vec<u64> = []
+    let ix=Vec.with_capacity<u64>(n)
     for i in 0..n {
         let skip = false
         if drop { for key in keys { if key.is_na(i) || key.is_nan(i) { skip = true; break } } }
