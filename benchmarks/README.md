@@ -70,3 +70,52 @@ Blood finished all three five-operation scripts sooner. At 25 operations,
 GNU R finished the matrix products sooner. For all three workloads the
 additional 20 operations cost less elapsed time in GNU R. These measurements
 do not establish an advantage for Blood in long-running sessions.
+
+## Vector operations and matrix statistics
+
+```sh
+python3 benchmarks/workloads.py ./rblood "$(command -v Rscript)" /tmp/workloads.json
+```
+
+Use `--previous /path/to/old/rblood` to include a prior release build.
+Before timing, the harness compares each element of the result with GNU R
+and checks for byte-identical results against the earlier Blood executable
+where the arithmetic order is unchanged. Symmetric eigenvalues use a new
+algorithm and are checked against GNU R within numerical tolerance.
+
+Each process generates seeded data once, repeats one operation and prints
+a checksum. Timings include startup, data generation, evaluation and exit.
+The harness rotates interpreter order and takes the median of 11 runs
+after two warmups. The results apply to these scripts and batch sizes.
+
+### Short and extended batches on Apple M2 Max
+
+The [short batches](workload-results.json) compare Blood 0.0.25 release
+builds [before](https://github.com/bernaferrari/R-blood/commit/8b1e1e4)
+and [after](https://github.com/bernaferrari/R-blood/commit/2f36c04)
+the changes with GNU R 4.6.2 on macOS 27.3. The
+[extended batches](workload-extended.json) use `--extended` to repeat
+each operation five times as often on the same input. All times are
+median milliseconds per process. The two counts give the number of
+operations in the short and extended batches.
+
+| Workload | Counts | Previous Blood | Blood | GNU R | Blood extended | GNU R extended |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Covariance, 1,000 × 100 | 8 / 40 | 1,489.2 | 34.5 | 188.4 | 87.7 | 382.6 |
+| Correlation, 1,000 × 100 | 8 / 40 | 1,485.4 | 33.5 | 184.7 | 86.0 | 372.3 |
+| Symmetric eigenvalues, 256 × 256 | 3 / 15 | 445.4 | 40.2 | 165.5 | 120.9 | 221.2 |
+| Order, 100,000 values | 10 / 50 | 440.9 | 50.4 | 161.7 | 156.8 | 243.5 |
+| Sort, 100,000 values | 10 / 50 | 198.4 | 62.5 | 163.9 | 221.2 | 271.8 |
+| Mean, 500,000 values | 50 / 250 | 241.2 | 105.9 | 186.8 | 385.8 | 370.6 |
+| Polynomial, 200,000 values | 25 / 125 | 328.6 | 49.9 | 149.6 | 128.6 | 195.0 |
+
+Blood finished all seven short batches and six extended batches sooner.
+GNU R finished 250 means about 15 ms sooner. Comparing the increase in
+elapsed time between batches also favors GNU R for repeated eigenvalues,
+ordering, sorting, means and polynomial arithmetic. Covariance and
+correlation showed the clearest gains even after accounting for startup.
+
+The polynomial is `x*x + 3*x - 1`. The eigenvalue workload requests no
+eigenvectors. Its largest absolute difference from GNU R was 2.85e-13
+or less. Ordering, sorting and polynomial arithmetic matched GNU R exactly
+on these inputs.
