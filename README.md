@@ -1,4 +1,4 @@
-<h1 align="center"><img src="assets/brand/header.svg" alt="R in Blood — mountain drawn with layered red and gold ridgelines" width="100%"></h1>
+![R in Blood — a red blood cell drawn as a curved wireframe](assets/brand/header.png)
 
 An independent R interpreter written in [Blood](https://github.com/anomalyco/blood).
 Run R scripts, fit models and draw plots with the `rblood` CLI. The parser,
