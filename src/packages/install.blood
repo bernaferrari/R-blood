@@ -50,7 +50,7 @@ priv fn build_source(mut fs: Files, path: str) -> str fails { Error } {
     let file = "${desc.name}_${desc.version}.tar.gz"
     let bytes: Vec<u8> = []
     tar_tree(fs,mut bytes,root,desc.name,canonical(fs,file),true)?
-    tar_write(mut fs,file,move bytes,true)?
+    tar_write(mut fs,file,move bytes,"gzip")?
     file
 }
 

@@ -13,10 +13,16 @@ priv fn mark_field(line: str, key: str, fallback: str) -> str {
 
 priv fn mark_number(line: str, key: str) -> f64 { std.num.parse_f64(mark_field(line,key,"0")) ?? 0.0 }
 
-priv fn document_color(color: str) -> str fails { Error } {
+priv fn document_color(color: str, postscript: bool) -> str fails { Error } {
     let c = rgba(color)?
-    // Both page formats use an opaque white paper background.
-    for i in 0..3 { c[i] = 1.0-(1.0-c[i])*c[3] }
+    // Each paint is scoped by q/Q. PDF can composite over previous marks.
+    // PostScript only supports the approximation on white paper.
+    if postscript {
+        for i in 0..3 { c[i] = 1.0-(1.0-c[i])*c[3] }
+    } else if c[3]<1.0 {
+        let alpha=(c[3]*255.0).round().to_u64()
+        return "/A$alpha gs ${svg_num(c[0])} ${svg_num(c[1])} ${svg_num(c[2])}"
+    }
     "${svg_num(c[0])} ${svg_num(c[1])} ${svg_num(c[2])}"
 }
 
@@ -147,7 +153,7 @@ priv fn document_page(d: PlotSurface, postscript: bool) -> str fails { Error } {
             let x = label.x-a*dx
             let y = label.y-b*dx
             let text = label.text.replace("\\","\\\\").replace("(","\\(").replace(")","\\)")
-            let paint = document_color(mark_field(line,"fill","black"))?
+            let paint = document_color(mark_field(line,"fill","black"),postscript)?
             out.push("q $paint rg BT /F1 ${svg_num(label.size)} Tf ${svg_num(a)} ${svg_num(b)} ${svg_num(b)} ${svg_num(-a)} ${svg_num(x)} ${svg_num(y)} Tm ($text) Tj ET Q\n")
             continue
         }
@@ -155,13 +161,13 @@ priv fn document_page(d: PlotSurface, postscript: bool) -> str fails { Error } {
         if shape.is_empty() { continue }
         let fill = mark_field(line,"fill","none")
         if fill != "none" {
-            let color = document_color(fill)?
-            out.push("$color rg\n${shape}f\n")
+            let color = document_color(fill,postscript)?
+            out.push("q $color rg\n${shape}f Q\n")
         }
         if stroke != "none" && mark_field(line,"stroke-opacity","1") != "0" {
-            let color = document_color(stroke)?
+            let color = document_color(stroke,postscript)?
             let w = svg_num(std.num.parse_f64(width) ?? 0.75)
-            out.push("$color RG $w w\n${shape}S\n")
+            out.push("q $color RG $w w\n${shape}S Q\n")
         }
     }
     for _ in strokes { out.push("Q\n") }
@@ -175,7 +181,19 @@ priv fn pdf_document(pages: Vec<str>, box: str) -> str {
     let objects: Vec<str> = ["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [$kids] /Count ${pages.len()} >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"]
     for i in 0..pages.len() {
-        objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $box] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5+2*i} 0 R >>")
+        let states=""
+        let used=Vec.filled(256,false)
+        for command in pages[i].lines() {
+            if !command.starts_with("q /A") { continue }
+            let end=command.find(" gs ") ?? 0
+            if end<=4 { continue }
+            let alpha=std.num.parse_u64(command[4..end]) ?? 256
+            if alpha>=256 || used[alpha] { continue }
+            used[alpha]=true
+            let opacity=svg_num(alpha.to_f64()/255.0)
+            states.push("/A$alpha << /Type /ExtGState /ca $opacity /CA $opacity >> ")
+        }
+        objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $box] /Resources << /ExtGState << $states >> /Font << /F1 3 0 R >> >> /Contents ${5+2*i} 0 R >>")
         objects.push("<< /Length ${pages[i].len()} >>\nstream\n${pages[i]}endstream")
     }
     let doc = "%PDF-1.4\n"

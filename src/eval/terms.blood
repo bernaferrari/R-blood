@@ -127,13 +127,25 @@ priv fn expand_formula(mut terms: Terms, expr: Value, positive: bool) -> Vec<Vec
     [[id]]
 }
 
+// Dot expansion excludes the source columns of a transformed response,
+// including both sides of a grouped binomial response.
+priv fn response_column(expr:Value,key:str) -> bool {
+    if expr.kind==.Symbol { return expr.text(0)==key }
+    if expr.kind==.Language {
+        for i in 1..expr.items.len() {
+            if response_column(expr.items[i],key) { return true }
+        }
+    }
+    false
+}
+
 priv fn parse_terms(formula: Value, columns: Vec<str>) -> Terms fails { Error } {
     if formula.kind != .Language || formula.items.len() < 2 || formula.items[0].text(0) != "~" {
         fail Error { message: "invalid model formula" }
     }
     let terms = Terms {}
     for key in columns {
-        if formula.items.len() != 3 || key != deparse_value(formula.items[1]) { terms.dots.push(key.clone()) }
+        if formula.items.len() != 3 || (key != deparse_value(formula.items[1]) && !response_column(formula.items[1],key)) { terms.dots.push(key.clone()) }
     }
     let groups = expand_formula(mut terms,formula.items[formula.items.len()-1],true)?
     // Stable order by interaction degree, then by first appearance.

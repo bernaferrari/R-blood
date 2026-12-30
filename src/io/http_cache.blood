@@ -30,7 +30,7 @@ priv fn import_http_cache(mut session: Session, dir: str) needs { std.sys.Fs } f
 priv fn http_host(url:str) -> str {
     let start:u64=if url.starts_with("https://") { 8 } else { 7 }
     let end=start
-    while end<url.len() && url.byte(end)!='/' { end+=1 }
+    while end<url.len() && url.byte(end)!='/' && url.byte(end)!='?' && url.byte(end)!='#' { end+=1 }
     std.text.lower(url[start..end])
 }
 
@@ -39,8 +39,10 @@ priv fn http_key(url:str) -> str {
     let host=http_host(url)
     let protocol=if url.starts_with("https://") { "https://" } else { "http://" }
     let rest=protocol.len()
-    while rest<url.len() && url.byte(rest)!='/' { rest+=1 }
-    let path=if rest==url.len() { "/" } else { url[rest..].clone() }
+    while rest<url.len() && url.byte(rest)!='/' && url.byte(rest)!='?' && url.byte(rest)!='#' { rest+=1 }
+    let end=url.find("#") ?? url.len()
+    let path=url[rest..end].clone()
+    if !path.starts_with("/") { path="/$path" }
     "$protocol$host$path"
 }
 

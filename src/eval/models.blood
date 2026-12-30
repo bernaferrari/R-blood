@@ -443,7 +443,8 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     let fit = fit_selected(mut s,scope,name,design,frame.items[0],data,formula_offset,args,names)?
     model_add(mut fit,"terms",move metadata)
     let call_obj = if s.current_call is .Some(cid) && cid < s.code.len() && s.code[cid].kind == .Call &&
-        !s.code[cid].args.is_empty() && s.code[s.code[cid].args[0]].text == name {
+        !s.code[cid].args.is_empty() && (s.code[s.code[cid].args[0]].text == name ||
+        (name=="lm" && s.code[s.code[cid].args[0]].text=="aov")) {
         quoted(mut s, env, cid, "quote", 0)?
     } else {
         as_call([symbol(name),formula.clone()],["","formula"])?

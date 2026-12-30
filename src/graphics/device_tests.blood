@@ -86,3 +86,12 @@ test "label measurements are device relative and respect text expansion" {
     let s = Session.new()
     let _ = s.run("png('a.png');plot(1:4);w <- strwidth(c('a','aa'),units='inches');stopifnot(w[2]==2*w[1],strheight('a',cex=2)>strheight('a'));dev.off()")?
 }
+
+test "PDF preserves fill and stroke alpha and restores opaque paint" {
+    let d=PlotSurface {kind:"pdf",width:100.0,height:100.0}
+    d.body="<rect x=\"1\" y=\"1\" width=\"50\" height=\"50\" fill=\"#ff000080\" stroke=\"#0000ff40\"/>\n"
+    let pdf=vector_document(d)?
+    assert pdf.contains("/A128 << /Type /ExtGState") && pdf.contains("/A64 << /Type /ExtGState")
+    assert pdf.contains("q /A128 gs 1 0 0 rg") && pdf.contains("q /A64 gs 0 0 1 RG")
+    assert !document_page(d,true)?.contains(" gs ")
+}

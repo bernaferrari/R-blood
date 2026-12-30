@@ -1,0 +1,313 @@
+namespace rblood
+
+priv struct CartControl {
+    minsplit: u64
+    minbucket: u64
+    depth: u64
+    cp: f64
+}
+
+priv struct CartNode {
+    id: u64
+    n: u64
+    value: f64
+    risk: f64
+    counts: Vec<f64>
+    reverse: bool = false
+    column: u64 = 0
+    cut: f64 = 0.0
+    right: u64 = 0
+    complexity: f64 = 0.0
+}
+
+// Scan the sorted values once per predictor. The classification score is
+// the reduction in weighted Gini impurity. Center regression responses at
+// the parent mean to avoid subtracting nearly equal sums of squares.
+priv fn cart_split(x:Value,y:Value,rows:Vec<u64>,node:CartNode,bucket:u64) -> (u64,f64,f64) {
+    let n=x.dim[0]
+    let gain=0.0f64
+    let column:u64=0
+    let cut=0.0f64
+    for j in 0..x.dim[1] {
+        let order=rows.clone()
+        order.sort_by { a,b =>
+            let u=x.nums[a+j*n]
+            let v=x.nums[b+j*n]
+            if u<v { .Less } else if u>v { .Greater } else { .Equal }
+        }
+        let left=Vec.filled<f64>(node.counts.len(),0.0)
+        let sum=0.0f64
+        for k in 1..order.len() {
+            let i=order[k-1]
+            if left.is_empty() { sum+=y.nums[i]-node.value }
+            else { left[y.nums[i].to_u64()-1]+=1.0 }
+            if k<bucket || order.len()-k<bucket { continue }
+            let low=x.nums[i+j*n]
+            let high=x.nums[order[k]+j*n]
+            if low==high { continue }
+            let a=k.to_f64()
+            let b=(order.len()-k).to_f64()
+            let score=sum*sum*(1.0/a+1.0/b)
+            for c in 0..left.len() {
+                let total=node.counts[c]
+                let right=total-left[c]
+                score+=left[c]*left[c]/a+right*right/b-total*total/(a+b)
+            }
+            if score>gain {
+                gain=score
+                column=j
+                cut=low*0.5+high*0.5
+                if cut>=high { cut=low }
+            }
+        }
+    }
+    (column,cut,gain)
+}
+
+priv fn cart_grow(x:Value,y:Value,rows:Vec<u64>,id:u64,depth:u64,ctl:CartControl,mut nodes:Vec<CartNode>) -> (f64,u64) fails { Error } {
+    let counts=Vec.filled<f64>(y.levels.len(),0.0)
+    let value=0.0f64
+    let risk=0.0f64
+    if counts.is_empty() {
+        let count=0.0f64
+        for i in rows {
+            count+=1.0
+            let delta=y.nums[i]-value
+            value+=delta/count
+            risk+=delta*(y.nums[i]-value)
+        }
+    } else {
+        for i in rows { counts[y.nums[i].to_u64()-1]+=1.0 }
+        let best=0.0f64
+        for c in 0..counts.len() {
+            if counts[c]>best { value=(c+1).to_f64(); best=counts[c] }
+        }
+        risk=rows.len().to_f64()-best
+    }
+    let index=nodes.len()
+    let _=matrix_count([index+1,std.num.max(counts.len(),1)])?
+    nodes.push(CartNode {id,n:rows.len(),value,risk,counts,complexity:ctl.cp})
+    let limit=nodes[0].risk*ctl.cp
+    if rows.len()<ctl.minsplit || rows.len()<2*ctl.minbucket || depth>=ctl.depth || risk<=limit {
+        return (risk,1)
+    }
+    let (j,cut,gain)=cart_split(x,y,rows,nodes[index],ctl.minbucket)
+    if gain<=0.0 { return (risk,1) }
+    let a:Vec<u64> = []
+    let b:Vec<u64> = []
+    for i in rows {
+        if x.nums[i+j*x.dim[0]]<=cut { a.push(i) } else { b.push(i) }
+    }
+    // rpart numbers the lower-response child first, regardless of
+    // which side of the numeric threshold contains those observations.
+    let ma=0.0f64
+    let mb=0.0f64
+    for i in a { ma+=y.nums[i] }
+    for i in b { mb+=y.nums[i] }
+    if ma/a.len().to_f64()>mb/b.len().to_f64() {
+        let temp=move a
+        a=move b
+        b=move temp
+        nodes[index].reverse=true
+    }
+    let (ra,la)=cart_grow(x,y,a,id*2,depth+1,ctl,mut nodes)?
+    let right=nodes.len()
+    let (rb,lb)=cart_grow(x,y,b,id*2+1,depth+1,ctl,mut nodes)?
+    let improvement=(risk-ra-rb)/(la+lb-1).to_f64()
+    if improvement<=limit {
+        nodes.truncate(index+1)
+        return (risk,1)
+    }
+    nodes[index].column=j
+    nodes[index].cut=cut
+    nodes[index].right=right
+    nodes[index].complexity=improvement/nodes[0].risk
+    (ra+rb,la+lb)
+}
+
+// A preorder tree stores its left child in the next row. Indices in a
+// deserialized fit are untrusted, so enforce forward-only child edges.
+priv fn cart_where(frame:Value,x:Value) -> Value fails { Error } {
+    let right=model_field(frame,"right")?
+    let reverse=model_field(frame,"reverse")?
+    let column=model_field(frame,"column")?
+    let cut=model_field(frame,"cut")?
+    let n=x.dim[0]
+    let out=Value {kind:.Integer,names:axis_labels(x,0)}
+    if reverse.len()!=right.len() || !finite_design(reverse) || right.len()==0 || !finite_design(right) || !finite_design(cut) || !finite_design(column) ||
+       right.len()!=column.len() || right.len()!=cut.len() { fail Error {message:"invalid rpart frame"} }
+    for i in 0..n {
+        let k:u64=0
+        while right.nums[k]!=0.0 {
+            let j=checked_length(column.nums[k])?
+            let r=checked_length(right.nums[k])?
+            if j>=x.dim[1] || r<=k+1 || r>=right.len() { fail Error {message:"invalid rpart split"} }
+            let at=i+j*n
+            if x.is_na(at) || x.is_nan(at) { break }
+            k=if (x.nums[at]<=cut.nums[k])!=(reverse.nums[k]!=0.0) { k+1 } else { r }
+        }
+        out.nums.push((k+1).to_f64())
+    }
+    out
+}
+
+priv fn cart_frame(x:Value,nodes:Vec<CartNode>) -> Value fails { Error } {
+    let vars=axis_labels(x,1)
+    let frame=Value {kind:.List,classes:["data.frame"]}
+    let rows=Value {kind:.Character}
+    let labels=Value {kind:.Character}
+    let count=Value {kind:.Integer}
+    let dev=Value {kind:.Double}
+    let pred=Value {kind:.Double}
+    let cp=Value {kind:.Double}
+    let reverse=Value {kind:.Logical}
+    let col=Value {kind:.Integer}
+    let right=Value {kind:.Integer}
+    let cut=Value {kind:.Double}
+    let m=nodes.len()
+    let classes=nodes[0].counts.len()
+    let probs=empty_vector(.Double,matrix_count([m,classes])?)
+    probs.dim=[m,classes]
+    for i in 0..m {
+        let node=nodes[i]
+        rows.strings.push("${node.id}")
+        labels.strings.push(if node.right==0 { "<leaf>" } else { vars[node.column].clone() })
+        count.nums.push(node.n.to_f64())
+        dev.nums.push(node.risk)
+        pred.nums.push(node.value)
+        cp.nums.push(node.complexity)
+        reverse.nums.push(if node.reverse { 1.0 } else { 0.0 })
+        col.nums.push(node.column.to_f64())
+        right.nums.push(node.right.to_f64())
+        cut.nums.push(node.cut)
+        for j in 0..classes { probs.nums[i+j*m]=node.counts[j]/node.n.to_f64() }
+    }
+    model_add(mut frame,"var",move labels)
+    model_add(mut frame,"n",count.clone())
+    model_add(mut frame,"wt",move count)
+    model_add(mut frame,"dev",move dev)
+    model_add(mut frame,"yval",move pred)
+    model_add(mut frame,"complexity",move cp)
+    model_add(mut frame,"reverse",move reverse)
+    model_add(mut frame,"column",move col)
+    model_add(mut frame,"right",move right)
+    model_add(mut frame,"cut",move cut)
+    if classes>0 { model_add(mut frame,"prob",move probs) }
+    frame.attrs.insert("row.names",move rows)
+    frame
+}
+
+priv fn cart_predict(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+    let slots=match_evaluated(["object","newdata","type","na.action"],args,names)?
+    let .Some(obj)=slots[0] else { fail Error {message:"missing rpart object"} }
+    let fit=args[obj]
+    let frame=model_field(fit,"frame")?
+    let levels=attribute(fit,"ylevels")
+    let mode=if slots[2] is .Some(t) { args[t].text(0) } else if levels.len()>0 { "prob" } else { "vector" }
+    let where=if slots[1] is .Some(d) && args[d].kind!=.Null {
+        let x=prediction_matrix(mut s,env,fit,args[d])?
+        if axis_labels(x,1)!=model_field(fit,"columns")?.strings { fail Error {message:"incompatible rpart predictor columns"} }
+        cart_where(frame,x)?
+    } else { model_field(fit,"where")? }
+    let values=model_field(frame,"yval")?
+    if !finite_design(where) || !finite_design(values) { fail Error {message:"invalid rpart fit"} }
+    let n=where.len()
+    let classes=levels.strings.len()
+    let probs=if mode=="prob" { model_field(frame,"prob")? } else { Value {} }
+    if mode=="prob" && (classes==0 || probs.dim!=[values.len(),classes] || probs.nums.len()!=matrix_count([classes,values.len()])?) {
+        fail Error {message:"invalid class probabilities"}
+    }
+    let out=if mode=="prob" { empty_vector(.Double,matrix_count([n,classes])?) } else { empty_vector(.Double,n) }
+    for i in 0..n {
+        let row=checked_length(where.nums[i])?
+        if row==0 || row>values.len() { fail Error {message:"invalid tree node"} }
+        if mode=="prob" {
+            for j in 0..classes { out.nums[i+j*n]=probs.nums[row-1+j*values.len()] }
+        } else { out.nums[i]=values.nums[row-1] }
+    }
+    if mode=="prob" {
+        out.dim=[n,classes]
+        label_matrix(mut out,where.names.clone(),levels.strings.clone())
+    } else {
+        out.names=where.names.clone()
+        if mode=="class" && classes>0 { out.kind=.Integer;out.classes=["factor"];out.levels=levels.strings.clone() }
+        else if mode!="vector" { fail Error {message:"unsupported rpart prediction type"} }
+    }
+    out
+}
+
+priv fn rpart_builtin(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+    if name==".rpart.predict" { return cart_predict(mut s,env,args,names)? }
+    let slots=match_evaluated(["formula","data","weights","subset","na.action","method","model","x","y","parms","control","cost","minsplit","minbucket","cp","maxdepth","xval"],args,names)?
+    let .Some(j)=slots[0] else { fail Error {message:"missing model formula"} }
+    for k in [2u64,3,4,9,11] {
+        if slots[k] is .Some(i) && args[i].kind!=.Null { fail Error {message:"unsupported rpart fitting option"} }
+    }
+    let formula=args[j]
+    if formula.kind!=.Language || formula.items.len()!=3 { fail Error {message:"invalid model formula"} }
+    let data=if slots[1] is .Some(i) { args[i].clone() } else { Value {} }
+    let parent=if formula.attrs.lookup(".Environment") is .Some(e) && e.kind==.Environment { e.id } else { env }
+    let mark=checkpoint(s)
+    defer release_call(mut s,mark)
+    let scope=data_mask(mut s,parent,data)?
+    let terms=parse_terms(formula,data.names)?
+    if !terms.offsets.is_empty() { fail Error {message:"offsets unsupported in rpart"} }
+    for group in terms.groups { if group.len()>1 { fail Error {message:"Trees cannot handle interaction terms"} } }
+    let frame=resolve_frame(mut s,scope,formula,terms,data,true,Value {})?
+    let x=model_design(terms,frame)?
+    let y=frame.items[0].materialized()?
+    let method=if slots[5] is .Some(i) { args[i].text(0) } else if y.classes.contains("factor") || y.kind==.Character { "class" } else { "anova" }
+    if method=="class" {
+        if !y.classes.contains("factor") { y=make_factor([y.clone()],[""],false)? }
+        if y.levels.len()<2 { fail Error {message:"classification needs multiple classes"} }
+        for v in y.nums {
+            if !v.is_finite() || v<1.0 || v>y.levels.len().to_f64() || v!=v.trunc() { fail Error {message:"invalid class index"} }
+        }
+    } else if method!="anova" || !y.levels.is_empty() { fail Error {message:"expected numeric regression or factor classification"} }
+    let n=x.dim[0]
+    if n==0 || n!=y.len() || !finite_design(y) || !finite_design(x) { fail Error {message:"rpart requires complete finite data"} }
+    let control=if slots[10] is .Some(i) { args[i].clone() } else { Value {kind:.List} }
+    let keys=["minsplit","minbucket","cp","maxdepth","xval"]
+    for i in 0..keys.len() {
+        if slots[i+12] is .Some(j) { model_add(mut control,keys[i],args[j].clone()) }
+    }
+    if (model_field(control,"xval") ?? integer(0)).numeric_at(0)!=0.0 { fail Error {message:"rpart cross-validation unavailable, use xval=0"} }
+    let minsplit=checked_length((model_field(control,"minsplit") ?? integer(20)).numeric_at(0))?
+    let bucket=checked_length((model_field(control,"minbucket") ?? number((minsplit.to_f64()/3.0).round().max(1.0))).numeric_at(0))?
+    let depth=checked_length((model_field(control,"maxdepth") ?? integer(30)).numeric_at(0))?
+    let cp=(model_field(control,"cp") ?? number(0.01)).numeric_at(0)
+    if minsplit<2 || bucket<1 || depth<1 || depth>30 || cp<0.0 || !cp.is_finite() { fail Error {message:"invalid rpart control"} }
+    let ctl=CartControl {minsplit,minbucket:bucket,depth,cp}
+    let nodes:Vec<CartNode> = []
+    let _=cart_grow(x,y,Vec.from_fn(n) { i => i },1,0,ctl,mut nodes)?
+    let tree=cart_frame(x,nodes)?
+    let fit=Value {kind:.List,classes:["rpart"]}
+    let spec=term_object(formula,terms)?
+    let types=Value {kind:.Character,names:frame.names.clone()}
+    for item in frame.items { types.strings.push(class_names(item).get_cloned(0) ?? "") }
+    spec.attrs.insert("dataClasses",move types)
+    model_add(mut fit,"where",cart_where(tree,x)?)
+    model_add(mut fit,"frame",move tree)
+    model_add(mut fit,"method",string(method))
+    model_add(mut fit,"terms",move spec)
+    model_add(mut fit,"xlevels",frame_levels(terms,frame)?)
+    model_add(mut fit,"columns",Value {kind:.Character,strings:axis_labels(x,1)})
+    model_add(mut fit,"control",move control)
+    if !y.levels.is_empty() { fit.attrs.insert("ylevels",Value {kind:.Character,strings:y.levels.clone()}) }
+    if slots[6] is .Some(i) && args[i].numeric_at(0)!=0.0 { model_add(mut fit,"model",frame.clone()) }
+    if slots[7] is .Some(i) && args[i].numeric_at(0)!=0.0 { model_add(mut fit,"x",x.clone()) }
+    let keep_y=if slots[8] is .Some(i) { args[i].numeric_at(0)!=0.0 } else { true }
+    if keep_y { model_add(mut fit,"y",move y) }
+    fit
+}
+
+priv fn rpart_register(mut s:Runtime,mut ns:PackageNamespace) fails { Error, Jump } {
+    store_local(mut s,ns.scope,"rpart",Value {kind:.Builtin,strings:[".rpart.fit"]})?
+    ns.symbols.push("rpart")
+    let control=eval_text(mut s,ns.scope,"function(minsplit=20L,minbucket=max(1L,round(minsplit/3)),cp=0.01,maxdepth=30L,xval=0L) list(minsplit=minsplit,minbucket=minbucket,cp=cp,maxdepth=maxdepth,xval=xval)")?
+    store_local(mut s,ns.scope,"rpart.control",move control)?
+    ns.symbols.push("rpart.control")
+    let prediction=Value {kind:.Builtin,strings:[".rpart.predict"]}
+    ns.methods.insert("predict.rpart",prediction.clone())
+    store_local(mut s,ns.scope,"predict.rpart",move prediction)?
+}

@@ -79,42 +79,88 @@ priv fn write_host_child(mut s: Runtime, mut writer: RWriter, node: Sexp, depth:
     stream_object(mut s,mut writer,value,depth)?
 }
 
-// Stage all cell payloads as one graph, so aliases to a still-incomplete
-// environment can be resolved before handles become visible to callers.
-priv fn read_host_chain(mut s: Runtime, mut r: RReader, first: i64, mark: GraphMark) -> Sexp fails { Error, Jump } {
-    let graph = Value { kind: .List }
-    let tags: Vec<str> = []
-    let formal: Vec<bool> = []
-    let promises: Map<u64,u64> = Map.new()
-    let flags = first
-    while (flags & 255) == 2 {
-        if tags.len() >= MAX_LENGTH { fail stream_error() }
-        let (key,attrs) = read_binding_tag(mut s,mut r,flags,0)?
-        let item = read_int(mut r)?
-        if (item & 255) == 5 {
-            let id = read_promise(mut s,mut r,item,false,1)?
-            promises.insert(tags.len(),id)
-            graph.items.push(Value {})
-        } else { graph.items.push(read_body(mut s,mut r,item,1)?) }
+// Keep the leaves together until all stream aliases have been resolved.
+// Cells are staged in preorder, so a reverse pass always has both children
+// available. CDR chains are iterative, only nested CARs use stack depth.
+priv struct StagedCell {
+    tag:str
+    formal:bool
+    attrs:u64
+    car:Option<u64> = .None
+    promise:Option<u64> = .None
+    cdr:Option<u64> = .None
+    tail:u64 = 0
+}
+
+priv fn stage_host_chain(mut s:Runtime,mut r:RReader,first:i64,depth:u64,
+        mut graph:Value,mut cells:Vec<StagedCell>) -> u64 fails { Error,Jump } {
+    if depth>100 { fail stream_error() }
+    let root=cells.len()
+    let flags=first
+    loop {
+        if cells.len()>=MAX_LENGTH { fail stream_error() }
+        let (key,attrs)=read_binding_tag(mut s,mut r,flags,depth)?
+        let at=cells.len()
+        cells.push(StagedCell {tag:move key,formal:(flags & 65536)!=0,attrs:graph.items.len()})
         graph.items.push(attrs ?? Value {})
-        tags.push(move key)
-        formal.push((flags & 65536) != 0)
-        flags = read_int(mut r)?
+        let item=read_int(mut r)?
+        if (item & 255)==2 {
+            let child=stage_host_chain(mut s,mut r,item,depth+1,mut graph,mut cells)?
+            cells[at].car=.Some(child)
+        } else if (item & 255)==5 {
+            let id=read_promise(mut s,mut r,item,false,depth+1)?
+            cells[at].promise=.Some(id)
+        } else {
+            graph.items.push(read_body(mut s,mut r,item,depth+1)?)
+        }
+        flags=read_int(mut r)?
+        if (flags & 255)!=2 {
+            cells[at].tail=graph.items.len()
+            graph.items.push(read_body(mut s,mut r,flags,depth+1)?)
+            break
+        }
+        let next=cells.len()
+        cells[at].cdr=.Some(next)
     }
-    graph.items.push(read_body(mut s,mut r,flags,1)?)
+    root
+}
+
+priv fn read_host_chain(mut s: Runtime, mut r: RReader, first: i64, mark: GraphMark) -> Sexp fails { Error, Jump } {
+    let graph=Value {kind:.List}
+    let cells:Vec<StagedCell> = []
+    let root=stage_host_chain(mut s,mut r,first,0,mut graph,mut cells)?
     if !r.completed.is_empty() { complete_graph_aliases(mut s,mut r,mark,mut graph)? }
-    let tail = heap_store(mut s.heap,graph.items.pop() ?? Value {},0)?
-    while !tags.is_empty() {
-        let key = tags.pop() ?? ""
-        let attrs = graph.items.pop() ?? Value {}
-        let item = graph.items.pop() ?? Value {}
-        let tag = if key.is_empty() { Sexp {} } else { heap_symbol(mut s.heap,key) }
-        let car = if promises.lookup(tags.len()) is .Some(id) { heap_reference(mut s.heap,.Promise,id) }
-            else { heap_store(mut s.heap,move item,0)? }
-        tail = heap_cons(mut s.heap,.Pairlist,car,tail,tag)?
-        install_cell_attributes(mut s.heap,tail,attrs,formal[tags.len()])?
+    let nodes=Vec.filled(cells.len(),Sexp {})
+    let i=cells.len()
+    while i>0 {
+        i-=1
+        let cell=cells[i]
+        let tag=if cell.tag.is_empty() { Sexp {} } else { heap_symbol(mut s.heap,cell.tag) }
+        let car=if cell.car is .Some(child) { nodes[child] }
+            else if cell.promise is .Some(id) { heap_reference(mut s.heap,.Promise,id) }
+            else { heap_store(mut s.heap,graph.items[cell.attrs+1].clone(),0)? }
+        let tail=if cell.cdr is .Some(next) { nodes[next] }
+            else { heap_store(mut s.heap,graph.items[cell.tail].clone(),0)? }
+        let node=heap_cons(mut s.heap,.Pairlist,car,tail,tag)?
+        install_cell_attributes(mut s.heap,node,graph.items[cell.attrs],cell.formal)?
+        nodes[i]=node
     }
-    tail
+    nodes[root]
+}
+
+test "nested host pairlists retain dotted tails and per-cell attributes" {
+    let session=Session.new()
+    let end=session.sexp(integer(17))?
+    let inner=session.cons(end,end,Sexp {})?
+    let note=session.sexp(string("nested"))?
+    let decorated=session.with_attrib(inner,"note",note)?
+    let root=session.cons(decorated,inner,Sexp {})?
+    let bytes=session.serialize_sexp(root)?
+    let copy=session.unserialize_sexp(move bytes)?
+    let child=session.car(copy)?
+    assert session.integer_elt(session.cdr(child)?,0)?==17
+    assert session.value(session.get_attrib(child,"note")?)?.text(0)=="nested"
+    assert session.integer_elt(session.cdr(session.cdr(copy)?)?,0)?==17
 }
 
 test "a dotted CDR and attributed tail cell survive a host stream" {

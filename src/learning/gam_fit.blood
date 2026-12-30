@@ -1,0 +1,106 @@
+namespace rblood
+
+priv struct GamPenalty {
+    start:u64
+    width:u64
+    label:str
+    data:Value
+}
+
+priv struct GamFit {
+    coefficients:Value
+    edf:Value
+    score:f64
+    rss:f64
+    df:f64
+    inverse:Value
+}
+
+// The diagonal of (X'X + sum sp*S)^-1 X'X gives the effective degrees
+// of freedom without allocating the n by n smoother matrix.
+priv fn gam_solve(x:Value,y:Value,gram:Value,rhs:Value,penalties:Vec<GamPenalty>,sp:Value) -> GamFit fails {Error} {
+    let n=x.dim[0]
+    let p=x.dim[1]
+    let system=gram.clone()
+    for b in 0..penalties.len() {
+        let part=penalties[b]
+        for j in 0..part.width { for i in 0..part.width {
+            system.nums[part.start+i+(part.start+j)*p]+=sp.nums[b]*part.data.nums[i+j*part.width]
+        } }
+    }
+    let eye=empty_vector(.Double,p*p)
+    eye.dim=[p,p]
+    for j in 0..p { eye.nums[j*(p+1)]=1.0 }
+    let inverse=pivoted_solve(system,move eye,p,false)?
+    let beta=empty_vector(.Double,p)
+    let edf=empty_vector(.Double,p)
+    let df=0.0f64
+    for i in 0..p {
+        for j in 0..p {
+            beta.nums[i]+=inverse.nums[i+j*p]*rhs.nums[j]
+            edf.nums[i]+=inverse.nums[i+j*p]*gram.nums[j+i*p]
+        }
+        df+=edf.nums[i]
+    }
+    let rss=0.0f64
+    for i in 0..n {
+        let e=y.numeric_at(i)
+        for j in 0..p { e-=x.nums[i+j*n]*beta.nums[j] }
+        rss+=e*e
+    }
+    let denom=n.to_f64()-df
+    if !(denom>0.0 && rss.is_finite()) { fail Error {message:"invalid penalized fit"} }
+    GamFit {coefficients:beta,edf,score:rss*n.to_f64()/(denom*denom),rss,df,inverse}
+}
+
+priv fn gam_optimize(x:Value,y:Value,penalties:Vec<GamPenalty>,mut sp:Value) -> GamFit fails {Error} {
+    let n=x.dim[0]
+    let p=x.dim[1]
+    if p>=n || p>256 || p==0 || y.len()!=n || !y.is_numeric() || !finite_design(x) {
+        fail Error {message:"invalid GAM design or insufficient observations"}
+    }
+    let gram=empty_vector(.Double,p*p)
+    gram.dim=[p,p]
+    let rhs=empty_vector(.Double,p)
+    for i in 0..n {
+        if y.is_na(i) || !y.numeric_at(i).is_finite() { fail Error {message:"non-finite response"} }
+        for j in 0..p {
+            let v=x.nums[i+j*n]
+            rhs.nums[j]+=v*y.numeric_at(i)
+            for l in 0..p { gram.nums[j+l*p]+=v*x.nums[i+l*n] }
+        }
+    }
+    let free:Vec<u64> = []
+    for b in 0..sp.len() {
+        if sp.nums[b]<0.0 { free.push(b);sp.nums[b]=1.0 }
+    }
+    let best=gam_solve(x,y,gram,rhs,penalties,sp)?
+    // Coordinate search over log smoothing parameters. A coarse scan
+    // brackets the best basin before progressively refining the step.
+    for pass in 0..6 {
+        let prior=best.score
+        for b in free {
+            let center=0.0f64
+            let step=2.0f64
+            for level in 0..10 {
+                let choice=sp.nums[b]
+                let range=if level==0 { 8u64 } else { 2u64 }
+                for i in 0..=(2*range) {
+                    let log_sp=center+(i.to_f64()-range.to_f64())*step
+                    if log_sp.abs()>16.0 { continue }
+                    sp.nums[b]=log_sp.exp()
+                    let candidate=gam_solve(x,y,gram,rhs,penalties,sp)?
+                    if candidate.score<best.score {
+                        best=move candidate
+                        choice=sp.nums[b]
+                    }
+                }
+                sp.nums[b]=choice
+                center=choice.ln()
+                step*=0.3333333333333333
+            }
+        }
+        if free.len()<=1 || (prior-best.score).abs()<1e-8*prior { break }
+    }
+    best
+}

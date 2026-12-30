@@ -29,6 +29,11 @@ Fit a linear model to the 32 cars in the bundled `mtcars` dataset.
 The model predicts **5.34 fewer miles per gallon** for every additional
 1,000 pounds of weight. Both coefficients match GNU R to four decimal places.
 
+For a larger example, run [models.R](examples/models.R) with
+`./rblood examples/models.R`. It compares a decision tree and multinomial
+regression on 30 held-out iris flowers, then fits a cubic spline to fuel
+economy and weight.
+
 ## Draw a plot
 
 Click a plot to see its R script, or run the commands below to save both images.
@@ -76,7 +81,7 @@ before relying on a specific package or native extension.
 | Test suite | Result |
 | --- | --- |
 | Shared conformance cases | 1,309 of 1,309 matched |
-| Unit tests | 775 passed |
+| Unit tests | 791 passed |
 | Runtime fixtures | 110 exited successfully |
 | Upstream R scripts | 68 exited successfully |
 

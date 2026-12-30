@@ -7,7 +7,21 @@ priv const PACKAGE_LIBRARY: str = "/rport/builtin-library"
 priv const PACKAGE_COMPAT_VERSION: str = "4.7.0"
 
 priv fn standard_packages() -> Vec<str> {
-    ["base","boot","cluster","compiler","datasets","grDevices","graphics","grid","MASS","Matrix","methods","nlme","parallel","splines","stats","stats4","survival","tcltk","tools","utils"]
+    ["base","boot","cluster","compiler","datasets","grDevices","graphics","grid","MASS","Matrix","methods","mgcv","nlme","nnet","parallel","rpart","splines","stats","stats4","survival","tcltk","tools","utils"]
+}
+
+priv fn builtin_version(pkg:str) -> str {
+    match pkg {
+        "boot" => "1.3-32"
+        "cluster" => "2.1.8.3"
+        "MASS" => "7.3-66"
+        "mgcv" => "1.9-4"
+        "nnet" => "7.3-21"
+        "rpart" => "4.1.27"
+        "nlme" => "3.1-173"
+        "survival" => "3.8-13"
+        _ => PACKAGE_COMPAT_VERSION.clone()
+    }
 }
 
 priv fn package_identifier(pkg: str) -> bool {
@@ -32,14 +46,7 @@ priv fn package_library_setup(mut s: Runtime) fails { Error } {
         if entry_id(s.heap.files,root).is_some() {
             if !directory_exists(s.heap.files,root) || entry_id(s.heap.files,"$root/DESCRIPTION").is_some() { continue }
         } else { let _ = add_entry(mut s.heap.files,root,FileEntry { directory: true, mode: 493 }) }
-        let version = match pkg {
-            "boot" => "1.3-32"
-            "cluster" => "2.1.8.3"
-            "MASS" => "7.3-66"
-            "nlme" => "3.1-173"
-            "survival" => "3.8-13"
-            _ => PACKAGE_COMPAT_VERSION.clone()
-        }
+        let version = builtin_version(pkg)
         let description = "Package: $pkg\nVersion: $version\nTitle: $pkg functions provided by the Blood interpreter\n"
         if pkg=="nlme" {
             description="Package: $pkg\nVersion: $version\nTitle: Linear and Nonlinear Mixed Effects Models\nAuthor: José Pinheiro, Douglas Bates, R Core Team\nURL: https://svn.r-project.org/R-packages/trunk/nlme/\nDate: 2026-12-07\nLicense: GPL (>= 2)\n"

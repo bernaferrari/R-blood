@@ -1,0 +1,19 @@
+namespace rblood
+
+test "rpart regression chooses an improving threshold, orders children and prunes" {
+    let s=Session.new()
+    let _=s.run("library(rpart); d <- data.frame(x=1:8,y=c(8,9,8,9,1,2,1,2)); z <- rpart(y~x,d,control=rpart.control(minsplit=2,minbucket=1,maxdepth=1,xval=0))")?
+    let _=s.run("stopifnot(inherits(z,'rpart'),all(z$$frame$$n==c(8,4,4)),all(z$$frame$$yval==c(5,1.5,8.5)),all(z$$where==c(3,3,3,3,2,2,2,2)),all(predict(z,data.frame(x=c(2,6)))==c(8.5,1.5)))")?
+    let _=s.run("m <- rpart(y~x,d,minsplit=2,cp=1); stopifnot(nrow(m$$frame)==1,all(predict(m)==5))")?
+}
+
+test "rpart class predictions use training levels and estimated leaf probabilities" {
+    let s=Session.new()
+    let _=s.run("library(rpart); d <- data.frame(x=1:8,y=factor(c('a','a','a','b','b','b','a','b'))); f <- rpart(y~x,d,method='class',minsplit=2,minbucket=2,maxdepth=1)")?
+    let _=s.run("p <- predict(f,data.frame(x=c(1,8)),type='prob'); stopifnot(identical(colnames(p),c('a','b')),p[1,1]==1,abs(p[2,2]-0.8)<1e-12,sum(predict(f,type='class')==d$$y)==7)")?
+}
+
+test "rpart factor predictors reject new levels" {
+    let s=Session.new()
+    let _=s.run("library(rpart); d <- data.frame(x=factor(c('a','b','a','b','b','a')),y=c(1,6,1,6,6,1)); f <- rpart(y~x,d,minsplit=2);stopifnot(all(predict(f,newdata=data.frame(x=c('a','b')))==c(1,6)),inherits(try(predict(f,newdata=data.frame(x='c')),silent=TRUE),'try-error'))")?
+}

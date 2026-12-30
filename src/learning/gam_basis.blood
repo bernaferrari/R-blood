@@ -1,0 +1,108 @@
+namespace rblood
+
+// Cardinal cubic regression splines. A column is the natural spline that
+// equals one at one knot and zero at every other knot. The interior second
+// derivatives solve the continuity equations with zero end curvatures.
+priv struct GamBasis {
+    x:Value
+    penalty:Value
+    spec:Value
+}
+
+priv fn gam_basis(x:Value,k:u64,spec:Value) -> GamBasis fails {Error} {
+    let training=spec.kind==.Null
+    if !x.is_numeric() || !x.dim.is_empty() || x.len()>MAX_LENGTH || k<3 || k>128 {
+        fail Error {message:"expected a numeric vector and 3 to 128 basis functions"}
+    }
+    let points:Vec<f64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || !x.numeric_at(i).is_finite() { fail Error {message:"non-finite smooth predictor"} }
+        points.push(x.numeric_at(i))
+    }
+    let knots:Vec<f64> = []
+    if training {
+        points.sort()
+        let distinct:Vec<f64> = []
+        for v in points {
+            if distinct.is_empty() || distinct[distinct.len()-1]!=v { distinct.push(v) }
+        }
+        if distinct.len()<k { fail Error {message:"fewer unique covariate combinations than specified degrees of freedom"} }
+        for i in 0..k { knots.push(type_seven(distinct,i.to_f64()/(k-1).to_f64())) }
+    } else {
+        knots=model_field(spec,"knots")?.nums.clone()
+        if knots.len()!=k { fail Error {message:"inconsistent smooth knot count"} }
+    }
+    let system=empty_vector(.Double,k*k)
+    system.dim=[k,k]
+    let rhs=system.clone()
+    system.nums[0]=1.0
+    system.nums[k*k-1]=1.0
+    for i in 1..(k-1) {
+        let a=knots[i]-knots[i-1]
+        let b=knots[i+1]-knots[i]
+        if !(a>0.0 && b>0.0) { fail Error {message:"invalid spline knots"} }
+        let pos=i*(k+1)
+        system.nums[pos-k]=a
+        system.nums[pos]=2.0*(a+b)
+        system.nums[pos+k]=b
+        rhs.nums[pos-k]=6.0/a
+        rhs.nums[pos]= -6.0/a-6.0/b
+        rhs.nums[pos+k]=6.0/b
+    }
+    let m=pivoted_solve(system,move rhs,k,false)?
+    let n=x.len()
+    let basis=empty_vector(.Double,matrix_count([n,k-1])?)
+    basis.dim=[n,k-1]
+    let means=if training { empty_vector(.Double,k-1) } else { model_field(spec,"means")? }
+    if means.len()!=k-1 { fail Error {message:"invalid smooth centering"} }
+    let norm=0.0f64
+    for i in 0..n {
+        let v=x.numeric_at(i)
+        let a=0u64
+        while a+2<k && knots[a+1]<v { a+=1 }
+        let b=a+1
+        let h=knots[b]-knots[a]
+        let right=(v-knots[a])/h
+        let left=1.0-right
+        // Continue boundary tangents outside the observed range.
+        let c=if right>1.0 { left } else { left-left*left*left }
+        let d=if left>1.0 { right } else { right-right*right*right }
+        let total=0.0f64
+        for j in 0..k {
+            let line=if j==a { left } else if j==b { right } else { 0.0 }
+            let y=line-h*h*(c*m.nums[a+j*k]+d*m.nums[b+j*k])/6.0
+            total+=y.abs()
+            if j>0 {
+                basis.nums[i+(j-1)*n]=y
+                if training { means.nums[j-1]+=y/n.to_f64() }
+            }
+        }
+        norm=norm.max(total)
+    }
+    // The cardinal basis sums to one. Centering and dropping one column
+    // removes its intercept before the joint fit with other terms.
+    for j in 0..(k-1) { for i in 0..n { basis.nums[i+j*n]-=means.nums[j] } }
+    if !training { return GamBasis {x:basis,penalty:Value {},spec:Value {}} }
+    let penalty=empty_vector(.Double,(k-1)*(k-1))
+    let max_sum=0.0f64
+    for j in 0..k {
+        let total=0.0f64
+        for l in 0..k {
+            let v=0.0f64
+            for i in 0..(k-1) {
+                let a=m.nums[i+j*k]
+                let b=m.nums[i+1+j*k]
+                let c=m.nums[i+l*k]
+                let d=m.nums[i+1+l*k]
+                v+=(knots[i+1]-knots[i])*((2.0*a+b)*c+(a+2.0*b)*d)/6.0
+            }
+            total+=v.abs()
+            if j>0 && l>0 { penalty.nums[j-1+(l-1)*(k-1)]=v }
+        }
+        max_sum=max_sum.max(total)
+    }
+    let scale=max_sum/(norm*norm)
+    for v in mut penalty.nums { v/=scale }
+    let stored=Value {kind:.List,names:["knots","means"],items:[Value {kind:.Double,nums:knots},means]}
+    GamBasis {x:basis,penalty,spec:stored}
+}

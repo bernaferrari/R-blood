@@ -1,7 +1,7 @@
 namespace rblood
 
 // Pure Blood ZIP archive reader backed by std.compress.deflate.inflate_raw.
-// Supports stored (method 0) and deflate (method 8) entries.
+// Supports stored (method 0) deflate (method 8) and bzip2 (method 12) entries.
 priv struct ZipEntry {
     name: str
     method: u64
@@ -79,16 +79,22 @@ priv fn zip_read_entry_data(bytes: Vec<u8>, entry: ZipEntry) -> Vec<u8> fails { 
         fail Error { message: "truncated zip entry '${entry.name}'" }
     }
     let slice = bytes[start..start + entry.compressed_size]
-    if entry.method == 0 {
-        return slice.to_vec()
+    if entry.uncompressed_size > MAX_LENGTH { fail Error { message: "zip entry too large" } }
+    if (zip_u16_le(bytes,off+6) & 1)!=0 || zip_u16_le(bytes,off+8)!=entry.method {
+        fail Error { message: "encrypted or inconsistent zip entry" }
     }
-    if entry.method == 8 {
-        let max_out = std.num.max(entry.uncompressed_size + 1024, MAX_LENGTH)
-        return std.compress.deflate.inflate_raw(slice, max_out) catch {
+    let result = match entry.method {
+        0 => slice.to_vec()
+        8 => std.compress.deflate.inflate_raw(slice,entry.uncompressed_size+1) catch {
             _ => fail Error { message: "failed to decompress zip entry '${entry.name}'" }
         }
+        12 => decompress_bzip2(slice.to_vec(),entry.uncompressed_size+1)?
+        _ => fail Error { message: "unsupported zip compression method ${entry.method}" }
     }
-    fail Error { message: "unsupported zip compression method ${entry.method}" }
+    if result.len()!=entry.uncompressed_size || crc32_ieee(result.view_of()).to_u64()!=entry.crc32 {
+        fail Error { message: "corrupt zip entry '${entry.name}'" }
+    }
+    result
 }
 
 priv fn zip_extract_member(bytes: Vec<u8>, member: str) -> Vec<u8> fails { Error } {
@@ -121,23 +127,24 @@ priv fn zip_extract_all(mut fs: Files, zip_path: str, selected: Vec<str>, list_o
     if !directory_exists(fs, base) { let _ = create_dir(mut fs, base, true, 493) }
     for e in entries {
         if !selected.is_empty() && !selected.contains(e.name) { continue }
-        if e.name.contains("..") { continue }
+        let path = archive_name(e.name)?
+        if path=="." || (junkpaths && e.name.ends_with("/")) { continue }
         let rel = if junkpaths {
-            let parts = e.name.split("/")
+            let parts = path.split("/")
             parts[parts.len() - 1].clone()
-        } else { e.name.clone() }
+        } else { path.clone() }
         if rel.is_empty() { continue }
         let dest = std.path.normalize(std.path.join(base, rel))
         if e.name.ends_with("/") {
-            if !junkpaths { let _ = create_dir(mut fs, dest, true, 493) }
+            archive_destination(mut fs,base,dest,dest)?
             continue
         }
-        let parent = std.path.parent(dest) ?? base.clone()
-        if !directory_exists(fs, parent) { let _ = create_dir(mut fs, parent, true, 493) }
         if !overwrite && entry_id(fs, dest).is_some() { continue }
         let data = zip_read_entry_data(bytes, e)?
-        let fid = write_target(mut fs, dest, false)?
-        fs.entries[fid].bytes = move data
+        let parent = std.path.parent(dest) ?? base.clone()
+        archive_destination(mut fs,base,dest,parent)?
+        if directory_exists(fs,dest) { fail Error { message: "cannot replace a directory with a file" } }
+        let _ = add_entry(mut fs,dest,FileEntry { bytes: move data })
         out.strings.push(move dest)
     }
     out
@@ -207,4 +214,18 @@ priv fn build_data_frame(columns: Vec<Value>, names: Vec<str>) -> Value fails { 
     row_names.mark_na(0)
     out.attrs.insert("row.names", move row_names)
     out
+}
+
+test "ZIP bzip2 entries enforce both the declared length and the checksum" {
+    let content:Vec<u8> = [97,98,99]
+    let encoded=bzip2_store(content)?
+    let header:Vec<u8> = Vec.filled(30,0)
+    header[0]=80; header[1]=75; header[2]=3; header[3]=4; header[8]=12
+    header.append_cloned(encoded)
+    let entry=ZipEntry { name:"a",method:12,compressed_size:encoded.len(),uncompressed_size:3,local_offset:0,crc32:0x352441c2 }
+    assert zip_read_entry_data(header,entry)?==content
+    entry.crc32=0
+    assert (try zip_read_entry_data(header,entry)).is_err()
+    entry.uncompressed_size=MAX_LENGTH+1
+    assert (try zip_read_entry_data(header,entry)).is_err()
 }

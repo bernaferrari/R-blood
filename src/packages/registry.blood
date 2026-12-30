@@ -175,6 +175,12 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ns.symbols.push(key.clone())
             }
         }
+    } else if ns.name=="mgcv" {
+        gam_register(mut s,mut ns)?
+    } else if ns.name=="nnet" {
+        multinom_register(mut s,mut ns)?
+    } else if ns.name=="rpart" {
+        rpart_register(mut s,mut ns)?
     } else if ns.name=="boot" {
         let wrapper=eval_text(mut s,ns.scope,"function(data,statistic,R,sim='ordinary',stype='i',...) .Primitive('.boot.run')(data,statistic,R,sim,stype,...)")?
         store_local(mut s,ns.scope,"boot",move wrapper)?
@@ -276,6 +282,11 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
         }
     } else {
+        if ns.name=="parallel" {
+            let entry=eval_text(mut s,ns.scope,"function(X,FUN,...,mc.preschedule=TRUE,mc.set.seed=TRUE,mc.silent=FALSE,mc.cores=getOption('mc.cores',2L),mc.cleanup=TRUE,mc.allow.recursive=TRUE,affinity.list=NULL) { if (!mc.preschedule || !is.null(affinity.list)) stop('unsupported scheduling mode'); .Primitive('.parallel.apply')(X,FUN,mc.cores,mc.set.seed,...) }")?
+            store_local(mut s,ns.scope,"mclapply",move entry)?
+            ns.symbols.push("mclapply")
+        }
         let candidates = package_standard_keys(ns.name)
         candidates.append_cloned(additional_exports(ns.name))
         for key in candidates {

@@ -219,7 +219,9 @@ tab-separated alias and page pairs from `help/AnIndex`.
   hexadecimal ASCII, XDR and native little-endian binary. It registers each
   environment before reading its bindings so closures, parents and cycles
   can refer to the same frame. It handles promises, active and locked
-  bindings, S4 slots, pairlists and common compact vectors. It preserves
+  bindings, S4 slots, pairlists and common compact vectors. The host SEXP
+  reader preserves dotted tails and cell attributes in nested pairlists.
+  The dense evaluator can lose this structure. The reader preserves
   external pointer tags and protected objects, clears native tokens on
   restore and decodes weak references as empty registrations. The file layer
   supports gzip, bzip2 and XZ. Raw LZMA2 records share the XZ decoder.
@@ -312,7 +314,10 @@ The loader reads `R/<package>.rdx` and `.rdb`, `R/sysdata` and `data/Rdata`
 when present. Database compression modes 0 through 3 cover stored, zlib,
 bzip2 and raw LZMA2 payloads. Import dependencies into the same library
 or add their guest directories to `.libPaths()`. Guest code cannot load
-a shared library from the host.
+a shared library from the host. Namespace conditions support comparisons
+with `getRversion()` and built-in `packageVersion()` values, including
+numeric version wrappers. Loading a namespace never evaluates arbitrary
+code in a conditional directive.
 
 Use `package.skeleton()` to create a source package in the guest library.
 It can copy and inspect declarations from `code_files` or save functions and
@@ -353,9 +358,10 @@ This path does not run configure scripts, compile native code, download
 repository dependencies or build binary packages. Installation is local
 to the session. Export a source archive to keep it for another run.
 
-`tar()` writes uncompressed or gzip-compressed ustar archives. `untar()`
-also reads bzip2 and XZ streams and recognizes PAX paths and GNU long
-names. Extraction supports regular files and directories. It rejects
+`tar()` and `untar()` support uncompressed, gzip, bzip2 and XZ archives.
+The reader recognizes PAX paths and GNU long names. ZIP extraction handles
+stored, deflated and bzip2 members and checks their length and CRC-32.
+Extraction supports regular files and directories. It rejects
 invalid header checksums, absolute paths, parent traversal and link entries.
 
 `demo()` reads package demo scripts and their index in the guest filesystem.
@@ -524,9 +530,15 @@ root. Recommended packages have partial coverage.
 | nlme | Independent GLS and Gaussian random-intercept models with one grouping factor, using ML or REML. |
 | boot | Ordinary bootstrap with index, frequency or weight statistics and `boot.array`. |
 | cluster | Hierarchical clustering with `agnes`. |
+| mgcv | Gaussian identity models with one-dimensional cubic regression splines, fixed smoothing parameters or GCV. The default `s()` uses cubic splines, which can differ from mgcv’s thin-plate smooths. |
+| nnet | `multinom` with binary, multiclass or grouped outcomes, prediction, Hessian and standard errors. General neural networks are unavailable. |
+| rpart | Regression and classification trees, complexity pruning, numeric predictions, classes and probabilities. No cross-validation, surrogate splits, case weights or missing-data training. |
+| parallel | Prescheduled `mclapply` batches run serially in isolated session copies with up to eight workers. One worker uses the calling session. No OS processes or multicore speedup. |
 
 The linear model selector refits candidate terms and uses the fitted rank for
-its AIC penalty. It targets unweighted, single-response models without offsets.
+its AIC penalty. It handles weighted and unweighted linear models and
+GLMs with a finite AIC. Offsets and multivariate linear models are excluded.
+The returned selection table records the chosen steps and AIC values.
 The MASS data archive includes `quine` for count regression.
 
 `agnes` supports average, single, complete, weighted and Ward linkage.
@@ -585,7 +597,8 @@ plot state. File output supports SVG, PDF, PostScript,
 PNG and BMP. The raster devices draw paths, filled polygons and rotated
 labels with a built-in bitmap font. The raster font includes printable ASCII, common Greek letters and mathematical operators. Other glyphs use a fallback box.
 `pdf(NULL)` discards output. Recorded plots replay evaluated drawing commands at the target
-device size. Font metrics, transparency and shape rendering can differ
+device size. PDF uses separate opacity settings for each fill, stroke and
+text mark. PostScript blends against white. Font metrics and shapes can differ
 between devices. `windows()`, `X11()` and `quartz()` create headless devices.
 `winProgressBar()` stores shared state in a session handle. Closing the bar
 invalidates every alias. No native window or desktop widget appears.

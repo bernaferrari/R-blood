@@ -1,0 +1,299 @@
+namespace rblood
+
+priv fn multinom_register(mut s:Runtime,mut ns:PackageNamespace) fails { Error, Jump } {
+    store_local(mut s,ns.scope,"multinom",Value {kind:.Builtin,strings:[".nnet.multinom"]})?
+    ns.symbols.push("multinom")
+    for (key,source) in [
+        ("coef","function(object,...) object$$coefficients"),
+        ("fitted","function(object,...) object$$fitted.values"),
+        ("residuals","function(object,...) object$$residuals"),
+        ("deviance","function(object,...) object$$deviance"),
+        ("nobs","function(object,...) sum(object$$weights)"),
+        ("logLik","function(object,...) structure(-object$$value,df=object$$edf,nobs=sum(object$$weights),class='logLik')"),
+        ("AIC","function(object,...,k=2) object$$deviance+k*object$$edf"),
+        ("BIC","function(object,...) object$$deviance+log(sum(object$$weights))*object$$edf")
+    ] {
+        let entry=eval_text(mut s,ns.scope,source)?
+        ns.methods.insert("$key.multinom",entry.clone())
+        store_local(mut s,ns.scope,"$key.multinom",move entry)?
+    }
+    for generic in ["summary","vcov"] {
+        let entry=Value {kind:.Builtin,strings:[".nnet.$generic.multinom"]}
+        ns.methods.insert("$generic.multinom",entry.clone())
+        store_local(mut s,ns.scope,"$generic.multinom",move entry)?
+    }
+    let method=Value {kind:.Builtin,strings:[".nnet.predict.multinom"]}
+    ns.methods.insert("predict.multinom",method.clone())
+    store_local(mut s,ns.scope,"predict.multinom",move method)?
+}
+
+// The first class is the reference, with a fixed zero logit. Retain the
+// log-normalizer for the likelihood even if a posterior underflows to zero.
+priv fn multinom_row(x:Value,i:u64,beta:Vec<f64>,mut scores:Vec<f64>) -> f64 {
+    let n=x.dim[0]
+    let p=x.dim[1]
+    let high=0.0f64
+    scores[0]=0.0
+    for k in 1..scores.len() {
+        let eta=0.0f64
+        for j in 0..p { eta+=x.nums[i+j*n]*beta[(k-1)*p+j] }
+        scores[k]=eta
+        high=high.max(eta)
+    }
+    let total=0.0f64
+    for v in scores { total+=(v-high).exp() }
+    high+total.ln()
+}
+
+priv fn multinom_probs(x:Value,beta:Vec<f64>,labels:Vec<str>,binary:bool) -> Value fails { Error } {
+    let (n,p)=matrix_shape(x)?
+    let g=labels.len()
+    if g<2 || !finite_design(x) || beta.len()!=matrix_count([g-1,p])? { fail Error {message:"invalid multinomial predictors"} }
+    let first:u64=if binary { 1 } else { 0 }
+    let out=Value {kind:.Double,dim:[n,g-first],nums:Vec.filled(matrix_count([n,g-first])?,0.0)}
+    let scores=Vec.filled<f64>(g,0.0)
+    for i in 0..n {
+        let logz=multinom_row(x,i,beta,mut scores)
+        for k in first..g { out.nums[i+n*(k-first)]=(scores[k]-logz).exp() }
+    }
+    label_matrix(mut out,axis_labels(x,0),if binary { [] } else { labels.clone() })
+    out
+}
+
+priv fn multinom_predict(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+    let slots=match_evaluated(["object","newdata","type"],args,names)?
+    let .Some(j)=slots[0] else { fail Error {message:"missing multinom object"} }
+    let fit=args[j]
+    let labels=model_field(fit,"lab")?.strings
+    let probs=if slots[1] is .Some(k) {
+        let x=prediction_matrix(mut s,env,fit,args[k])?
+        let b=model_field(fit,"coefficients")?
+        let binary=b.dim.is_empty()
+        if !binary { b=transpose_matrix(b)? }
+        multinom_probs(x,b.nums,labels,binary)?
+    } else { model_field(fit,"fitted.values")? }
+    let (n,g)=matrix_shape(probs)?
+    if !finite_design(probs) || g==0 || labels.len()!=(if g==1 { 2 } else { g }) { fail Error {message:"invalid fitted probabilities"} }
+    let kind=if slots[2] is .Some(k) { args[k].text(0) } else { "class" }
+    if !kind.is_empty() && "probs".starts_with(kind) {
+        if g==1 || n==1 {
+            probs.names=axis_labels(probs,if g==1 { 0 } else { 1 })
+            probs.attrs.remove("dimnames")
+            probs.dim=[]
+        }
+        return probs
+    }
+    if kind.is_empty() || !"class".starts_with(kind) { fail Error {message:"invalid prediction type"} }
+    let out=Value {kind:.Integer,classes:["factor"],levels:labels.clone(),names:axis_labels(probs,0)}
+    for i in 0..n {
+        let best:u64=0
+        if g==1 { if probs.nums[i]>0.5 { best=1 } }
+        else { for k in 1..g { if probs.nums[i+k*n]>probs.nums[i+best*n] { best=k } } }
+        out.nums.push((best+1).to_f64())
+    }
+    out
+}
+
+priv fn multinom_optimize(x:Value,y:Value,w:Value,decay:f64,control:BfgsControl) -> BfgsSearch fails { Error } {
+    let n=x.dim[0]
+    let p=x.dim[1]
+    let g=y.dim[1]
+    let b=bfgs_search(Vec.filled(matrix_count([p,g-1])?,0.0),control)?
+    let scores=Vec.filled<f64>(g,0.0)
+    while b.request!=.Done {
+        let gradient=b.request==.Gradient
+        let derivative=Vec.filled<f64>(b.par.len(),0.0)
+        let loss=0.0f64
+        for i in 0..n {
+            if w.nums[i]==0.0 { continue }
+            let logz=multinom_row(x,i,b.par,mut scores)
+            for k in 0..g {
+                let target=y.nums[i+n*k]
+                if gradient {
+                    if k==0 { continue }
+                    let diff=w.nums[i]*((scores[k]-logz).exp()-target)
+                    for j in 0..p { derivative[(k-1)*p+j]+=diff*x.nums[i+n*j] }
+                } else if target>0.0 { loss+=w.nums[i]*target*(logz-scores[k]) }
+            }
+        }
+        for j in 0..b.par.len() {
+            loss+=decay*b.par[j]*b.par[j]
+            derivative[j]+=2.0*decay*b.par[j]
+        }
+        if gradient { bfgs_gradient(mut b,derivative)? } else { bfgs_value(mut b,loss)? }
+    }
+    b
+}
+
+priv fn multinom_builtin(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+    if args.is_empty() { fail Error {message:"missing multinom argument"} }
+    if name is ".nnet.summary.multinom" | ".nnet.vcov.multinom" { return multinom_covariance(args[0],name==".nnet.summary.multinom")? }
+    if name==".nnet.predict.multinom" { return multinom_predict(mut s,env,args,names)? }
+    let slots=match_evaluated(["formula","data","weights","subset","na.action","contrasts","Hess","summ","censored","model","trace","maxit","decay","abstol","reltol","MaxNWts"],args,names)?
+    let .Some(j)=slots[0] else { fail Error {message:"missing formula"} }
+    let formula=args[j]
+    if formula.kind!=.Language || formula.items.len()!=3 { fail Error {message:"invalid multinomial formula"} }
+    if slots[3].is_some() || slots[4].is_some() || slots[5].is_some() ||
+        numeric_arg(args,names,"summ",7,0.0)!=0.0 || io_flag(args,names,"censored",8,false) {
+        fail Error {message:"unsupported multinom fitting option"}
+    }
+    let data=if slots[1] is .Some(k) { args[k].clone() } else { Value {} }
+    let parent=if formula.attrs.lookup(".Environment") is .Some(e) && e.kind==.Environment { e.id } else { env }
+    let mark=checkpoint(s)
+    defer release_call(mut s,mark)
+    let scope=data_mask(mut s,parent,data)?
+    let terms=parse_terms(formula,data.names)?
+    if !terms.offsets.is_empty() { fail Error {message:"multinom offsets are unsupported"} }
+    let frame=resolve_frame(mut s,scope,formula,terms,data,true,Value {})?
+    let x=model_design(terms,frame)?
+    let (n,p)=matrix_shape(x)?
+    if n==0 || p==0 || !finite_design(x) { fail Error {message:"invalid multinomial predictors"} }
+    let w=model_vector(if slots[2] is .Some(k) { args[k].clone() } else { Value {} },n,1.0)?
+    let response=frame.items[0]
+    let y=Value {}
+    let labels:Vec<str> = []
+    let binary=false
+    if response.dim.len()==2 {
+        let (nr,nc)=matrix_shape(response)?
+        if nr!=n || nc<2 || !finite_design(response) { fail Error {message:"invalid multinomial response"} }
+        labels=axis_labels(response,1)
+        if labels.is_empty() { labels=Vec.from_fn<str>(nc) { i => "${i+1}" } }
+        y=Value {kind:.Double,dim:[n,nc],nums:response.nums.clone()}
+        for i in 0..n {
+            let count=0.0f64
+            for k in 0..nc {
+                if y.nums[i+k*n]<0.0 { fail Error {message:"negative class count"} }
+                count+=y.nums[i+k*n]
+            }
+            if count<=0.0 { fail Error {message:"empty multinomial response row"} }
+            for k in 0..nc { y.nums[i+k*n]/=count }
+            w.nums[i]*=count
+        }
+    } else {
+        let group=if response.classes.contains("factor") { response.clone() } else { make_factor([response.clone()],[""],false)? }
+        labels=group.levels.clone()
+        if labels.len()<2 || group.len()!=n { fail Error {message:"need two or more classes to fit a multinom model"} }
+        binary=labels.len()==2
+        y=Value {kind:.Double,dim:[n,labels.len()],nums:Vec.filled(matrix_count([n,labels.len()])?,0.0)}
+        for i in 0..n {
+            let code=group.numeric_at(i)
+            if group.is_na(i) || !(code>=1.0 && code<=labels.len().to_f64()) || code.trunc()!=code { fail Error {message:"invalid class label"} }
+            y.nums[i+n*(code.to_u64()-1)]=1.0
+        }
+    }
+    let total=0.0f64
+    for weight in w.nums {
+        if weight<0.0 || !weight.is_finite() { fail Error {message:"invalid weights"} }
+        total+=weight
+    }
+    if total<=0.0 { fail Error {message:"no positive weights"} }
+    let g=labels.len()
+    let outputs:u64=if binary { 1 } else { g }
+    let limit=checked_length(math_arg(args,names,"MaxNWts",15,1000.0)?)?
+    if (p+1)*outputs>limit { fail Error {message:"too many weights"} }
+    let decay=math_arg(args,names,"decay",12,0.0)?
+    if !decay.is_finite() || decay<0.0 { fail Error {message:"invalid weight decay"} }
+    let control=BfgsControl {maxit:checked_length(math_arg(args,names,"maxit",11,100.0)?)?,abstol:math_arg(args,names,"abstol",13,1e-4)?,reltol:math_arg(args,names,"reltol",14,1e-8)?}
+    let b=multinom_optimize(x,y,w,decay,control)?
+    let fitted=multinom_probs(x,b.par,labels,binary)?
+    let residuals=fitted.clone()
+    for i in 0..fitted.len() { residuals.nums[i]=y.nums[i+(if binary { n } else { 0 })]-fitted.nums[i] }
+    let columns=axis_labels(x,1)
+    let coef=Value {kind:.Double,nums:b.par.clone()}
+    if binary { coef.names=columns.clone() }
+    else {
+        coef.dim=[p,g-1]
+        coef=transpose_matrix(coef)?
+        label_matrix(mut coef,labels.slice(1,g),columns.clone())
+    }
+    let weights=Value {kind:.Double,nums:Vec.filled((p+1)*outputs,0.0)}
+    for k in 0..(g-1) {
+        let pos=(if binary { k } else { k+1 })*(p+1)+1
+        for j in 0..p { weights.nums[pos+j]=b.par[k*p+j] }
+    }
+    let rank=decompose(x,1e-7)?.rank
+    let edf=(rank*(g-1)).to_f64()
+    let fit=Value {kind:.List,classes:["multinom","nnet"]}
+    let metadata=term_object(formula,terms)?
+    metadata.attrs.insert("dataClasses",Value {kind:.Character,names:frame.names.clone(),strings:Vec.from_fn<str>(frame.items.len()) { i => class_names(frame.items[i]).get_cloned(0) ?? "" }})
+    model_add(mut fit,"terms",move metadata)
+    model_add(mut fit,"xlevels",frame_levels(terms,frame)?)
+    model_add(mut fit,"call",as_call([symbol("multinom"),formula.clone()],["","formula"])?)
+    model_add(mut fit,"coefficients",move coef)
+    model_add(mut fit,"coefnames",Value {kind:.Character,strings:columns})
+    model_add(mut fit,"wts",move weights)
+    if io_flag(args,names,"Hess",6,false) {
+        model_add(mut fit,"Hessian",multinom_information(x,fitted,w,labels)?)
+    } else { fit.attrs.insert(".design",x.clone()) }
+    model_add(mut fit,"weights",move w)
+    model_add(mut fit,"lab",Value {kind:.Character,strings:labels.clone()})
+    if response.dim.len()!=2 { model_add(mut fit,"lev",Value {kind:.Character,strings:labels}) }
+    model_add(mut fit,"value",number(b.minimum))
+    model_add(mut fit,"deviance",number(2.0*b.minimum))
+    model_add(mut fit,"rank",integer(rank.to_i64()))
+    model_add(mut fit,"edf",number(edf))
+    model_add(mut fit,"AIC",number(2.0*(b.minimum+edf)))
+    model_add(mut fit,"convergence",integer(if b.gradients>=control.maxit && control.maxit>0 { 1 } else { 0 }))
+    model_add(mut fit,"decay",number(decay))
+    model_add(mut fit,"fitted.values",move fitted)
+    model_add(mut fit,"residuals",move residuals)
+    if io_flag(args,names,"model",9,false) { model_add(mut fit,"model",frame) }
+    fit
+}
+
+// Each observation contributes the Kronecker product of its categorical
+// covariance (omitting the reference class) with the predictor outer product.
+priv fn multinom_information(x:Value,probs:Value,weights:Value,labels:Vec<str>) -> Value fails { Error } {
+    let (n,p)=matrix_shape(x)?
+    let (m,g)=matrix_shape(probs)?
+    if n!=m || weights.len()!=n || labels.len()<2 || (g!=labels.len() && !(g==1 && labels.len()==2)) ||
+       !finite_design(x) || !finite_design(probs) || !finite_design(weights) { fail Error {message:"invalid multinom object"} }
+    let q=matrix_count([p,labels.len()-1])?
+    let info=Value {kind:.Double,dim:[q,q],nums:Vec.filled(matrix_count([q,q])?,0.0)}
+    let columns=axis_labels(x,1)
+    let names:Vec<str> = []
+    for a in 0..q {
+        let k=a/p
+        let label=columns.get_cloned(a%p) ?? "${a%p+1}"
+        names.push(if g==1 { label } else { "${labels[k+1]}:$label" })
+        for b in 0..=a {
+            let l=b/p
+            let v=0.0f64
+            for i in 0..n {
+                let pk=probs.nums[i+(if g==1 { 0 } else { k+1 })*n]
+                let pl=probs.nums[i+(if g==1 { 0 } else { l+1 })*n]
+                v+=weights.nums[i]*pk*(math_truth(k==l)-pl)*x.nums[i+(a%p)*n]*x.nums[i+(b%p)*n]
+            }
+            info.nums[a+q*b]=v
+            info.nums[b+q*a]=v
+        }
+    }
+    label_matrix(mut info,names.clone(),names)
+    info
+}
+
+priv fn multinom_covariance(fit:Value,summary:bool) -> Value fails { Error } {
+    let info=if fit.names.contains("Hessian") { model_field(fit,"Hessian")? } else {
+        multinom_information(attribute(fit,".design"),model_field(fit,"fitted.values")?,model_field(fit,"weights")?,model_field(fit,"lab")?.strings)?
+    }
+    let (n,m)=matrix_shape(info)?
+    if n!=m || n==0 { fail Error {message:"invalid multinom Hessian"} }
+    let sv=singular_system(info)?
+    let scaled=sv.v.clone()
+    for j in 0..n {
+        let inverse=if sv.d[j]>1.4901161193847656e-8*sv.d[0] { 1.0/sv.d[j] } else { 0.0 }
+        for i in 0..n { scaled.nums[i+j*n]*=inverse }
+    }
+    let cov=matrix_product("%*%",scaled,transpose_matrix(sv.u)?)?
+    label_matrix(mut cov,axis_labels(info,0),axis_labels(info,1))
+    if !summary { return cov }
+    let se=model_field(fit,"coefficients")?
+    if se.nums.len()!=n { fail Error {message:"invalid multinom coefficients"} }
+    let rows=if se.dim.is_empty() { 1 } else { se.dim[0] }
+    if rows==0 || n%rows!=0 { fail Error {message:"invalid multinom coefficient matrix"} }
+    for i in 0..n { se.nums[i]=cov.nums[(i%rows*(n/rows)+i/rows)*(n+1)].max(0.0).sqrt() }
+    let result=fit.clone()
+    model_add(mut result,"standard.errors",move se)
+    result.classes=["summary.multinom","multinom","nnet"]
+    result
+}

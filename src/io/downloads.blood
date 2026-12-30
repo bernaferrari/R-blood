@@ -17,6 +17,33 @@ pub fn Session.register_url(mut session: Session, url: str, status: i64, move he
 
 priv fn web_url(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
 
+// Resolve Location against the current response. The resulting URL still
+// has to exist in this session's registered responses.
+priv fn redirect_target(current:str,location:str) -> str fails { Error } {
+    let target=location.split("#")[0].clone()
+    if web_url(target) { return target }
+    let scheme=if current.starts_with("https://") { "https:" } else { "http:" }
+    if target.starts_with("//") { return "$scheme$target" }
+    if target.split("/")[0].split("?")[0].contains(":") { fail Error {message:"unsupported redirect target"} }
+    let base=http_key(current)
+    if target.is_empty() { return base }
+    let path=base.split("?")[0].clone()
+    if target.starts_with("?") { return "$path$target" }
+    let origin="${scheme}//${http_host(base)}"
+    let index=path.len()
+    while index>origin.len() && path.byte(index-1)!='/' { index-=1 }
+    let joined=if target.starts_with("/") { target.clone() } else { "${path[origin.len()..index]}$target" }
+    let end=joined.find("?") ?? joined.len()
+    let parts:Vec<str> = []
+    let segments=joined[1..end].clone()
+    for item in segments.split("/") {
+        if item==".." { let _=parts.pop() ?? "" }
+        else if item!="." { parts.push(item.clone()) }
+    }
+    let suffix=if joined[0..end].ends_with("/.") || joined[0..end].ends_with("/..") { "/" } else { "" }
+    "$origin/${std.text.join(parts,"/")}$suffix${joined[end..]}"
+}
+
 priv fn response_for(fs: Files, url: str, follow: bool) -> GuestResponse fails { Error } {
     if url.starts_with("file://") {
         let path = connection_path(url,true)?
@@ -37,13 +64,7 @@ priv fn response_for(fs: Files, url: str, follow: bool) -> GuestResponse fails {
         if !follow || !(response.status is 301 | 302 | 303 | 307 | 308) || location.is_empty() {
             return GuestResponse { status: response.status,headers,body: response.body }
         }
-        if location.starts_with("/") && !location.starts_with("//") {
-            let end: u64 = if current.starts_with("https://") { 8 } else { 7 }
-            while end < current.len() && current.byte(end) != '/' { end += 1 }
-            location = "${current[0..end]}$location"
-        }
-        if !web_url(location) { fail Error { message: "unsupported redirect target" } }
-        current = location
+        current = redirect_target(current,location)?
     }
     fail Error { message: "too many redirects" }
 }
@@ -117,4 +138,14 @@ priv fn download_operation(mut s: Runtime, name: str, args: Vec<Value>, names: V
         s.visible = false
     }
     download_files(mut s.heap.files,urls,paths,mode.text(0))?
+}
+
+test "registered redirects resolve relative paths, network paths and queries" {
+    let s=Session.new()
+    s.register_url("https://a.test/x/y",302,["Location: ../item?x=1#note"],[])?
+    s.register_url("https://a.test/item?x=1",307,["Location: ?x=2"],[])?
+    s.register_url("https://a.test/item?x=2",301,["Location: //b.test/end"],[])?
+    s.register_url("https://b.test/end",200,[],[42])?
+    assert download_body(s.runtime.heap.files,"https://a.test/x/y")? == [42]
+    assert (try redirect_target("https://a.test/x","file:///secret")).is_err()
 }

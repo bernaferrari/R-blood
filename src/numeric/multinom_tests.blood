@@ -1,0 +1,15 @@
+namespace rblood
+
+test "multinom fits a reference-class softmax and predicts classes and probabilities" {
+    let s=Session.new()
+    let _=s.run("library(nnet); x <- rep(c(-1,0,1),each=4); y <- factor(c('a','a','b','c','a','b','c','c','a','b','b','c')); m <- multinom(y~x,trace=FALSE); stopifnot(inherits(m,'multinom'),m$$convergence==0,abs(deviance(m)-25.60139746)<1e-6,abs(AIC(m)-33.60139746)<1e-6,abs(coef(m)[1,2]-0.78127670)<1e-5)")?
+    let _=s.run("z <- data.frame(x=c(-1,0,1)); p <- predict(m,z,type='probs'); stopifnot(max(abs(rowSums(p)-1))<1e-12,abs(p[2,3]-0.3444035)<1e-5,all(as.character(predict(m,z))==c('a','c','b')))")?
+    let _=s.run("stopifnot(abs(vcov(m)[1,1]-0.5512534)<1e-6,abs(summary(m)$$standard.errors[2,2]-0.8935203)<1e-6)")?
+    assert (try s.run("multinom(y~x,weights=rep(-1,12),trace=FALSE)")).is_err()
+}
+
+test "multinom handles binary responses and grouped counts" {
+    let s=Session.new()
+    let _=s.run("library(nnet); x <- rep(c(-1,0,1),each=4); y <- c(1,1,0,0,1,0,0,0,1,0,0,0); m <- multinom(y~x,trace=FALSE); stopifnot(length(coef(m))==2,abs(coef(m)[2]+0.57976156)<1e-5,abs(deviance(m)-14.70530653)<1e-6,length(predict(m,type='probs'))==12)")?
+    let _=s.run("z <- matrix(c(2,1,1,1,2,1,1,1,2),3); x <- c(-1,0,1); m <- multinom(z~x,trace=FALSE); stopifnot(max(abs(rowSums(fitted(m))-1))<1e-12,all(m$$weights==4))")?
+}

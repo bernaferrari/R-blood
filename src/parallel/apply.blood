@@ -1,0 +1,75 @@
+namespace rblood
+
+// Each scheduled batch gets an independent copy of the interpreter. Return
+// a serialized list, never a worker-local heap handle or closure index.
+priv fn run_batch(mut worker:Runtime,env:u64,args:Vec<Value>,names:Vec<str>,first:u64,stride:u64) -> Vec<u8> fails { Error,Jump } {
+    let results=Value {kind:.List}
+    let j=first
+    while j<args[0].len() {
+        let item=mapping_element(mut worker,env,args[0],j,false)?
+        let params:Vec<Value> = [move item]
+        let tags:Vec<str> = [""]
+        for i in 4..args.len() { params.push(args[i].clone());tags.push(names.get_cloned(i) ?? "") }
+        results.items.push(invoke_values(mut worker,env,args[1],params,tags)?)
+        j+=stride
+    }
+    encode_snapshot(mut worker,results,3,false,true,false)?
+}
+
+priv fn parallel_apply(mut s:Runtime,env:u64,args:Vec<Value>,names:Vec<str>) -> Value fails { Error,Jump } {
+    if args.len()<4 { fail Error {message:"missing parallel arguments"} }
+    let count=sparse_coordinate(args[2],0)?
+    if count==0 { fail Error {message:"'mc.cores' must be >= 1"} }
+    let n=args[0].len()
+    if n>MAX_LENGTH { fail Error {message:"too many tasks"} }
+    let actual=args.clone()
+    actual[1]=function_value(mut s,env,args[1])?
+    actual[3]=logical(condition_true(args[3])?)
+    let result=Value {kind:.List,names:args[0].names.clone(),items:Vec.filled(n,Value {})}
+    if count==1 || n<2 || s.apply_worker {
+        for j in 0..n {
+            let item=mapping_element(mut s,env,args[0],j,false)?
+            let params:Vec<Value> = [move item]
+            let tags:Vec<str> = [""]
+            for i in 4..args.len() { params.push(args[i].clone());tags.push(names.get_cloned(i) ?? "") }
+            result.items[j]=invoke_values(mut s,env,actual[1],params,tags)?
+        }
+        return result
+    }
+    import_random(mut s)?
+    let width=std.num.min(n,std.num.min(count,8u64))
+    // Schedule one isolated interpreter at a time. Merge only after all
+    // workers finish so later workers never inherit earlier results.
+    let batches:Vec<Vec<u8>> = []
+    let stream=plain_binding(s,0,".Random.seed") ?? Value {}
+    let seed=s.random.clone()
+    for i in 0..width {
+        let worker=s.clone()
+        worker.apply_worker=true
+        if actual[3].numeric_at(0)!=0.0 {
+            if seed.kind==7 && stream.len()==7 {
+                stream=rng_stream(stream,false)?
+                store_local(mut worker,0,".Random.seed",stream.clone())?
+                worker.seed_changed=true
+                import_random(mut worker)?
+            } else {
+                let token=(uniform(mut seed)*2147483646.0).to_u64()+1
+                seed_random(mut worker.random,token.to_i64())
+                export_random(mut worker)
+            }
+        }
+        batches.push(run_batch(mut worker,env,actual,names,i,width)?)
+    }
+    for i in 0..width {
+        let reader=read_snapshot_header(batches[i].clone(),false,true)?
+        let values=decode_snapshot(mut s,mut reader)?
+        if values.items.len()!=(n-1-i)/width+1 { fail Error {message:"invalid result count from parallel worker"} }
+        for j in 0..values.items.len() { result.items[i+j*width]=values.items[j].clone() }
+    }
+    result
+}
+
+test "parallel batches restore values in input order and isolate assignments" {
+    let s=Session.new()
+    let _=s.run("library(parallel); seen<-0L; y<-mclapply(1:5,function(x,k) {seen<<-seen+1L;x*k},k=2,mc.cores=2); stopifnot(all(unlist(y)==2*(1:5)),seen==0L)")?
+}

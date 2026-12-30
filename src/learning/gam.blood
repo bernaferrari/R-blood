@@ -1,0 +1,163 @@
+namespace rblood
+
+priv fn gam_register(mut s:Runtime,mut ns:PackageNamespace) fails {Error,Jump} {
+    store_local(mut s,ns.scope,"gam",Value {kind:.Builtin,strings:[".mgcv.gam"]})?
+    ns.symbols.push("gam")
+    for (key,source) in [
+        ("predict.gam","function(object,...) .mgcv.predict(object,...)"),
+        ("coef.gam","function(object,...) object$$coefficients"),
+        ("fitted.gam","function(object,...) object$$fitted.values"),
+        ("residuals.gam","function(object,...) object$$residuals"),
+        ("vcov.gam","function(object,...) object$$Vp"),
+        ("summary.gam","function(object,...) structure(list(n=length(object$$y),edf=object$$smooth.edf,sp=object$$sp,scale=object$$scale,dev.expl=1-object$$deviance/object$$null.deviance,gcv.ubre=object$$gcv.ubre,formula=object$$formula),class='summary.gam')")
+    ] {
+        let entry=eval_text(mut s,ns.scope,source)?
+        ns.methods.insert(key.clone(),entry.clone())
+        store_local(mut s,ns.scope,key,move entry)?
+    }
+}
+
+priv fn gam_builtin(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error,Jump } {
+    let training=name==".mgcv.gam"
+    let formals:Vec<str> = if training { ["formula","family","data","method","sp"] }
+        else { ["object","newdata","type"] }
+    let slots=match_evaluated(formals,args,names)?
+    let .Some(id)=slots[0] else { fail Error {message:"missing formula or model"} }
+    let fit=if training { Value {} } else { args[id].clone() }
+    if !training && slots[2] is .Some(i) {
+        let kind=args[i].text(0)
+        if kind!="link" && kind!="response" { fail Error {message:"unsupported GAM prediction type"} }
+    }
+    if !training && slots[1].is_none() { return model_field(fit,"fitted.values")? }
+    let formula=if training { args[id].clone() } else { model_field(fit,"formula")? }
+    if formula.kind!=.Language || formula.items.len()!=3 { fail Error {message:"invalid GAM formula"} }
+    let data_id=if training { 2u64 } else { 1u64 }
+    let data=if slots[data_id] is .Some(i) { args[i].clone() } else { Value {} }
+    if training {
+        if slots[1] is .Some(i) {
+            let family=resolve_glm_family(args[i])?
+            if model_field(family,"family")?.text(0)!="gaussian" || model_field(family,"link")?.text(0)!="identity" {
+                fail Error {message:"only Gaussian identity GAMs are supported"}
+            }
+        }
+        if slots[3] is .Some(i) && args[i].text(0)!="GCV.Cp" { fail Error {message:"expected method='GCV.Cp'"} }
+    }
+    let parent=if formula.attrs.lookup(".Environment") is .Some(e) && e.kind==.Environment { e.id } else { env }
+    let mark=checkpoint(s)
+    defer release_call(mut s,mark)
+    let scope=data_mask(mut s,parent,data)?
+    let terms=parse_terms(formula,data.names)?
+    if !terms.offsets.is_empty() || !terms.intercept { fail Error {message:"expected an additive GAM with an intercept and no offset"} }
+    let sizes=Vec.filled<u64>(terms.predictors.len(),0)
+    for i in 0..terms.predictors.len() {
+        let expr=terms.predictors[i]
+        if expr.kind!=.Language || expr.items.is_empty() || expr.items[0].text(0)!="s" { continue }
+        if expr.items.len()<2 { fail Error {message:"missing smooth predictor"} }
+        let k=10u64
+        for j in 2..expr.items.len() {
+            let key=expr.names.get_cloned(j) ?? ""
+            let val=predictor(mut s,scope,expr.items[j])?
+            if key=="k" { k=internal_natural(val)? }
+            else if key!="bs" || val.text(0)!="cr" { fail Error {message:"only one-dimensional cubic regression smooths are supported"} }
+        }
+        if k<3 || k>128 { fail Error {message:"invalid basis dimension"} }
+        sizes[i]=k
+        terms.labels[i]="s(${deparse_value(expr.items[1])})"
+        terms.predictors[i]=expr.items[1].clone()
+    }
+    let levels=if training { Value {} } else { model_field(fit,"xlevels")? }
+    let frame=resolve_frame(mut s,scope,formula,terms,data,training,levels)?
+    let specs=if training { Value {kind:.List} } else { model_field(fit,"smooth")? }
+    let blocks:Vec<GamPenalty> = []
+    let offset=if training { 1u64 } else { 0u64 }
+    for group in terms.groups {
+        if group.len()!=1 { fail Error {message:"expected additive GAM terms"} }
+        let j=group[0]
+        if sizes[j]==0 { continue }
+        let label=terms.labels[j]
+        let spec=if training { Value {} } else { model_field(specs,label)? }
+        let basis=gam_basis(frame.items[j+offset],sizes[j],spec)?
+        frame.items[j+offset]=move basis.x
+        if training {
+            model_add(mut specs,label,move basis.spec)
+            blocks.push(GamPenalty {start:0,width:sizes[j]-1,label:label.clone(),data:move basis.penalty})
+        }
+    }
+    let x=model_design(terms,frame)?
+    let n=x.dim[0]
+    let p=x.dim[1]
+    let columns=axis_labels(x,1)
+    if !training {
+        let beta=model_field(fit,"coefficients")?
+        if columns!=beta.names { fail Error {message:"GAM prediction columns differ from training"} }
+        return gam_fitted(x,beta)?
+    }
+    if blocks.is_empty() { fail Error {message:"expected at least one smooth term"} }
+    let supplied=if slots[4] is .Some(i) { args[i].clone() } else { Value {} }
+    if supplied.kind!=.Null && (!supplied.is_numeric() || supplied.len()!=blocks.len()) { fail Error {message:"invalid smoothing parameters"} }
+    let sp=Value {kind:.Double}
+    for i in 0..blocks.len() {
+        let label=blocks[i].label
+        let .Ok(start)=try columns.index_of("${label}1") else { fail Error {message:"missing smooth columns"} }
+        blocks[i].start=start
+        if start+blocks[i].width>p { fail Error {message:"invalid smooth dimension"} }
+        let v=if supplied.kind==.Null { -1.0 } else { supplied.numeric_at(i) }
+        if !v.is_finite() || (supplied.kind!=.Null && supplied.is_na(i)) { fail Error {message:"invalid smoothing parameter"} }
+        sp.nums.push(v)
+        sp.names.push(label.clone())
+    }
+    let y=frame.items[0]
+    let state=gam_optimize(x,y,blocks,mut sp)?
+    let fitted=gam_fitted(x,state.coefficients)?
+    let residuals=empty_vector(.Double,n)
+    let mean=0.0f64
+    for i in 0..n {
+        residuals.nums[i]=y.numeric_at(i)-fitted.nums[i]
+        mean+=y.numeric_at(i)/n.to_f64()
+    }
+    let null_dev=0.0f64
+    for i in 0..n { let d=y.numeric_at(i)-mean; null_dev+=d*d }
+    let df=n.to_f64()-state.df
+    let scale=state.rss/df
+    let smooth_edf=Value {kind:.Double,names:sp.names.clone()}
+    for block in blocks {
+        let count=0.0f64
+        for i in block.start..(block.start+block.width) { count+=state.edf.nums[i] }
+        smooth_edf.nums.push(count)
+    }
+    state.coefficients.names=columns.clone()
+    state.edf.names=columns.clone()
+    for v in mut state.inverse.nums { v*=scale }
+    label_matrix(mut state.inverse,columns.clone(),columns.clone())
+    let result=Value {kind:.List,classes:["gam","glm","lm"]}
+    model_add(mut result,"coefficients",move state.coefficients)
+    model_add(mut result,"edf",move state.edf)
+    model_add(mut result,"Vp",move state.inverse)
+    model_add(mut result,"smooth.edf",move smooth_edf)
+    model_add(mut result,"sp",move sp)
+    model_add(mut result,"smooth",move specs)
+    model_add(mut result,"formula",formula.clone())
+    model_add(mut result,"xlevels",frame_levels(terms,frame)?)
+    model_add(mut result,"fitted.values",move fitted)
+    model_add(mut result,"residuals",move residuals)
+    model_add(mut result,"y",y.clone())
+    model_add(mut result,"df.residual",number(df))
+    model_add(mut result,"scale",number(scale))
+    model_add(mut result,"deviance",number(state.rss))
+    model_add(mut result,"null.deviance",number(null_dev))
+    model_add(mut result,"gcv.ubre",number(state.score))
+    model_add(mut result,"family",glm_family("gaussian","identity")?)
+    result
+}
+
+priv fn gam_fitted(x:Value,beta:Value) -> Value fails {Error} {
+    let n=x.dim[0]
+    if x.dim[1]!=beta.len() { fail Error {message:"invalid GAM coefficients"} }
+    let out=empty_vector(.Double,n)
+    out.names=axis_labels(x,0)
+    for j in 0..beta.len() { for i in 0..n {
+        if x.is_na(i+j*n) { out.mark_na(i) }
+        else { out.nums[i]+=x.nums[i+j*n]*beta.numeric_at(j) }
+    } }
+    out
+}

@@ -3,7 +3,7 @@
 ## Current validation
 
 Blood 0.0.25 passed `blood check --all-errors` and built the CLI,
-upstream driver and verifier in release mode. All 775 tests ran and passed. Lint reported 123 warnings
+upstream driver and verifier in release mode. All 791 tests ran and passed. Lint reported 123 warnings
 and no errors. Of those warnings, 101 concern public APIs without CLI
 callers, 15 concern cloning in loops and seven concern error handling.
 The interactive debugger stopped, accepted a local assignment, stepped and
@@ -13,6 +13,13 @@ the new scatter smoother and Lab palette. The [clustering example](../examples/c
 compares the merge heights and labels returned by `hclust` and `agnes`
 before drawing both trees. Both paths use the same linkage implementation,
 so their agreement checks object conversion and drawing.
+
+The [model example](../examples/models.R) uses every fifth iris row for
+evaluation. Both interpreters classified 27 of 30 correctly with `rpart`
+and 30 of 30 with `multinom`. The Gaussian cubic spline predicted 27.667,
+20.514 and 15.380 mpg at weights of 2, 3 and 4 thousand pounds in both
+interpreters, rounded to three decimals. This comparison covers one
+split and one smooth.
 
 The verifier matched **1,309 of 1,309** unchanged conformance cases.
 
@@ -314,7 +321,7 @@ for GUI editors and viewers, and four in `tools` for processes and HTTP.
 | --- | --- | --- |
 | Evaluator and VM | [Signatures](../src/eval/signatures.blood), [argument adapters](../src/eval/adapters.blood), recursive mapping with forwarded promises, constant pools, [multiline debugging and instruction stops](../src/eval/debugger.blood) | Validate promise forcing, argument defaults, nonlocal transfers, visibility and source references. Constant insertion expects a named buffer. Instruction profiling counts executions instead of timer samples. |
 | Packages and methods | [Routine registry](../src/routines/registry.blood), [live namespace registration](../src/packages/registration.blood), package export candidates, [local package checks](../src/packages/check.blood), S4 class cache, S3 dispatch and method forwarding | Supply the remaining routines and exported closures, complete S4 metadata and method selection, and cover more installed namespace directives. Guest native library loading is outside the current interface. |
-| SEXP and streams | [Pairlist cell streams](../src/sexp/cell_stream.blood), promise and dots attributes, binding metadata, graph references and [cyclic attribute archives](../src/sexp/attribute_graph.blood) | The direct host reader handles dotted pairlist roots. Dense evaluator lists cannot preserve every nested improper tail or arbitrary cycle. Live resources need reconstruction. |
+| SEXP and streams | [Pairlist cell streams](../src/sexp/cell_stream.blood), promise and dots attributes, binding metadata, graph references and [cyclic attribute archives](../src/sexp/attribute_graph.blood) | The direct host reader preserves dotted tails inside nested pairlist cells. Dense evaluator lists cannot preserve every nested improper tail or arbitrary cycle. Live resources need reconstruction. |
 | ALTREP | [Shared writable guest mappings](../src/altrep/mapped_writes.blood), registered classes, [lazy windows](../src/altrep/windows.blood), scalar run transforms and [bounded reductions](../src/altrep/reduce.blood) | General operations can still require dense expansion. Version 3 custom streams require a matching reader. Guest mappings do not expose host pointers. |
 | Numerics | [Complex QR](../src/numeric/complex_qr.blood), [complex SVD](../src/numeric/complex_svd.blood), [linear systems](../src/numeric/lapack.blood), [spline bases and prediction](../src/learning/spline_basis.blood), [principal components](../src/eval/princomp.blood), [stream jumps](../src/random/streams.blood) and rank samplers | Compare numerical tolerances, pivots, basis phases, degenerate inputs, tails and seeded draws. Sparse spline designs and many stats routines remain open. |
 | Graphics | [Recorded drawing commands](../src/graphics/display.blood), [graphics wrappers](../src/routines/graphics.blood), HCL, convex hulls, SVG, PDF, PostScript, PNG, BMP and headless screens | Complete device operations, additional bitmap formats, interactive events, font metrics, transforms and display list fidelity. |

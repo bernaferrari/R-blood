@@ -1,0 +1,16 @@
+namespace rblood
+
+// Reference values from GNU R mgcv 1.9-4. Compare the fitted function and
+// trace rather than coefficients in different centered coordinate systems.
+test "Gaussian additive models select a smooth by generalized cross-validation" {
+    let s=Session.new()
+    let _=s.run("library(mgcv); x <- seq(0,1,length=50); y <- sin(6*x)+.15*cos(40*x); m <- gam(y ~ s(x,bs='cr',k=7)); stopifnot(inherits(m,'gam'),abs(m$$sp[1]-1.524174)<.003,abs(sum(m$$edf)-6.277368)<.001,abs(m$$gcv.ubre-.01454091024)<1e-8)")?
+    let _=s.run("hat <- predict(m,newdata=data.frame(x=c(.15,.43,.75))); stopifnot(max(abs(hat-c(.76715852,.53033527,-.96427687)))<1e-4,abs(summary(m)$$dev.expl-.97865456)<1e-4)")?
+}
+
+test "Cubic GAMs retain training knots and centering for prediction" {
+    let s=Session.new()
+    let _=s.run("library(mgcv); x <- seq(0,1,length=50); y <- sin(6*x)+.15*cos(40*x); d <- data.frame(x=x,y=y,z=sin(30*x)); m <- gam(y~s(x,k=7,bs='cr'),data=d,sp=3)")?
+    let _=s.run("v <- predict(m,data.frame(x=c(-.1,.15,.43,.75,1.1))); stopifnot(abs(sum(m$$edf)-5.8749893739447)<1e-7,max(abs(v-c(-.4200649413,.7632923047,.5254650264,-.9510449016,.1187073314)))<1e-7)")?
+    let _=s.run("m <- gam(y~s(x,bs='cr',k=7)+s(z,bs='cr',k=5),data=d,sp=c(3,10)); v <- predict(m,data.frame(x=c(.15,.43,.75),z=c(1,0,1))); stopifnot(max(abs(v-c(.723792914,.531192105,-.987658019)))<1e-7)")?
+}

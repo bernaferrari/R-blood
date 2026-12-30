@@ -103,9 +103,15 @@ priv fn tar_tree(fs: Files, mut bytes: Vec<u8>, path: str, prefix: str, exclude:
     }
 }
 
-priv fn tar_write(mut fs: Files, path: str, move bytes: Vec<u8>, gzip: bool) fails { Error } {
+priv fn tar_write(mut fs: Files, path: str, move bytes: Vec<u8>, compression: str) fails { Error } {
     for _ in 0..1024 { bytes.push(0) }
-    if gzip { bytes = std.compress.gzip.compress(bytes) }
+    match compression {
+        "gzip" | "TRUE" => { bytes = std.compress.gzip.compress(bytes) }
+        "xz" => { bytes = xz_store(bytes) }
+        "bzip2" => { bytes = bzip2_store(bytes)? }
+        "none" | "FALSE" => {}
+        _ => fail Error { message: "unsupported tar compression" }
+    }
     if bytes.len() > MAX_LENGTH { fail Error { message: "archive too large" } }
     let id = write_target(mut fs,path,false)?
     fs.entries[id].bytes = move bytes
@@ -175,20 +181,24 @@ priv fn tar_index(data: Vec<u8>) -> Vec<TarMember> fails { Error } {
     fail Error { message: "truncated archive" }
 }
 
+priv fn archive_destination(mut fs:Files,root:str,dest:str,dir:str) fails { Error } {
+    let current = dest.clone()
+    while current != root {
+        if fs.links.contains(current) { fail Error { message: "archive member crosses a symbolic link" } }
+        let parent = std.path.parent(current) ?? ""
+        if parent.is_empty() || parent == current { fail Error { message: "invalid extraction directory" } }
+        current = move parent
+    }
+    if !directory_exists(fs,dir) && !create_dir(mut fs,dir,true,493) { fail Error { message: "cannot create '$dir'" } }
+}
+
 priv fn tar_extract(mut fs: Files, data: Vec<u8>, members: Vec<TarMember>, root: str, selected: Vec<str>) fails { Error } {
     if !directory_exists(fs,root) && !create_dir(mut fs,root,true,493) { fail Error { message: "cannot create extraction directory" } }
     for m in members {
         if m.path == "." || (!selected.is_empty() && !selected.contains(m.path)) { continue }
         let dest = std.path.join(root,m.path)
         let dir = if m.directory { dest.clone() } else { std.path.parent(dest) ?? "" }
-        let current = dest.clone()
-        while current != root {
-            if fs.links.contains(current) { fail Error { message: "archive member crosses a symbolic link" } }
-            let parent = std.path.parent(current) ?? ""
-            if parent.is_empty() || parent == current { fail Error { message: "invalid extraction directory" } }
-            current = move parent
-        }
-        if !directory_exists(fs,dir) && !create_dir(mut fs,dir,true,493) { fail Error { message: "cannot create '$dir'" } }
+        archive_destination(mut fs,root,dest,dir)?
         if !m.directory {
             if directory_exists(fs,dest) { fail Error { message: "cannot replace a directory with a file" } }
             // Replace the directory entry, leaving any hard-linked file outside
@@ -213,7 +223,6 @@ priv fn tar_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
     let files = if argument(names,"files",1) is .Some(i) && args[i].kind != .Null { args[i].strings.clone() } else { [] }
     if name == "tar" {
         let compression = io_string(args,names,"compression",2,"none")
-        if !(compression is "none" | "gzip" | "TRUE" | "FALSE") { fail Error { message: "unsupported tar compression" } }
         let bytes: Vec<u8> = []
         let source: Vec<str> = if files.is_empty() { ["."] } else { files.clone() }
         for path in source {
@@ -224,7 +233,7 @@ priv fn tar_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
             let prefix = if path.starts_with("/") { gnu_basename(path) } else { archive_name(path)? }
             tar_tree(fs,mut bytes,path,prefix,canonical(fs,file),false)?
         }
-        tar_write(mut fs,file,move bytes,compression == "gzip" || compression == "TRUE")?
+        tar_write(mut fs,file,move bytes,compression)?
     } else {
         let .Some(id) = entry_id(fs,file) else { fail Error { message: "cannot open '$file'" } }
         let data = tar_input(fs.entries[id].bytes)?
@@ -238,4 +247,9 @@ priv fn tar_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
     s.heap.files = move fs
     s.visible = false
     integer(0)
+}
+
+test "tar auto-detects bzip2 and XZ archives written by the guest" {
+    let s=Session.new()
+    let _=s.run("writeLines('content','item'); for (codec in c('bzip2','xz')) {tar('a.tar','item',compression=codec); stopifnot(untar('a.tar',list=TRUE)=='item'); untar('a.tar',exdir=codec); stopifnot(readLines(file.path(codec,'item'))=='content')}")?
 }
