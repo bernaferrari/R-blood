@@ -159,25 +159,34 @@ RBLOOD_THREADS=1 OMP_NUM_THREADS=1 python3 benchmarks/throughput.py /tmp/rblood-
 The first run uses [automatic threading](matrix-default.json). The second
 sets [both interpreters to one thread](matrix-one.json). Each cell shows
 median milliseconds per operation across nine warmed batches of 384 × 384
-doubles on an M2 Max. Both runs use the [same Blood build](https://github.com/bernaferrari/R-blood/commit/c499bd4)
+doubles on an M2 Max. Both runs use the [same Blood build](https://github.com/bernaferrari/R-blood/commit/a679613)
 and GNU R 4.6.2 with OpenBLAS 0.3.34.
 
 | Operation | Iterations | Blood | GNU R | Blood, one thread | GNU R, one thread |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Multiply, default | 30 | 3.129 | 1.033 | 21.755 | 2.700 |
-| Multiply, `matprod="blas"` | 30 | 0.865 | 0.900 | 4.311 | 2.633 |
-| Solve, one right-hand side | 60 | 2.254 | 2.100 | 3.497 | 1.683 |
-| Cholesky | 60 | 1.072 | 1.283 | 1.280 | 0.850 |
+| Multiply, default | 30 | 2.975 | 1.000 | 21.594 | 2.700 |
+| Multiply, `matprod="blas"` | 30 | 0.670 | 0.900 | 3.632 | 2.667 |
+| Solve, default | 60 | 1.914 | 2.017 | 2.965 | 1.683 |
+| Solve, `matprod="blas"` | 60 | 1.761 | 1.983 | 2.321 | 1.683 |
+| Cholesky, default | 60 | 1.109 | 1.283 | 1.314 | 0.850 |
+| Cholesky, `matprod="blas"` | 60 | 1.019 | 1.283 | 0.981 | 0.850 |
 
-With automatic threading, Blood finished Cholesky sooner and the two
-fused product timings were close. GNU R finished the default product and
-solve sooner. On this machine, GNU R's solve and Cholesky were faster
-with one thread. Its OpenMP build uses `OMP_NUM_THREADS` for this limit.
+GNU R was faster in every single-thread case on this machine. With
+automatic threading, Blood finished solve and Cholesky sooner in both
+modes. GNU R led on default multiplication, and Blood led with
+`matprod="blas"`.
 
-Blood uses compensated sums for the default floating-point product.
-With `options(matprod="blas")`, Blood uses a pure Blood SIMD kernel with
-fused multiply-add. It can lose precision when large terms cancel. The
-setting applies to both interpreters in that row. Restore the default with
-`options(matprod="default")`. On the seeded inputs, all four full results
-matched byte for byte between serial and parallel Blood. The maximum
-absolute difference from GNU R was below 4.3e-14.
+The solve uses one right-hand side. Both interpreters receive the same
+`matprod` setting in each row. GNU R uses LAPACK for solve and Cholesky
+in either mode. Its OpenMP build of OpenBLAS uses `OMP_NUM_THREADS`
+for the thread limit.
+
+Blood compensates for rounding when summing floating-point products
+by default. Setting `options(matprod="blas")` enables pure Blood fused
+multiply-add for products and trailing updates in LU and Cholesky.
+This can change rounding and lose accuracy when large terms cancel.
+Restore the default with `options(matprod="default")`.
+
+On these seeded inputs, all six full results matched byte for byte
+between serial and parallel Blood. The largest absolute difference
+from GNU R was below 4.3e-14.

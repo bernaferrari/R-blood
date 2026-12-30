@@ -16,9 +16,9 @@ def matrix_cases(n):
     for key, op in OPS.items():
         data = ("y<-matrix(runif(n*n,-1,1),n)" if key == "multiply"
                 else "a<-x+t(x)+diag(2*n,n);b<-runif(n)")
-        cases[key] = (common + data, op, 5 if key == "multiply" else 10, n)
-        if key == "multiply":
-            cases["multiply_blas"] = (common + data + ';options(matprod="blas")', op, 5, n)
+        count = 5 if key == "multiply" else 10
+        cases[key] = (common + data, op, count, n)
+        cases[key + "_blas"] = (common + data + ';options(matprod="blas")', op, count, n)
     return cases
 
 
