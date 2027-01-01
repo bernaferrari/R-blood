@@ -12,12 +12,17 @@ priv fn canvas_new(width: u64, height: u64, bg_hex: str) -> Canvas {
     let w = std.num.max(1, std.num.min(width, 4096))
     let h = std.num.max(1, std.num.min(height, 4096))
     let (r, g, b, a) = parse_color_rgba8(bg_hex)
-    let pixels = Vec.with_capacity(w * h * 4)
-    for _ in 0..(w * h) {
-        pixels.push(r)
-        pixels.push(g)
-        pixels.push(b)
-        pixels.push(a)
+    // Seed one pixel, then double the initialized prefix with bulk copies.
+    let pixels = Vec.filled(w * h * 4, 0u8)
+    pixels[0] = r
+    pixels[1] = g
+    pixels[2] = b
+    pixels[3] = a
+    let initialized: u64 = 4
+    while initialized < pixels.len() {
+        let n = std.num.min(initialized, pixels.len() - initialized)
+        pixels.copy_within(initialized, 0, n)
+        initialized += n
     }
     Canvas { width: w, height: h, pixels }
 }
@@ -51,18 +56,23 @@ priv fn parse_color_rgba8(color: str) -> (u8, u8, u8, u8) {
 priv fn canvas_put(mut c: Canvas, x: i64, y: i64, color: (u8, u8, u8, u8)) {
     if x < 0 || y < 0 || x.to_u64() >= c.width || y.to_u64() >= c.height || color.3 == 0 { return }
     if x < c.clip.left || y < c.clip.top || x >= c.clip.right || y >= c.clip.bottom { return }
-    let idx = (y.to_u64() * c.width + x.to_u64()) * 4
+    canvas_blend(mut c,(y.to_u64() * c.width + x.to_u64()) * 4,color)
+}
+
+// A clipped span can reuse its row bounds for every pixel. Integer weights
+// sum to 255, so adding 127 rounds to nearest with no possible halfway case.
+priv fn canvas_blend(mut c: Canvas, idx: u64, color: (u8, u8, u8, u8)) {
     if color.3 == 255 {
         c.pixels[idx] = color.0
         c.pixels[idx + 1] = color.1
         c.pixels[idx + 2] = color.2
         c.pixels[idx + 3] = 255
     } else {
-        let alpha = color.3.to_f64() / 255.0
-        let inv = 1.0 - alpha
-        c.pixels[idx] = (color.0.to_f64() * alpha + c.pixels[idx].to_f64() * inv).round().to_u8()
-        c.pixels[idx + 1] = (color.1.to_f64() * alpha + c.pixels[idx + 1].to_f64() * inv).round().to_u8()
-        c.pixels[idx + 2] = (color.2.to_f64() * alpha + c.pixels[idx + 2].to_f64() * inv).round().to_u8()
+        let alpha = color.3.to_u32()
+        let inv = 255 - alpha
+        c.pixels[idx] = ((color.0.to_u32() * alpha + c.pixels[idx].to_u32() * inv + 127) / 255).to_u8()
+        c.pixels[idx+1] = ((color.1.to_u32() * alpha + c.pixels[idx+1].to_u32() * inv + 127) / 255).to_u8()
+        c.pixels[idx+2] = ((color.2.to_u32() * alpha + c.pixels[idx+2].to_u32() * inv + 127) / 255).to_u8()
         c.pixels[idx + 3] = 255
     }
 }
@@ -84,13 +94,6 @@ priv fn canvas_fill_rect(mut c: Canvas, x: f64, y: f64, w: f64, h: f64, color: (
     }
 }
 
-priv fn png_push_u32_be(mut out: Vec<u8>, v: u32) {
-    out.push(((v >> 24) & 0xff).to_u8())
-    out.push(((v >> 16) & 0xff).to_u8())
-    out.push(((v >> 8) & 0xff).to_u8())
-    out.push((v & 0xff).to_u8())
-}
-
 priv fn bmp_push_u32_le(mut out: Vec<u8>, v: u32) {
     out.push((v & 0xff).to_u8())
     out.push(((v >> 8) & 0xff).to_u8())
@@ -104,13 +107,12 @@ priv fn bmp_push_u16_le(mut out: Vec<u8>, v: u16) {
 }
 
 priv fn png_chunk(mut out: Vec<u8>, tag: str, data: [u8]) {
-    png_push_u32_be(mut out, data.len().to_u32())
-    let body: Vec<u8> = []
-    for i in 0..4 { body.push(tag.byte(i)) }
-    for b in data { body.push(b) }
-    let crc = crc32_ieee(body.view_of())
-    for b in body { out.push(b) }
-    png_push_u32_be(mut out, crc)
+    out.push_u32_be(data.len().to_u32())
+    let start = out.len()
+    out.push_str(tag)
+    out.push_bytes(data)
+    let crc = std.hash.crc32(out[start..out.len()])
+    out.push_u32_be(crc)
 }
 
 priv fn encode_png_rgba(width: u64, height: u64, rgba_bytes: [u8]) -> Vec<u8> fails { Error } {
@@ -122,13 +124,15 @@ priv fn encode_png_rgba(width: u64, height: u64, rgba_bytes: [u8]) -> Vec<u8> fa
     for y in 0..height {
         raw.push(0)
         let start = y * row_bytes
-        for x in 0..row_bytes { raw.push(rgba_bytes[start + x]) }
+        raw.push_bytes(rgba_bytes[start..start + row_bytes])
     }
     let compressed = std.compress.deflate.deflate_zlib(raw.view_of())
-    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    // Signature, 13-byte IHDR and three chunk headers/trailers.
+    let out: Vec<u8> = Vec.with_capacity(57 + compressed.len())
+    out.push_bytes([137, 80, 78, 71, 13, 10, 26, 10])
     let ihdr: Vec<u8> = []
-    png_push_u32_be(mut ihdr, width.to_u32())
-    png_push_u32_be(mut ihdr, height.to_u32())
+    ihdr.push_u32_be(width.to_u32())
+    ihdr.push_u32_be(height.to_u32())
     ihdr.push(8); ihdr.push(6); ihdr.push(0); ihdr.push(0); ihdr.push(0)
     png_chunk(mut out, "IHDR", ihdr.view_of())
     png_chunk(mut out, "IDAT", compressed.view_of())

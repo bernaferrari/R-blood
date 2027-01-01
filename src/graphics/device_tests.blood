@@ -95,3 +95,49 @@ test "PDF preserves fill and stroke alpha and restores opaque paint" {
     assert pdf.contains("q /A128 gs 1 0 0 rg") && pdf.contains("q /A64 gs 0 0 1 RG")
     assert !document_page(d,true)?.contains(" gs ")
 }
+
+test "PNG preserves RGBA rows and chunk checksums on an odd-sized canvas" {
+    let c = canvas_new(5,3,"#12345678")
+    assert c.pixels.len() == 60
+    for i in 0..15 { assert std.bytes.load_u32_be(c.pixels.view_of(),i*4) == 0x12345678 }
+    canvas_put(mut c,4,1,(11,22,33,255))
+    let png = encode_png_rgba(5,3,c.pixels.view_of())?
+    let offset: u64 = 8
+    for tag in ["IHDR","IDAT","IEND"] {
+        let size = std.bytes.load_u32_be(png.view_of(),offset).to_u64()
+        let end = offset+8+size
+        assert std.text.from_utf8_slice(png[offset+4..offset+8])? == tag
+        assert std.bytes.load_u32_be(png.view_of(),end) == crc32_ieee(png[offset+4..end])
+        if tag == "IDAT" {
+            let raw = std.compress.deflate.inflate_zlib(png[offset+8..end],std.compress.deflate.Options.default())?
+            assert raw.len() == 63
+            for y in 0..3 {
+                assert raw[y*21] == 0
+                for i in 0..20 { assert raw[y*21+1+i] == c.pixels[y*20+i] }
+            }
+        }
+        offset = end+4
+    }
+    assert offset == png.len()
+}
+
+test "compact paths preserve relative segments, arcs and contour boundaries" {
+    let path = document_path("M-1.5 2L3 4h-2v1H6V7ZM1e1 1Z")?
+    assert path == "-1.5 2 m\n3 4 l\n1 4 l\n1 5 l\n6 5 l\n6 7 l\nh\n10 1 m\nh\n"
+    assert path_steps("M0 0A5 5 0 0 1 10 0Z")?.len() == 34
+    assert (try path_steps("M1 2L4Z")).is_err()
+    assert (try path_steps("M1 2Q2 3")).is_err()
+}
+
+test "antialiased strokes respect clip bounds and blend using rounded alpha" {
+    let c = canvas_new(5,4,"#102030")
+    c.clip = PixelClip { left:1, right:4, top:1, bottom:3 }
+    pixel_line(mut c,0.0,2.0,5.0,2.0,1.0,(255,0,0,255))
+    for y in 0..4 {
+        for x in 0..5 {
+            let inside = x>=1 && x<4 && y>=1 && y<3
+            let expected: u32 = if inside { 0x881018ff } else { 0x102030ff }
+            assert std.bytes.load_u32_be(c.pixels.view_of(),(y*5+x)*4)==expected
+        }
+    }
+}

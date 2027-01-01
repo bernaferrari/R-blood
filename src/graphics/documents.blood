@@ -29,24 +29,36 @@ priv fn document_color(color: str, postscript: bool) -> str fails { Error } {
 priv enum PathStep { Start(f64,f64), Line(f64,f64), Close }
 
 priv fn path_steps(path: str) -> Vec<PathStep> fails { Error } {
-    let source = path.clone()
-    for code in ["M","L","H","V","v","h","Z","A"] { source = source.replace(code," $code ") }
-    let tokens: Vec<str> = []
-    for token in source.split(" ") { if !token.is_empty() { tokens.push(token.clone()) } }
+    // The plotter emits ASCII commands with space-separated coordinates.
+    // Scan them once without expanding each command into a pair of spaces.
     let i: u64 = 0
     let x = 0.0
     let y = 0.0
     let out: Vec<PathStep> = []
-    while i < tokens.len() {
-        let op = tokens[i]
+    let values: [f64; 7] = [0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    while i < path.len() {
+        let op = path.byte(i)
         i += 1
-        if op == "Z" { out.push(.Close); continue }
-        let count: u64 = if op is "M" | "L" { 2 } else if op == "A" { 7 } else { 1 }
-        if count > tokens.len()-i { fail Error { message: "incomplete graphics path" } }
-        let values: Vec<f64> = []
-        for k in 0..count { values.push(std.num.parse_f64(tokens[i+k]) ?? 0.0) }
-        i += count
-        if op == "A" {
+        if op == ' ' { continue }
+        if op == 'Z' { out.push(.Close); continue }
+        let count: u64 = match op {
+            'M' | 'L' => 2
+            'A' => 7
+            'H' | 'V' | 'h' | 'v' => 1
+            _ => fail Error { message: "unknown graphics path command" }
+        }
+        for k in 0..count {
+            while i < path.len() && path.byte(i) == ' ' { i += 1 }
+            let start = i
+            while i < path.len() {
+                let b = path.byte(i)
+                if !(std.text.is_ascii_digit(b) || b is '-' | '+' | '.' | 'e' | 'E') { break }
+                i += 1
+            }
+            if i == start { fail Error { message: "incomplete graphics path" } }
+            values[k] = std.num.parse_f64(path[start..i]) ?? 0.0
+        }
+        if op == 'A' {
             // Pie sectors are circular arcs spanning at most half a turn.
             let dx = values[5]-x
             let dy = values[6]-y
@@ -68,14 +80,14 @@ priv fn path_steps(path: str) -> Vec<PathStep> fails { Error } {
             continue
         }
         match op {
-            "M" | "L" => { x = values[0]; y = values[1] }
-            "H" => x = values[0]
-            "V" => y = values[0]
-            "h" => x += values[0]
-            "v" => y += values[0]
+            'M' | 'L' => { x = values[0]; y = values[1] }
+            'H' => x = values[0]
+            'V' => y = values[0]
+            'h' => x += values[0]
+            'v' => y += values[0]
             _ => fail Error { message: "unknown graphics path command" }
         }
-        if op == "M" { out.push(.Start(x,y)) } else { out.push(.Line(x,y)) }
+        if op == 'M' { out.push(.Start(x,y)) } else { out.push(.Line(x,y)) }
     }
     out
 }

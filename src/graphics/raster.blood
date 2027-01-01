@@ -21,9 +21,14 @@ priv fn pixel_line(mut c: Canvas, x: f64, y: f64, u: f64, v: f64, width: f64, co
     let dy = v-y
     let length = dx*dx+dy*dy
     let r = (width*0.5).max(0.45)+0.5
+    let outer = r*r
+    let inner = (r-1.0).max(0.0)
     let lo = (y.min(v)-r).max(0.0).min(c.height.to_f64()).floor().to_u64()
     let hi = (y.max(v)+r).max(0.0).min(c.height.to_f64()).ceil().to_u64()
+    let min_x = std.num.max(c.clip.left,0).to_u64()
+    let max_x = std.num.max(c.clip.right,0).to_u64()
     for j in lo..hi {
+        if j.to_i64() < c.clip.top || j.to_i64() >= c.clip.bottom { continue }
         let py = j.to_f64()+0.5
         let a = x.min(u)-r
         let b = x.max(u)+r
@@ -33,15 +38,20 @@ priv fn pixel_line(mut c: Canvas, x: f64, y: f64, u: f64, v: f64, width: f64, co
             a = a.max(center-extent)
             b = b.min(center+extent)
         }
-        let left = a.max(0.0).min(c.width.to_f64()).floor().to_u64()
-        let right = b.max(0.0).min(c.width.to_f64()).ceil().to_u64()
+        let left = std.num.max(min_x,a.max(0.0).min(c.width.to_f64()).floor().to_u64())
+        let right = std.num.min(max_x,b.max(0.0).min(c.width.to_f64()).ceil().to_u64())
         if right <= left { continue }
         for i in left..right {
             let px = i.to_f64()+0.5
             let t = if length>0.0 { (((px-x)*dx+(py-y)*dy)/length).max(0.0).min(1.0) } else { 0.0 }
-            let coverage = (r-(px-x-t*dx).hypot(py-y-t*dy)).max(0.0).min(1.0)
+            // Only pixels on the antialiased fringe need a distance.
+            let ex = px-x-t*dx
+            let ey = py-y-t*dy
+            let squared = ex*ex+ey*ey
+            if squared > outer { continue }
+            let coverage = if squared < inner*inner { 1.0 } else { (r-ex.hypot(ey)).max(0.0).min(1.0) }
             let alpha = (coverage*color.3.to_f64()).round().to_u8()
-            canvas_put(mut c,i.to_i64(),j.to_i64(),(color.0,color.1,color.2,alpha))
+            if alpha != 0 { canvas_blend(mut c,(j*c.width+i)*4,(color.0,color.1,color.2,alpha)) }
         }
     }
 }
@@ -54,9 +64,10 @@ priv fn pixel_polygon(mut c: Canvas, xs: Vec<f64>, ys: Vec<f64>, color: (u8,u8,u
     if bottom<=top { return }
     let first = top.max(0.0).floor().to_u64()
     let last = bottom.min(c.height.to_f64()).ceil().to_u64()
+    let cuts: Vec<f64> = []
     for row in first..last {
         let py = row.to_f64()+0.5
-        let cuts: Vec<f64> = []
+        cuts.clear()
         let j = xs.len()-1
         for i in 0..xs.len() {
             if (ys[i]>py) != (ys[j]>py) {
